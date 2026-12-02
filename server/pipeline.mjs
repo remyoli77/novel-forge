@@ -1,0 +1,880 @@
+import { getProject, saveProject, getChapter, saveChapter, listProjects, getMemory, saveMemory, saveJobs, getJobs } from './store.mjs';
+import * as A from './agents.mjs';
+import { nowISO, uid, countWords, truncate } from './util.mjs';
+import { runChecks, compositeScore } from './checks.mjs';
+import { analyzeText, buildProfile } from './style.mjs';
+import { validateOutlineRules, validateOutlineRuleMath, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
+import { validateOutlineContinuity } from './continuity.mjs';
+
+class PauseSignal extends Error { constructor() { super('__paused__'); } }
+class CancelSignal extends Error { constructor() { super('__cancelled__'); } }
+class AutoStopError extends Error { constructor(reason) { super(reason); this.name = 'AutoStopError'; } }
+
+const running = new Map(); // jobId -> { pause:false, cancel:false, controller }
+const queue = [];          // jobIds waiting
+let activeJobId = null;
+const deferredReviews = new Map(); // jobId -> [{ n, promise }]
+
+export class JobRunner {
+  constructor(hub) {
+    this.hub = hub;
+    this.recoveredJobs = [];
+    this.resumeInterrupted();
+  }
+
+  /** 服务重启后，把 running/queued 的 job 标成 interrupted，并记录待自动续跑 */
+  resumeInterrupted() {
+    this.recoveredJobs = [];
+    for (const id of listProjectIdsForJobs()) {
+      const jobs = getJobs(id);
+      let dirty = false;
+      for (const j of jobs) {
+        if (j.status === 'running' || j.status === 'queued') {
+          j.status = 'interrupted';
+          j.error = '服务重启，任务已中断；服务会在启动后自动从上次完成的步骤继续。';
+          j.updatedAt = nowISO();
+          this.recoveredJobs.push({ projectId: id, jobId: j.id });
+          dirty = true;
+        }
+      }
+      if (dirty) saveJobs(id, jobs);
+    }
+  }
+
+  /**
+   * 服务开始监听后调用：自动续跑本次重启前未完成的任务。
+   * 只处理 interrupted（running/queued 被重启打断），不碰 paused/cancelled/failed；
+   * 最多自动恢复 3 次，避免同一任务反复崩溃时无限重试。
+   */
+  autoResumeRecovered() {
+    const pending = this.recoveredJobs.splice(0);
+    let count = 0;
+    for (const { projectId, jobId } of pending) {
+      const found = this.findJob(jobId);
+      if (!found || found.job.status !== 'interrupted') continue;
+      const tries = found.job.autoResumeCount || 0;
+      if (tries >= 3) {
+        this.update(jobId, (j) => {
+          j.error = '服务多次中断，已停止自动恢复；请手动点击「恢复」。';
+        });
+        continue;
+      }
+      this.update(jobId, (j) => {
+        j.autoResumeCount = (j.autoResumeCount || 0) + 1;
+        j.logs = j.logs || [];
+        j.logs.push({ at: nowISO(), level: 'info', message: `服务重启，自动续跑第 ${j.autoResumeCount} 次` });
+        j.error = '服务重启，正在自动恢复…';
+      });
+      try {
+        this.resume(jobId);
+        this.emit('job', { projectId, job: this.get(projectId, jobId) });
+        count++;
+      } catch (e) {
+        this.update(jobId, (j) => {
+          j.status = 'interrupted';
+          j.error = `自动恢复失败：${e.message}`;
+        });
+      }
+    }
+    if (count) {
+      this.emit('auto_resume', { count });
+      console.log(`  已自动恢复 ${count} 个未完成任务`);
+    }
+    return count;
+  }
+
+  list(projectId) {
+    return getJobs(projectId);
+  }
+
+  get(projectId, jobId) {
+    return getJobs(projectId).find((j) => j.id === jobId);
+  }
+
+  create(projectId, { type, title, steps, params = {} }) {
+    const jobs = getJobs(projectId);
+    const job = {
+      id: uid('j'),
+      projectId,
+      type,
+      title,
+      params,
+      status: 'queued',
+      steps: steps.map((s) => ({ ...s, status: 'pending', attempt: 0, output: null, error: null })),
+      currentStep: 0,
+      cost: 0,
+      tokens: 0,
+      autoResumeCount: 0,
+      logs: [],
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    };
+    jobs.push(job);
+    saveJobs(projectId, jobs);
+    this.enqueue(job.id);
+    return job;
+  }
+
+  enqueue(jobId) {
+    if (queue.includes(jobId)) return;
+    queue.push(jobId);
+    this.pump();
+  }
+
+  async pump() {
+    if (activeJobId) return;
+    const nextId = queue.shift();
+    if (!nextId) return;
+    const found = this.findJob(nextId);
+    if (!found) return this.pump();
+    if (['paused', 'cancelled', 'done'].includes(found.job.status)) return this.pump();
+    activeJobId = nextId;
+    const { projectId } = found.job;
+    running.set(nextId, { pause: false, cancel: false, controller: null });
+    try {
+      await this.runJob(projectId, nextId);
+    } finally {
+      running.delete(nextId);
+      activeJobId = null;
+      this.pump();
+    }
+  }
+
+  findJob(jobId) {
+    for (const id of listProjectIdsForJobs()) {
+      const jobs = getJobs(id);
+      const job = jobs.find((j) => j.id === jobId);
+      if (job) return { projectId: id, job, jobs };
+    }
+    return null;
+  }
+
+  update(jobId, fn) {
+    const found = this.findJob(jobId);
+    if (!found) return null;
+    fn(found.job);
+    found.job.updatedAt = nowISO();
+    saveJobs(found.projectId, found.jobs);
+    return found.job;
+  }
+
+  emit(event, payload) {
+    this.hub.send(event, payload);
+  }
+
+  /** 启动后台审校：用独立 project 快照，避免与下一章写入并发改同一对象 */
+  deferReview(jobId, projectId, n) {
+    const clone = getProject(projectId);
+    const promise = A.reviewChapter(clone, n)
+      .then((r) => ({ ok: true, n, result: r }))
+      .catch((e) => ({ ok: false, n, error: e }));
+    const list = deferredReviews.get(jobId) || [];
+    list.push({ n, promise });
+    deferredReviews.set(jobId, list);
+    return promise;
+  }
+
+  /** 把后台审校结果合并回当前 project 对象（评分、成本、用量日志） */
+  async flushDeferred(jobId, project = null) {
+    const list = deferredReviews.get(jobId) || [];
+    if (!list.length) return;
+    deferredReviews.delete(jobId);
+    const found = this.findJob(jobId);
+    const projectId = found?.projectId;
+    let target = project;
+    for (const item of list) {
+      const r = await item.promise;
+      if (!r.ok) {
+        this.emit('job_log', { projectId, jobId, level: 'warn', message: `第${item.n}章后台审校失败：${r.error?.message || '未知错误'}` });
+        continue;
+      }
+      if (!target && projectId) target = getProject(projectId);
+      if (!target) continue;
+      const review = r.result?.review;
+      const meta = target.chapters.find((c) => c.n === item.n);
+      if (meta && review) {
+        meta.scores = review.scores || meta.scores;
+        meta.composite = review.composite ?? meta.composite;
+        if (meta.status !== 'approved') meta.status = 'reviewed';
+      }
+      target.stats = target.stats || { words: 0, cost: 0, calls: 0 };
+      target.stats.calls = (target.stats.calls || 0) + (review?.dual ? 2 : 1);
+      target.stats.cost = Math.round(((target.stats.cost || 0) + (r.result?.cost || 0)) * 1e6) / 1e6;
+      target.stats.tokens = (target.stats.tokens || 0) + (r.result?.usage?.prompt || 0) + (r.result?.usage?.completion || 0);
+      target.usageLog = target.usageLog || [];
+      target.usageLog.push({
+        at: nowISO(), model: review?.models?.critic || '', task: 'review_deferred',
+        prompt: r.result?.usage?.prompt || 0, completion: r.result?.usage?.completion || 0,
+        cost: r.result?.cost || 0, ms: 0,
+      });
+      if (target.usageLog.length > 500) target.usageLog = target.usageLog.slice(-500);
+      this.update(jobId, (j) => {
+        j.cost = Math.round((j.cost + (r.result?.cost || 0)) * 1e6) / 1e6;
+        j.tokens += (r.result?.usage?.prompt || 0) + (r.result?.usage?.completion || 0);
+      });
+      this.emit('job_log', {
+        projectId, jobId, level: 'info',
+        message: `第${item.n}章后台审校完成：${review?.composite ?? '—'}/5`,
+      });
+    }
+    if (target) saveProject(target);
+  }
+
+  async runJob(projectId, jobId) {
+    const job = this.get(projectId, jobId);
+    if (!job) return;
+    this.update(jobId, (j) => { j.status = 'running'; j.startedAt = nowISO(); });
+    this.emit('job', { projectId, job: this.get(projectId, jobId) });
+
+    for (let i = 0; i < job.steps.length; i++) {
+      const step = job.steps[i];
+      if (step.status === 'done' || step.status === 'skipped') continue;
+      const ctl = running.get(jobId);
+      if (!ctl) return;
+      if (ctl.cancel) { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'cancelled'); }
+      if (ctl.pause) { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'paused'); }
+
+      const attemptNo = (step.attempt || 0) + 1;
+      this.update(jobId, (j) => {
+        j.currentStep = i;
+        j.steps[i].status = 'running';
+        j.steps[i].startedAt = nowISO();
+        j.steps[i].attempt = attemptNo;
+      });
+      const liveStep = { ...step, attempt: attemptNo };
+      this.emit('job_step', { projectId, jobId, index: i, step: this.get(projectId, jobId).steps[i] });
+
+      let result = null;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          result = await this.runStep(projectId, jobId, liveStep, i);
+          lastErr = null;
+          break;
+        } catch (e) {
+          if (e.name === 'AutoStopError') { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'paused', e.message); }
+          if (e.message === '__paused__') { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'paused'); }
+          if (e.message === '__cancelled__') { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'cancelled'); }
+          lastErr = e;
+          this.emit('job_log', { projectId, jobId, level: 'warn', message: `步骤「${step.label}」失败（第${attempt + 1}次）：${e.message}` });
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
+        }
+      }
+
+      if (lastErr) {
+        this.update(jobId, (j) => {
+          j.steps[i].status = 'failed';
+          j.steps[i].error = lastErr.message;
+          j.steps[i].endedAt = nowISO();
+          j.status = 'failed';
+          j.error = `步骤「${step.label}」失败：${lastErr.message}`;
+        });
+        this.emit('job', { projectId, job: this.get(projectId, jobId) });
+        await this.flushDeferred(jobId);
+        return;
+      }
+
+      const updated = this.get(projectId, jobId);
+      const delta = result?.usage ? (result.usage.prompt + result.usage.completion) : 0;
+      this.update(jobId, (j) => {
+        j.steps[i].status = 'done';
+        j.steps[i].endedAt = nowISO();
+        j.steps[i].output = result?.summary || null;
+        j.cost = Math.round((j.cost + (result?.cost || 0)) * 1e6) / 1e6;
+        j.tokens += delta;
+      });
+      this.emit('job_step_done', {
+        projectId, jobId, index: i,
+        step: this.get(projectId, jobId).steps[i],
+        result: result?.public || null,
+      });
+      saveProject(getProject(projectId));
+
+      const after = this.get(projectId, jobId);
+      if (result?.autoStop) {
+        await this.flushDeferred(jobId);
+        return this.finish(projectId, jobId, 'paused', result.autoStop);
+      }
+      const maxCost = Number(after?.params?.stopOn?.maxCost) || 0;
+      if (maxCost > 0 && (after.cost || 0) >= maxCost) {
+        await this.flushDeferred(jobId);
+        return this.finish(projectId, jobId, 'paused', `累计费用 $${(after.cost || 0).toFixed(4)} 已达到上限 $${maxCost}，自动暂停。`);
+      }
+    }
+
+    await this.flushDeferred(jobId);
+    this.finish(projectId, jobId, 'done');
+  }
+
+  finish(projectId, jobId, status, reason = '') {
+    this.update(jobId, (j) => {
+      j.status = status;
+      j.endedAt = nowISO();
+      if (status === 'paused') j.error = reason || '已暂停，可随时恢复。';
+      if (status === 'cancelled') j.error = reason || '已取消，已完成的内容保留。';
+    });
+    const job = this.get(projectId, jobId);
+    this.emit('job', { projectId, job });
+    if (job?.type === 'bootstrap') saveProject(getProject(projectId));
+  }
+
+  async pause(jobId) {
+    const ctl = running.get(jobId);
+    if (ctl) {
+      ctl.pause = true;
+      ctl.controller?.abort();
+      this.emit('job_log', { jobId, level: 'info', message: '收到暂停指令，将在当前段落结束后停下。' });
+    } else {
+      this.update(jobId, (j) => {
+        if (j.status === 'queued' || j.status === 'interrupted' || j.status === 'failed') {
+          j.status = 'paused';
+          j.error = '已暂停。';
+        }
+      });
+    }
+    return this.findJob(jobId)?.job;
+  }
+
+  resume(jobId) {
+    const found = this.findJob(jobId);
+    if (!found) throw new Error('任务不存在');
+    const job = found.job;
+    if (job.status === 'done') throw new Error('任务已完成');
+    const ctl = running.get(jobId);
+    if (ctl) { ctl.pause = false; return job; }
+
+    // 失败/中断/暂停：重置失败步骤为 pending 后重新入队
+    this.update(jobId, (j) => {
+      j.status = 'queued';
+      j.error = null;
+      for (const s of j.steps) {
+        if (s.status === 'failed' || s.status === 'running') s.status = 'pending';
+      }
+    });
+    this.enqueue(jobId);
+    return this.get(found.projectId, jobId);
+  }
+
+  cancel(jobId) {
+    const ctl = running.get(jobId);
+    if (ctl) {
+      ctl.cancel = true;
+      ctl.controller?.abort();
+    } else {
+      this.update(jobId, (j) => {
+        if (j.status !== 'done') { j.status = 'cancelled'; j.error = '已取消。'; }
+      });
+    }
+    return this.findJob(jobId)?.job;
+  }
+
+  async runStep(projectId, jobId, step, index) {
+    const project = getProject(projectId);
+    if (!project) throw new Error('项目不存在');
+    const ctl = running.get(jobId);
+    const checkGate = () => {
+      if (ctl?.cancel) throw new CancelSignal();
+      if (ctl?.pause) throw new PauseSignal();
+    };
+
+    switch (step.id) {
+      case 'bible': {
+        checkGate();
+        const r = await A.generateBible(project, step.params?.direction || project._direction);
+        saveProject(project);
+        return { ...r, summary: `圣经已生成：${r.bible.logline}`, public: { bible: r.bible } };
+      }
+      case 'volumes': {
+        checkGate();
+        const r = await A.generateVolumes(project);
+        saveProject(project);
+        // 预建章节元数据
+        for (const v of project.volumes) {
+          for (let n = v.fromChapter; n <= v.toChapter; n++) A.ensureChapterMeta(project, n);
+        }
+        saveProject(project);
+        return { ...r, summary: `${r.volumes.length} 卷规划完成`, public: { volumes: r.volumes } };
+      }
+      case 'outline': {
+        checkGate();
+        const n = step.params.n;
+        const existing = getChapter(projectId, n);
+        const meta = project.chapters.find((c) => c.n === n);
+        const hasOutline = !!(existing?.outline && (existing.outline.title || (existing.outline.beats || []).length));
+        // 批量写默认复用已有大纲；只有缺大纲或前文改动导致 stale 时才重生成
+        if (hasOutline && !meta?.stale && !step.params?.force) {
+          return { summary: `第${n}章已有大纲，复用`, usage: { prompt: 0, completion: 0 }, cost: 0 };
+        }
+        const r = await A.generateOutline(project, n);
+        saveProject(project);
+        return { ...r, summary: `第${n}章大纲：${r.outline.title}`, public: { n, outline: r.outline } };
+      }
+      case 'outline_batch': {
+        checkGate();
+        const from = Number(step.params.from);
+        const to = Number(step.params.to);
+        const ns = [];
+        for (let n = from; n <= to; n++) ns.push(n);
+        const r = await A.generateOutlineBatch(projectId, ns, { concurrency: step.params.concurrency || 3 });
+        return { ...r, summary: `第${from}–${to}章大纲完成（并行 ${Math.min(3, ns.length)} 路）` };
+      }
+      case 'write': {
+        checkGate();
+        const n = step.params.n;
+        const existingCh = getChapter(projectId, n);
+        // 暂停后恢复：已生成的部分内容直接续写，避免重复
+        if (existingCh?.text?.trim() && step.attempt > 1) {
+          return this.runStep(projectId, jobId, { id: 'continue', label: step.label, params: { n, words: 900 } }, index);
+        }
+        if (!existingCh?.outline) {
+          await A.generateOutline(project, n);
+          saveProject(project);
+          this.emit('job_log', { projectId, jobId, level: 'info', message: `第${n}章缺少大纲，已自动补生成` });
+        }
+        // 写前规则闸门：结构冲突 + 数值账本冲突都不允许进入正文生成
+        let outlineRepairUsage = { prompt: 0, completion: 0 };
+        let outlineRepairCost = 0;
+        if (project.bible?.rulebook) {
+          const chapterNow = getChapter(projectId, n);
+          const audit = validateOutlineRules(project, chapterNow);
+          const math = validateOutlineRuleMath(project, chapterNow, { memory: getMemory(projectId) });
+          // 前文账本已越界时，重建本章大纲救不了：先定位是「已登记账本」还是「前面某章大纲」造成的
+          if (math.prior) {
+            const breach = ledgerBreach(project, n);
+            if (breach) {
+              const text = breach.states.map((s) => `${s.label}=${s.value}（下限 ${s.min}）`).join('，');
+              if (breach.committed) {
+                throw new Error(`前文已登记账本在第${breach.n}章后越界：${text}。重建第${n}章大纲无效；请到大纲页点「重算规则账本」，再重试本章。`);
+              }
+              throw new Error(`第${breach.n}章大纲把账本扣到下限以下：${text}。重建第${n}章大纲无效；请先修第${breach.n}章大纲，再重试本章。`);
+            }
+          }
+          let allIssues = [...audit.issues, ...(math.issues || [])];
+          let errors = allIssues.filter((x) => x.level === 'error');
+          if (errors.length) {
+            const auto = project.settings?.autoRebuildOutline !== false;
+            if (!auto) {
+              throw new Error(`大纲规则冲突：${formatRuleIssues(errors)}。请先修大纲，不要生成正文。`);
+            }
+            this.emit('job_log', {
+              projectId, jobId, level: 'warn',
+              message: `第${n}章检测到规则冲突，正在按规则账本自动重建大纲（最多 2 次）`,
+            });
+            const repaired = await A.regenerateOutlineForRuleConflict(project, n, { maxAttempts: 2 });
+            outlineRepairUsage = repaired.usage || outlineRepairUsage;
+            outlineRepairCost = repaired.cost || 0;
+            saveProject(project);
+            if (!repaired.fixed) {
+              const missing = (repaired.issues || []).filter((x) => /不在规则系统的 terms/.test(x.message));
+              const hint = missing.length ? ` 规则卡缺少操作定义：${missing.map((x) => x.message).join('；')}；请先在构思页规则卡补充，或手工改用已有操作。` : '';
+              throw new Error(`大纲规则冲突，已自动重建 ${repaired.attempts} 次仍未通过：${formatRuleIssues(repaired.issues || [])}。${hint}请到大纲页点「一键按规则重建大纲」或手工修正。`);
+            }
+            this.emit('job_log', {
+              projectId, jobId, level: 'info',
+              message: `第${n}章大纲已按规则账本重建通过（第 ${repaired.attempts} 次尝试）`,
+            });
+            errors = [];
+            allIssues = [];
+          }
+          const warnings = allIssues.filter((x) => x.level === 'warning');
+          if (warnings.length) {
+            this.emit('job_log', {
+              projectId, jobId, level: 'warn',
+              message: `第${n}章规则提示：${warnings.slice(0, 2).map((x) => x.message).join('；')}`,
+            });
+          }
+        }
+        const continuity = validateOutlineContinuity(project, getChapter(projectId, n), { memory: getMemory(projectId) });
+        if (continuity.issues?.length) {
+          this.emit('job_log', {
+            projectId, jobId, level: continuity.ok ? 'warn' : 'info',
+            message: `第${n}章连续性提示：${continuity.issues.slice(0, 2).map((x) => x.message).join('；')}`,
+          });
+        }
+        const drafts = Number(step.params.drafts) || 1;
+        // 跨章流水线：写本章时预取下一章大纲，正文落盘后再应用，避免并发写 project
+        const lookaheadN = Number(step.params.lookaheadNext) || 0;
+        let prefetch = null;
+        let prefetchUsage = { prompt: 0, completion: 0 };
+        let prefetchCost = 0;
+        if (lookaheadN && step.params.lookahead !== false && !getChapter(projectId, lookaheadN)?.outline) {
+          prefetch = A.draftOutline(projectId, lookaheadN).catch((e) => ({ error: e }));
+          this.emit('job_log', { projectId, jobId, level: 'info', message: `第${lookaheadN}章大纲开始预取（与第${n}章正文并行）` });
+        }
+        const settlePrefetch = async () => {
+          if (!prefetch) return;
+          const d = await prefetch;
+          if (d.error) {
+            this.emit('job_log', { projectId, jobId, level: 'warn', message: `第${lookaheadN}章大纲预取失败：${d.error.message}` });
+            return;
+          }
+          prefetchUsage = d.usage || prefetchUsage;
+          prefetchCost = d.cost || 0;
+          if (getChapter(projectId, lookaheadN)?.outline) return;
+          try {
+            A.applyOutlineDraft(project, lookaheadN, d);
+            this.emit('job_log', { projectId, jobId, level: 'info', message: `第${lookaheadN}章大纲已预取并复用` });
+          } catch (e) {
+            this.emit('job_log', { projectId, jobId, level: 'warn', message: `第${lookaheadN}章预取大纲未能应用：${e.message}` });
+          }
+        };
+        if (drafts > 1) {
+          const controller = new AbortController();
+          ctl.controller = controller;
+          try {
+            const r = await A.writeChapterDrafts(project, n, {
+              count: drafts,
+              signal: controller.signal,
+              onDraft: (i, total) => {
+                this.update(jobId, (j) => { j.steps[index].label = `第${n}章：生成正文（${i}/${total}稿）`; });
+                const job = this.get(projectId, jobId);
+                if (job) this.emit('job_step', { projectId, jobId, index, step: job.steps[index] });
+                if (ctl.pause || ctl.cancel) controller.abort();
+              },
+            });
+            await settlePrefetch();
+            saveProject(project);
+            this.update(jobId, (j) => { j.steps[index].label = `第${n}章：生成正文`; });
+            this.emit('chapter_text', { projectId, n, text: r.text });
+            return {
+              ...r,
+              summary: `第${n}章多稿选优：第${r.chosen}稿 ${countWords(r.text)} 字${r.variance?.homogeneous ? ' · 文风同质化' : ''}${lookaheadN ? ` · 已预取第${lookaheadN}章大纲` : ''}`,
+              usage: {
+                prompt: (r.usage?.prompt || 0) + prefetchUsage.prompt + outlineRepairUsage.prompt,
+                completion: (r.usage?.completion || 0) + prefetchUsage.completion + outlineRepairUsage.completion,
+              },
+              cost: (r.cost || 0) + prefetchCost + outlineRepairCost,
+              public: { n, flags: r.flags, metrics: r.metrics, chosen: r.chosen, reason: r.reason, variance: r.variance || null, lookahead: lookaheadN || null },
+            };
+          } catch (e) {
+            if (e.name === 'AbortError' || e.message === 'aborted') {
+              throw ctl.cancel ? new CancelSignal() : new PauseSignal();
+            }
+            throw e;
+          } finally {
+            ctl.controller = null;
+          }
+        }
+        let buf = '';
+        let pauseRequested = false;
+        const controller = new AbortController();
+        ctl.controller = controller;
+        const base = getChapter(projectId, n);
+        const onDelta = (d) => {
+          buf += d;
+          this.emit('delta', { projectId, jobId, n, text: d });
+          if (ctl.pause || ctl.cancel) {
+            pauseRequested = true;
+            controller.abort();
+          }
+        };
+        try {
+          const r = await A.writeChapter(project, n, { onDelta, signal: controller.signal });
+          await settlePrefetch();
+          saveProject(project);
+          this.emit('chapter_text', { projectId, n, text: r.text });
+          return {
+            ...r,
+            summary: `第${n}章 ${countWords(r.text)} 字${lookaheadN ? ` · 已预取第${lookaheadN}章大纲` : ''}`,
+            usage: {
+              prompt: (r.usage?.prompt || 0) + prefetchUsage.prompt + outlineRepairUsage.prompt,
+              completion: (r.usage?.completion || 0) + prefetchUsage.completion + outlineRepairUsage.completion,
+            },
+            cost: (r.cost || 0) + prefetchCost + outlineRepairCost,
+            public: { n, flags: r.flags, metrics: r.metrics, lookahead: lookaheadN || null },
+          };
+        } catch (e) {
+          if (e.name === 'AbortError' || e.message === 'aborted' || pauseRequested) {
+            // 保存已生成的部分，续写时接着写
+            const ch = getChapter(projectId, n);
+            if (buf.trim()) {
+              ch.text = base.text ? `${base.text}\n\n${buf.trim()}` : buf.trim();
+              ch.status = 'drafted';
+              saveChapter(projectId, ch);
+              const meta = project.chapters.find((c) => c.n === n);
+              if (meta) meta.status = 'drafted';
+              saveProject(project);
+              this.emit('chapter_text', { projectId, n, text: ch.text });
+            }
+            throw ctl.cancel ? new CancelSignal() : new PauseSignal();
+          }
+          throw e;
+        } finally {
+          ctl.controller = null;
+        }
+      }
+      case 'continue': {
+        checkGate();
+        const n = step.params.n;
+        let buf = '';
+        const controller = new AbortController();
+        ctl.controller = controller;
+        const r = await A.continueChapter(project, n, {
+          onDelta: (d) => {
+            buf += d;
+            this.emit('delta', { projectId, jobId, n, text: d });
+            if (ctl.pause || ctl.cancel) controller.abort();
+          },
+          signal: controller.signal,
+          targetWords: step.params.words || 700,
+        }).catch((e) => {
+          if (e.name === 'AbortError' || e.message === 'aborted') {
+            const ch = getChapter(projectId, n);
+            if (buf.trim()) { ch.text += `\n\n${buf.trim()}`; saveChapter(projectId, ch); }
+            throw ctl.cancel ? new CancelSignal() : new PauseSignal();
+          }
+          throw e;
+        });
+        ctl.controller = null;
+        saveProject(project);
+        this.emit('chapter_text', { projectId, n, text: r.text });
+        return { ...r, summary: `续写完成，共 ${countWords(r.text)} 字` };
+      }
+      case 'postprocess': {
+        checkGate();
+        const n = step.params.n;
+        const autoRepair = step.params.review !== false
+          && project.settings?.autoRepair === true
+          && step.params.autoRepair !== false;
+        const threshold = Number(project.settings?.autoRepairThreshold) || 3.2;
+        let reviewResult = null;
+        let chronicleResult = null;
+        let repairResult = null;
+        await this.flushDeferred(jobId, project);
+
+        const stopMin = Number(this.get(projectId, jobId)?.params?.stopOn?.minScore) || 0;
+        const deferred = step.params.deferReview === true
+          && step.params.review !== false
+          && project.settings?.autoRepair !== true
+          && !stopMin;
+        if (deferred) {
+          // 事实安全：编年史仍在本步完成；审校放到后台，与下一章正文并行
+          this.deferReview(jobId, projectId, n);
+          if (step.params.chronicle !== false) {
+            chronicleResult = await A.chronicleChapter(project, n, { force: true });
+          }
+          this.emit('job_log', { projectId, jobId, level: 'info', message: `第${n}章审校转入后台，与下一章正文并行` });
+        } else if (autoRepair) {
+          reviewResult = await A.reviewChapter(project, n);
+          const before = reviewResult?.review?.composite;
+          if (typeof before === 'number' && before < threshold) {
+            try {
+              repairResult = await A.repairFromReview(project, n, { maxIssues: 3 });
+              reviewResult = { review: repairResult.review, usage: repairResult.usage, cost: repairResult.cost };
+              this.emit('job_log', {
+                projectId, jobId, level: 'info',
+                message: `第${n}章低分自动修复：${repairResult.before} → ${repairResult.after}（${repairResult.applied.length} 处）`,
+              });
+            } catch (e) {
+              this.emit('job_log', {
+                projectId, jobId, level: 'warn',
+                message: `第${n}章低分自动修复未执行：${e.message}`,
+              });
+            }
+          }
+          if (step.params.chronicle !== false) {
+            chronicleResult = await A.chronicleChapter(project, n, { force: true });
+          }
+        } else {
+          [reviewResult, chronicleResult] = await Promise.all([
+            step.params.review === false ? Promise.resolve(null) : A.reviewChapter(project, n),
+            step.params.chronicle === false ? Promise.resolve(null) : A.chronicleChapter(project, n, { force: true }),
+          ]);
+        }
+        saveProject(project);
+
+        // 把编年史识别出的缺失 beat 合并进章节 flags
+        if (chronicleResult?.memory) {
+          const sum = (chronicleResult.memory.summaries || []).find((x) => x.n === n);
+          if (sum?.beatsMissing?.length) {
+            const ch = getChapter(projectId, n);
+            if (ch) {
+              ch.flags = [...(ch.flags || []).filter((f) => f.type !== 'beat'), {
+                type: 'beat', severity: 'medium',
+                detail: `${sum.beatsMissing.length} 个 beat 未在正文中识别到：${sum.beatsMissing.slice(0, 3).join('；')}`,
+              }];
+              saveChapter(projectId, ch);
+            }
+          }
+        }
+        if (repairResult) {
+          const ch = getChapter(projectId, n);
+          if (ch?.review) {
+            ch.review.autoRepair = {
+              before: repairResult.before,
+              after: repairResult.after,
+              applied: repairResult.applied.length,
+              skipped: repairResult.skipped?.length || 0,
+              at: nowISO(),
+            };
+            saveChapter(projectId, ch);
+          }
+        }
+        const score = reviewResult?.review?.composite;
+        const low = typeof score === 'number' && score < threshold;
+        const autoStop = autoRepair && low && project.settings?.autoRepairPause !== false
+          ? (repairResult
+            ? `第${n}章自动修复后仍为 ${score}/5（阈值 ${threshold}），已暂停，等待人工处理。`
+            : `第${n}章审校 ${score}/5 低于阈值 ${threshold}，且没有可定点修复的问题，已暂停。`)
+          : null;
+        return {
+          summary: deferred ? `审校转入后台 · 记忆已登记` : `审校 ${score ?? '—'}/5${repairResult ? `（自动修复 ${repairResult.before}→${repairResult.after}）` : ''} · 记忆已登记`,
+          usage: {
+            prompt: (reviewResult?.usage?.prompt || 0) + (chronicleResult?.usage?.prompt || 0),
+            completion: (reviewResult?.usage?.completion || 0) + (chronicleResult?.usage?.completion || 0),
+          },
+          cost: (reviewResult?.cost || 0) + (chronicleResult?.cost || 0),
+          autoStop,
+          public: deferred
+            ? { deferredReview: n }
+            : repairResult ? { autoRepair: { before: repairResult.before, after: repairResult.after } } : null,
+        };
+      }
+      case 'review': {
+        checkGate();
+        const n = step.params.n;
+        const r = await A.reviewChapter(project, n);
+        saveProject(project);
+        return { ...r, summary: `审校完成：${r.review.composite}/5，${r.review.issues?.length || 0} 条问题`, public: { review: r.review } };
+      }
+      case 'theme_pool': {
+        checkGate();
+        const r = await A.generateThemePool(project, step.params || {});
+        saveProject(project);
+        return { ...r, summary: `主题池补充 ${r.added} 条（语义重复跳过 ${r.skipped} 条）` };
+      }
+      case 'import_characters': {
+        checkGate();
+        const chs = project.chapters.slice(0, 4).map((m) => getChapter(projectId, m.n)).filter(Boolean);
+        const sample = chs.map((c) => c.text || '').join('\n\n').slice(0, 14000);
+        const r = await A.extractCharacters(project, sample);
+        saveProject(project);
+        return { ...r, summary: `识别出 ${r.characters.length} 位主要人物` };
+      }
+      case 'import_bible': {
+        checkGate();
+        if (project.bible) return { summary: '已有圣经，跳过', usage: { prompt: 0, completion: 0 }, cost: 0 };
+        const chs = project.chapters.slice(0, 4).map((m) => getChapter(projectId, m.n)).filter(Boolean);
+        const sample = chs.map((c) => c.text || '').join('\n\n').slice(0, 14000);
+        const r = await A.generateBibleFromText(project, sample);
+        saveProject(project);
+        return { ...r, summary: `已从正文反推全书圣经：${r.bible.logline || ''}` };
+      }
+      case 'style_backfill': {
+        checkGate();
+        const from = Number(step.params.from) || 1;
+        const to = Number(step.params.to) || project.chapters.length;
+        const metas = project.chapters.filter((m) => m.n >= from && m.n <= to && (m.wordCount || 0) > 0).slice(0, 8);
+        const sample = metas.map((m) => getChapter(projectId, m.n)?.text || '').join('\n\n').slice(0, 30000);
+        if (!sample.trim()) throw new Error('区间内没有可分析的正文');
+        project.styleProfile = buildProfile(analyzeText(sample), { source: 'backfill' });
+        saveProject(project);
+        return { summary: `文风指纹已回填（${metas.length} 章样本）`, public: { profile: project.styleProfile } };
+      }
+      case 'chronicle': {
+        checkGate();
+        const n = step.params.n;
+        const r = await A.chronicleChapter(project, n, { force: true });
+        saveProject(project);
+        return { ...r, summary: `记忆已登记：${truncate(r.extracted?.summary || '', 60)}`, public: { memory: r.memory } };
+      }
+      case 'drift': {
+        checkGate();
+        const n = step.params.n;
+        const r = await A.driftCheck(project, n);
+        const meta = project.chapters.find((c) => c.n === n);
+        if (meta && typeof r.score === 'number') {
+          meta.drift = { score: r.score, reason: r.reason, fix: r.fix, at: nowISO() };
+          saveProject(project);
+        }
+        const jobNow = this.get(projectId, jobId);
+        const stop = jobNow?.params?.stopOn || {};
+        if (stop.minScore && meta?.composite != null && meta.composite < Number(stop.minScore)) {
+          this.update(jobId, (j) => { j.steps[index].status = 'done'; j.steps[index].endedAt = nowISO(); });
+          throw new AutoStopError(`第${n}章评分 ${meta.composite} 低于阈值 ${stop.minScore}，自动暂停。`);
+        }
+        if (stop.minDrift && typeof r.score === 'number' && r.score < Number(stop.minDrift)) {
+          this.update(jobId, (j) => { j.steps[index].status = 'done'; j.steps[index].endedAt = nowISO(); });
+          throw new AutoStopError(`第${n}章主线贴合度 ${r.score} 低于阈值 ${stop.minDrift}，自动暂停。`);
+        }
+        return { ...r, summary: `主线贴合度 ${r.score ?? '—'}/5` };
+      }
+      case 'mark_stale': {
+        const list = step.params.chapters || [];
+        for (const n of list) {
+          const meta = project.chapters.find((c) => c.n === n);
+          if (meta) meta.stale = true;
+        }
+        saveProject(project);
+        return { summary: `已标记 ${list.length} 章为 stale`, cost: 0, usage: { prompt: 0, completion: 0 } };
+      }
+      case 'export': {
+        return { summary: '导出由前端完成', cost: 0, usage: { prompt: 0, completion: 0 } };
+      }
+      default:
+        throw new Error(`未知步骤：${step.id}`);
+    }
+  }
+}
+
+function listProjectIdsForJobs() {
+  return listProjects().map((p) => p.id);
+}
+
+/* ---------------- 任务模板 ---------------- */
+
+export function buildBootstrapSteps(params) {
+  const steps = [{ id: 'bible', label: '建立全书圣经', params: { direction: params.direction } }];
+  steps.push({ id: 'volumes', label: '规划分卷结构' });
+  const outlineCount = params.outlineCount ?? 3;
+  if (outlineCount > 0) {
+    steps.push({ id: 'outline_batch', label: `并发生成第1–${outlineCount}章大纲`, params: { from: 1, to: outlineCount } });
+  }
+  return steps;
+}
+
+export function buildOutlineSteps(range, chunk = 3) {
+  const { from, to } = range;
+  const steps = [];
+  for (let start = from; start <= to; start += chunk) {
+    const end = Math.min(to, start + chunk - 1);
+    steps.push({
+      id: 'outline_batch',
+      label: end === start ? `生成第${start}章大纲` : `并发生成第${start}–${end}章大纲`,
+      params: { from: start, to: end },
+    });
+  }
+  return steps;
+}
+
+export function buildChapterSteps(n, { review = true, chronicle = true, drift = true, drafts = 1, forceOutline = false } = {}) {
+  const steps = [
+    { id: 'outline', label: `第${n}章：生成大纲`, params: { n, ...(forceOutline ? { force: true } : {}) } },
+    { id: 'write', label: `第${n}章：生成正文${drafts > 1 ? `（${drafts}稿选优）` : ''}`, params: { n, drafts } },
+  ];
+  if (review && chronicle) {
+    steps.push({ id: 'postprocess', label: `第${n}章：审校并登记记忆`, params: { n } });
+  } else {
+    if (review) steps.push({ id: 'review', label: `第${n}章：审校`, params: { n } });
+    if (chronicle) steps.push({ id: 'chronicle', label: `第${n}章：登记记忆`, params: { n } });
+  }
+  if (drift) steps.push({ id: 'drift', label: `第${n}章：主线贴合检测`, params: { n } });
+  return steps;
+}
+
+export function buildBatchWriteSteps(range, opts = {}) {
+  const steps = [];
+  for (let n = range.from; n <= range.to; n++) {
+    const chapterSteps = buildChapterSteps(n, opts);
+    if (opts.pipeline !== false && n < range.to) {
+      const writeStep = chapterSteps.find((s) => s.id === 'write');
+      if (writeStep) writeStep.params.lookaheadNext = n + 1;
+      const post = chapterSteps.find((s) => s.id === 'postprocess');
+      if (post && opts.deferReview !== false) post.params.deferReview = true;
+    }
+    steps.push(...chapterSteps);
+  }
+  return steps;
+}
+
+export { PauseSignal, CancelSignal };

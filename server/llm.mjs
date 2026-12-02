@@ -1,0 +1,324 @@
+import { getConfig } from './store.mjs';
+import { estimateTokens, extractJSON } from './util.mjs';
+import { mockProse, mockJSON, streamText } from './mock.mjs';
+
+/**
+ * 统一模型网关。
+ * role: writer | outliner | critic | chronicler | utility
+ * 返回 { text, usage:{prompt,completion}, cost, model, elapsedMs }
+ */
+export async function chat(opts) {
+  const {
+    messages = [],
+    role = 'writer',
+    json = false,
+    stream = false,
+    onDelta,
+    signal,
+    task = '',
+    ctx = {},
+    temperature,
+    maxTokens,
+    retries = 2,
+    config: configOverride,
+    model: modelOverride,
+  } = opts;
+
+  const config = configOverride || getConfig();
+  let model = modelOverride || config.models[role] || config.models.writer;
+  const fallbackModel = !modelOverride && config.fallbackModel && config.fallbackModel !== model ? config.fallbackModel : '';
+  const started = Date.now();
+  const promptText = messages.map((m) => m.content).join('\n');
+  const promptTokens = estimateTokens(promptText);
+
+  if (config.provider === 'mock') {
+    const out = mockProseOrJSON({ json, task, ctx });
+    let text = out;
+    if (json) {
+      text = JSON.stringify(out, null, 2);
+    }
+    if (stream && onDelta) {
+      for await (const d of streamText(text, { delay: config.streamDelayMs || 0, signal })) {
+        onDelta(d);
+      }
+    }
+    const completionTokens = estimateTokens(text);
+    return {
+      text,
+      data: json ? out : null,
+      usage: { prompt: promptTokens, completion: completionTokens },
+      cost: costOf(promptTokens, completionTokens, config),
+      model: 'mock-forge-1',
+      task,
+      elapsedMs: Date.now() - started,
+    };
+  }
+
+  const base = (config.baseUrl || '').replace(/\/+$/, '');
+  const url = `${base}/chat/completions`;
+  const body = {
+    model,
+    messages,
+    temperature: temperature ?? config.temperature,
+    max_tokens: maxTokens ?? config.maxTokens,
+    stream: !!stream,
+  };
+  if (json) body.response_format = { type: 'json_object' };
+
+  const tier = opts.tier || (config.tiers && config.tiers[role]) || 'auto';
+  if (config.provider !== 'mock') {
+    // 推理会吃掉 max_tokens：结构化任务和长篇正文都必须关推理，
+    // 否则推理耗尽额度后正文为 0 字，而接口仍返回 200（finish_reason=length）。
+    const structured = json && config.jsonNoReasoning !== false;
+    // 正文类任务：流式输出或长文本生成，推理对文笔没有帮助，只会挤占输出额度
+    const proseTask = ['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai', 'judge_drafts'].includes(task);
+    let effort = null;
+    if (structured) effort = 'none';
+    else if (proseTask) effort = 'none';
+    else if (tier === 'off') effort = 'none';
+    else if (['low', 'medium', 'high', 'max'].includes(tier)) effort = tier;
+    if (effort) body.reasoning_effort = effort;
+    if (!structured && !proseTask && ['high', 'max'].includes(tier)) {
+      const mult = tier === 'max' ? 1.8 : 1.4;
+      body.max_tokens = Math.round((maxTokens ?? config.maxTokens) * mult);
+    }
+  }
+
+  let lastErr;
+  let compatFixes = 0;
+  const timeoutMs = opts.timeoutMs || (stream ? 300000 : (config.requestTimeoutMs || 120000));
+  for (let round = 0; round < (fallbackModel ? 2 : 1); round++) {
+    if (round === 1) {
+      model = fallbackModel;
+      body.model = model;
+      compatFixes = 0;
+      lastErr = null;
+    }
+    for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      if (signal?.aborted) throw new Error('aborted');
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(config.headers || {}),
+          ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: combinedSignal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const err = new Error(`LLM ${res.status}: ${errText.slice(0, 300)}`);
+        err.status = res.status;
+        if (res.status === 429 || res.status >= 500) { lastErr = err; throw err; }
+        throw Object.assign(err, { fatal: true });
+      }
+
+      if (stream) {
+        let text = '';
+        let usage = null;
+        let finishReason = '';
+        let reasoningChars = 0;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            const t = line.trim();
+            if (!t.startsWith('data:')) continue;
+            const payload = t.slice(5).trim();
+            if (payload === '[DONE]') continue;
+            try {
+              const j = JSON.parse(payload);
+              const delta = j.choices?.[0]?.delta?.content || '';
+              if (delta) { text += delta; onDelta?.(delta); }
+              // 推理内容单独计数：它和正文共享 max_tokens，是"返回空正文"的元凶
+              const rz = j.choices?.[0]?.delta?.reasoning_content || j.choices?.[0]?.delta?.reasoning || '';
+              if (rz) reasoningChars += rz.length;
+              if (j.choices?.[0]?.finish_reason) finishReason = j.choices[0].finish_reason;
+              if (j.usage) usage = j.usage;
+            } catch {}
+          }
+        }
+        // 截断保护：推理吃光额度时正文为空，不能当成功返回
+        if (!text.trim() && finishReason === 'length') {
+          const err = new Error(
+            reasoningChars > 0
+              ? `模型把输出额度全用在推理上（推理 ${reasoningChars} 字），正文为空。已自动关闭推理重试；若仍失败请换非推理模型或调高最大 tokens。`
+              : '模型输出被长度上限截断，正文为空。请调高「单次最大 tokens」后重试。',
+          );
+          err.truncated = true;
+          if (attempt < retries) { lastErr = err; await new Promise((r) => setTimeout(r, 400)); continue; }
+          throw err;
+        }
+        if (finishReason === 'length' && text.trim()) {
+          // 有正文但被截断：标注出来，让上层决定是否提示
+          usage = { ...(usage || {}), truncated: true };
+        }
+        const completionTokens = usage?.completion_tokens ?? estimateTokens(text);
+        const pt = usage?.prompt_tokens ?? promptTokens;
+        return {
+          text,
+          data: json ? extractJSON(text) : null,
+          usage: { prompt: pt, completion: completionTokens },
+          cost: costOf(pt, completionTokens, config),
+          model,
+          task,
+          finishReason,
+          truncated: finishReason === 'length',
+          elapsedMs: Date.now() - started,
+        };
+      }
+
+      const j = await res.json();
+      const text = j.choices?.[0]?.message?.content || '';
+      const finishReason = j.choices?.[0]?.finish_reason || '';
+      const reasoningText = j.choices?.[0]?.message?.reasoning_content || j.choices?.[0]?.message?.reasoning || '';
+      if (!text.trim() && finishReason === 'length') {
+        const err = new Error(
+          reasoningText
+            ? `模型把输出额度全用在推理上（推理 ${String(reasoningText).length} 字），正文为空。已自动关闭推理重试；若仍失败请换非推理模型或调高最大 tokens。`
+            : '模型输出被长度上限截断，正文为空。请调高「单次最大 tokens」后重试。',
+        );
+        err.truncated = true;
+        if (attempt < retries) { lastErr = err; await new Promise((r) => setTimeout(r, 400)); continue; }
+        throw err;
+      }
+      const pt = j.usage?.prompt_tokens ?? promptTokens;
+      const ct = j.usage?.completion_tokens ?? estimateTokens(text);
+      let data = null;
+      if (json) {
+        data = extractJSON(text);
+        if (!data && attempt < retries) {
+          lastErr = new Error('JSON 解析失败');
+          continue;
+        }
+      }
+      return { text, data, usage: { prompt: pt, completion: ct }, cost: costOf(pt, ct, config), model, task, finishReason, truncated: finishReason === 'length', elapsedMs: Date.now() - started };
+    } catch (e) {
+      if (e.message === 'aborted' || signal?.aborted) throw e;
+      if (e.name === 'TimeoutError' || e.name === 'AbortError') {
+        lastErr = new Error(`模型 ${Math.round(timeoutMs / 1000)} 秒未返回，已超时`);
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+      }
+      // 兼容不同厂商的参数名：max_tokens / temperature / response_format
+      if ((e.status === 400 || e.status === 422) && compatFixes < 3) {
+        const fix = applyCompatFix(body, e.message);
+        if (fix) {
+          compatFixes++;
+          attempt--;
+          lastErr = e;
+          continue;
+        }
+      }
+      if (e.fatal) throw e;
+      lastErr = e;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 800 * Math.pow(2, attempt)));
+      }
+    }
+  }
+  }
+  throw lastErr || new Error('LLM 调用失败');
+}
+function applyCompatFix(body, message = '') {
+  const m = message.toLowerCase();
+  if (m.includes('reasoning_effort') && body.reasoning_effort) {
+    delete body.reasoning_effort;
+    return 'drop reasoning_effort';
+  }
+  if (m.includes('max_tokens') && body.max_tokens != null) {
+    body.max_completion_tokens = body.max_tokens;
+    delete body.max_tokens;
+    return 'max_tokens→max_completion_tokens';
+  }
+  if (m.includes('temperature') && body.temperature != null) {
+    delete body.temperature;
+    return 'drop temperature';
+  }
+  if (m.includes('response_format') && body.response_format) {
+    delete body.response_format;
+    return 'drop response_format';
+  }
+  if (m.includes('stream_options')) {
+    delete body.stream_options;
+    return 'drop stream_options';
+  }
+  return null;
+}
+
+function mockProseOrJSON({ json, task, ctx }) {
+  if (!json) return mockProse(ctx);
+  return mockJSON(task, ctx);
+}
+
+function costOf(prompt, completion, config) {
+  const p = config.pricing || {};
+  const c = (prompt / 1e6) * (p.inputPerM || 0) + (completion / 1e6) * (p.outputPerM || 0);
+  return Math.round(c * 1e6) / 1e6;
+}
+
+/** JSON 任务：失败时带一次"只输出 JSON"的重试 */
+export async function chatJSON(opts) {
+  const first = await chat({ ...opts, json: true });
+  if (first.data) return first;
+  const retry = await chat({
+    ...opts,
+    json: true,
+    messages: [
+      ...opts.messages,
+      { role: 'assistant', content: first.text.slice(0, 500) },
+      { role: 'user', content: '你上一条输出不是合法 JSON。现在只输出一个合法 JSON 对象，不要任何解释、不要 markdown 代码块。' },
+    ],
+    temperature: 0,
+  });
+  if (!retry.data) {
+    const err = new Error('模型未能返回可解析的 JSON');
+    err.raw = retry.text;
+    throw err;
+  }
+  return { ...retry, usage: addUsage(first.usage, retry.usage), cost: first.cost + retry.cost };
+}
+
+export function addUsage(a = { prompt: 0, completion: 0 }, b = { prompt: 0, completion: 0 }) {
+  return { prompt: (a.prompt || 0) + (b.prompt || 0), completion: (a.completion || 0) + (b.completion || 0) };
+}
+
+export async function ping(opts = {}) {
+  const saved = getConfig();
+  const override = opts.config || opts;
+  const config = {
+    ...saved,
+    ...override,
+    models: { ...saved.models, ...(override.models || {}) },
+    apiKey: override.apiKey || saved.apiKey,
+  };
+  if (config.provider === 'mock') return { ok: true, model: 'mock-forge-1', provider: 'mock' };
+  if (!config.baseUrl) return { ok: false, error: '未填写接口地址', provider: config.provider };
+  try {
+    const r = await chat({
+      messages: [{ role: 'user', content: '回复一个字：好' }],
+      role: 'utility',
+      model: opts.model || config.models.utility,
+      config,
+      maxTokens: 8,
+      temperature: 0,
+      retries: 0,
+    });
+    return { ok: true, model: r.model, provider: config.provider, sample: r.text.slice(0, 20) };
+  } catch (e) {
+    return { ok: false, error: e.message, provider: config.provider, baseUrl: config.baseUrl };
+  }
+}

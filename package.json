@@ -1,0 +1,19 @@
+{
+  "name": "novel-forge",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "墨炉 · 长篇小说创作 Agent 工作台（零依赖）",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node tests/regression.mjs",
+    "desktop": "node scripts/desktop.mjs",
+    "tray": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tray.ps1",
+    "stop": "node scripts/desktop.mjs --stop",
+    "package": "node scripts/package-portable.mjs",
+    "installer": "node scripts/build-installer.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "bench:longrun": "node scripts/longrun-bench.mjs"
+  }
+}

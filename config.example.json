@@ -1,0 +1,62 @@
+{
+  "_说明": "这是配置结构示例，不是运行必需的。非密钥配置存在 data/novel-forge.db 的 config 表里，由界面写入；API Key 只写 .local-secrets.json 或 NOVEL_API_KEY 环境变量，不写在这里，也不进数据库。",
+  "provider": "mock",
+  "baseUrl": "https://api.openai.com/v1",
+  "apiKey": "",
+  "models": {
+    "writer": "gpt-6.1-sol",
+    "outliner": "gpt-6.1-sol",
+    "theme": "gpt-5.4-mini",
+    "critic": "gpt-6.1-sol",
+    "adversary": "gpt-6.1-sol",
+    "chronicler": "gpt-5.4-mini",
+    "utility": "gpt-5.4-mini"
+  },
+  "tiers": {
+    "writer": "high",
+    "outliner": "low",
+    "theme": "low",
+    "critic": "medium",
+    "adversary": "high",
+    "chronicler": "low",
+    "utility": "low"
+  },
+  "requestTimeoutMs": 120000,
+  "fallbackModel": "",
+  "writerB": "",
+  "jsonNoReasoning": true,
+  "dualReview": true,
+  "thirdVote": true,
+  "thirdVoteThreshold": 0.8,
+  "thirdVoteDimThreshold": 1,
+  "temperature": 0.85,
+  "maxTokens": 2200,
+  "contextWindow": 64000,
+  "contextBudgetRatio": 0.55,
+  "pricing": {
+    "inputPerM": 0.15,
+    "outputPerM": 0.6,
+    "currency": "USD"
+  },
+  "detector": {
+    "enabled": false,
+    "url": "",
+    "apiKey": "",
+    "threshold": 0.5
+  },
+  "authorProfile": {
+    "genres": "",
+    "style": "",
+    "pov": "",
+    "tense": "",
+    "wordsPerChapter": 0,
+    "platform": "",
+    "taboos": "",
+    "notes": ""
+  },
+  "sensitiveWords": [],
+  "mcpReadonly": {
+    "enabled": false,
+    "token": ""
+  }
+}

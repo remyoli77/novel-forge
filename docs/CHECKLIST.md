@@ -1,0 +1,102 @@
+# 上传前检查清单
+
+上传到 GitHub / Gitee 之前，逐项确认。全部打勾再推。
+
+---
+
+## 一、隐私与安全（最重要）
+
+- [ ] **没有真实作品名**：开发时的私人作品名已替换为示例名
+      验证：搜一下你开发期用过的作品名，应无输出（本文不列举具体名字）
+- [ ] **没有 API Key**：`grep -rn "sk-[A-Za-z0-9]\{20,\}" .` 应无输出
+- [ ] **没有个人路径**：`grep -rn "C:\\\\Users\\\\" --include=*.mjs --include=*.js --include=*.md .` 应无输出
+- [ ] **没有 data 目录**：`ls data` 应报不存在（含作品正文、记忆、配置）
+- [ ] **没有 dist 目录**：安装包与 ZIP 不放仓库（走 Release 附件）
+- [ ] **没有备份目录**：`data.backup-*` 不入库
+- [ ] 检查 `data/config.json` 若曾存在，确认 `apiKey` 为空
+
+## 二、代码可运行
+
+- [ ] `node --check` 全部 `.mjs` 与 `.js` 通过
+- [ ] 干净目录下 `node server/index.mjs` 能启动，`/api/health` 返回 ok
+- [ ] 首页返回 200，`/css/app.css`、`/js/appearance.js` 可访问
+- [ ] 建项目 → 圣经 → 分卷 → 大纲 → 写正文 → 审校 → 定稿 全链路走通
+- [ ] `node scripts/smoke.mjs` 通过
+- [ ] `npm run bench:longrun -- --chapters 6` 16 项通过
+- [ ] 封面接口返回 SVG（1200×1600）
+- [ ] 平台发布包能导出 ZIP
+- [ ] 6 套主题切换正常，自定义背景图正常
+
+## 三、文档完整
+
+- [ ] `README.md`：项目介绍、快速开始、核心设计、架构、功能表、限制、许可
+- [ ] `README_FULL.md`：完整功能清单（指向自 README）
+- [ ] `DESIGN.md`：产品定位与取舍
+- [ ] `ARCHITECTURE.md`：契约、不变量、模块边界、数据模型
+- [ ] `ROADMAP_V3.md`：版本演进与验收标准
+- [ ] `CONTRIBUTING.md`：贡献方式、硬性约束、提交规范
+- [x] `LICENSE`：GNU AGPL-3.0（已替换全文）
+- [x] `COMMERCIAL.md`：商业授权范围与联系方式（开放前替换邮箱）
+- [x] `TRADEMARK.md`：名称/Logo 使用条款
+- [x] `CONTRIBUTING.md`：AGPL + CLA/DCO
+- [ ] `docs/LICENSING.md`：许可证方案与开放前清单
+- [ ] `docs/PACKAGING.md`：打包与安装
+- [ ] `docs/P4-DECISIONS.md`：关键决策（含"不做什么"）
+- [ ] `docs/LAUNCH.md`：发布文案（About / Release / 社区帖）
+- [ ] 文档间链接没有指向不存在文件（尤其别留 `HANDOFF.md` 死链）
+
+## 四、仓库配置
+
+- [ ] `.gitignore` 覆盖 `data/`、`dist/`、`node_modules/`、`*.db`、`*.log`
+- [ ] `package.json`：`"private": true` 已改为按需（开源可保留 private 防止误发 npm）
+- [ ] `package.json` 的 `repository`、`homepage`、`bugs` 字段填上真实地址
+- [ ] `package.json` 版本号与 Release tag 一致（建议 `v1.0.0`）
+- [ ] `config.example.json` 中 `apiKey` 为空、`mcpReadonly.token` 为空
+
+## 五、首次提交建议
+
+```bash
+cd novel-forge-open
+git init
+git add .
+git status                 # 逐项检查，确认没有 data/ dist/
+git commit -m "feat: 墨炉 Novel Forge v1.0 首发
+
+本地优先的长篇小说创作工作台：
+- 分层生成 L0-L4，分层产物可独立编辑
+- 规则数值账本 + 写前硬门禁
+- 按章时点重建人物状态
+- 审校引文逐字核验 + 分歧第三票
+- 不可变章节提交账本
+- 零依赖 Node + 原生前端"
+git branch -M main
+git remote add origin <repo-url>
+git push -u origin main
+```
+
+## 六、Issue 模板建议（可选但推荐）
+
+建三个标签：`bug`、`feature`、`consistency`（一致性相关单独标，这是项目核心）。
+
+**Bug 模板要点**：期望行为 / 实际行为 / 复现步骤 / Node 版本 / 是否 Mock 模式
+
+**一致性反馈模板要点**：哪一章 / 哪里崩了（人物/规则/伏笔/主线）/ 你期望系统怎么拦
+
+## 七、Release 附件
+
+上传前先构建：
+
+```bash
+npm run package     # dist/墨炉-便携版-v1.0.0.zip
+npm run installer   # dist/墨炉-Setup-v1.0.0.cmd
+```
+
+在 Release 页面附上这两个文件，正文用 `docs/LAUNCH.md` 的「首发介绍」。
+说明需要 Node.js 24+，以及安装器会检查环境。
+
+## 八、上传后建议补充
+
+- [ ] 仓库 About 填一句话（见 `docs/LAUNCH.md`）
+- [ ] Topics 加：`novel` `writing` `ai` `nodejs` `sqlite` `local-first` `chinese`
+- [ ] 开 Discussions（如果愿意接受使用讨论）
+- [ ] 首帖里明确"欢迎哪类反馈"，避免变成泛泛的功能许愿池
