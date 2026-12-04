@@ -2,7 +2,7 @@
 
 上传到 GitHub / Gitee 之前，逐项确认。全部打勾再推。
 
-> **验收记录（2026-12-04）**：`node --check` 60/60；隔离库启动 + `/api/health` OK；`smoke.mjs` 全链路通过；`longrun-bench --chapters 6` 16/16；封面 / 导出 / 6 套主题通过；回归 17/17；命名基因库 3 候选 / 趋势入库 / 中文页面验收通过；新建长篇顺序与“旧设定”标记验收通过；审校全量修复 / 复评状态 / 回滚门禁验收通过；读者 Tab 空状态修复并验收；Windows 便携版启动 OK；Windows 安装器载荷 PK；macOS `.app`/plist/755 权限通过；包内无 data/密钥；SHA256 见 `dist/SHA256SUMS.txt`；CI 三平台矩阵已配置。
+> **验收记录（2026-12-04）**：`node --check` 60/60；隔离库启动 + `/api/health` OK；`smoke.mjs` 全链路通过；`longrun-bench --chapters 6` 16/16；封面 / 导出 / 6 套主题通过；回归 17/17；命名基因库 3 候选 / 趋势入库 / 中文页面验收通过；新建长篇顺序与“旧设定”标记验收通过；审校全量修复 / 复评状态 / 回滚门禁验收通过；Agent 评测 24/24（含修复后重算记忆、链条恢复）；读者 Tab 空状态修复并验收；Windows 便携版启动 OK；Windows 安装器载荷 PK；macOS `.app`/plist/755 权限通过；包内无 data/密钥；SHA256 见 `dist/SHA256SUMS.txt`；CI 三平台矩阵已配置。
 > 剩余：CI 的 macOS/Linux 实跑待 GitHub Actions；macOS 包未签名/未公证，首次打开需右键放行；是否转公开待确认。
 >
 > 私有仓库已首推：`e760350f5f5b9db73695536d643639c2c49306d0`；Release 草稿 `v1.0.0` 已上传 3 个资产（仓库仍为 PRIVATE）。

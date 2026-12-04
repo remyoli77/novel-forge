@@ -15,7 +15,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots'];
 const INCLUDE_FILES = [
   'package.json', 'README.md', 'README_FULL.md', 'LICENSE', 'COMMERCIAL.md', 'TRADEMARK.md',
-  'CONTRIBUTING.md', 'config.example.json', 'ROADMAP_V3.md', 'docs/PACKAGING.md', 'docs/P4-DECISIONS.md',
+  'CONTRIBUTING.md', 'config.example.json', 'ROADMAP_V3.md', 'docs/PACKAGING.md', 'docs/P4-DECISIONS.md', 'docs/EVAL.md',
   '启动墨炉.vbs', '停止墨炉.vbs', '墨炉托盘.vbs', '安装墨炉.ps1', '卸载墨炉.ps1', '安装墨炉.vbs', '卸载墨炉.vbs',
 ];
 const SKIP = new Set(['data', 'dist', 'node_modules', '.git', 'data.backup-20261117', '.local-secrets.json', '.secrets.json', '.env', '.env.local']);

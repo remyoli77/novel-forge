@@ -29,6 +29,7 @@
     "package:mac:dmg": "sh scripts/package-macos-dmg.sh",
     "installer": "node scripts/build-installer.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "eval:agent": "node scripts/eval-agent.mjs",
     "bench:longrun": "node scripts/longrun-bench.mjs"
   }
 }

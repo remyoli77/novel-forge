@@ -29,3 +29,4 @@ desktop.ini
 tmp/
 *.tmp
 .novel-*/
+eval/reports/
