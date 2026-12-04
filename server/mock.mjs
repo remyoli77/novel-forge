@@ -632,7 +632,8 @@ export function mockJSON(task, ctx = {}) {
   if (task === 'naming_instant') {
     const mode = ctx.mode || 'full';
     const current = ctx.current || {};
-    const bank = [
+    const titleStyle = ctx.titleStyle || 'hybrid';
+    const classicBank = [
       {
         theme: '一个替人保管名字的人，最后发现自己的名字也在别人的账上。',
         title: '余温不认账', premise: '他每替人保管一个名字，就忘掉自己的一段旧事；直到账上出现他的名字。',
@@ -704,13 +705,104 @@ export function mockJSON(task, ctx = {}) {
         gene: { shape: '用物件+倒计时做书名', motifs: ['名册', '最后一页', '名字'], conflict: '被撕掉一页就从记忆里消失', tone: '悬疑/冷峻' },
       },
     ];
+    const longBank = [
+      {
+        theme: '他刚继任掌门，师门却送来退婚书，退婚对象是魔尊。',
+        title: '我都当上掌门了你跟我说退婚',
+        premise: '我刚坐上掌门位，师门就替我退了魔尊的婚；退婚书背面写着我的死期。',
+        reason: '身份已经拉满却被一纸退婚打回原点，落差就是钩子。',
+        tags: ['身份', '退婚', '魔尊'],
+        gene: { shape: '第一人称身份反差 + 婚约钩子', motifs: ['掌门', '退婚书', '魔尊'], conflict: '刚掌权就被退婚，退婚对象还是魔尊', tone: '短剧/反讽' },
+      },
+      {
+        theme: '他穿成反派那个早死的爹，本想躺平，结果全宗门都来抱大腿。',
+        title: '穿成反派他爹后我成了全宗白月光',
+        premise: '我穿成反派他爹，只求活过三章；全宗门却把我当成唯一能镇住魔尊的白月光。',
+        reason: '“反派他爹”与“白月光”身份错位，读者立刻想知道他怎么活。',
+        tags: ['穿书', '反派', '身份错位'],
+        gene: { shape: '穿书身份错位 + 全员误认', motifs: ['反派', '爹', '白月光'], conflict: '想活命却被全宗门当成救世主', tone: '短剧/荒诞' },
+      },
+      {
+        theme: '高武世界，主角每死一次就回到三百年前，辈分越活越高。',
+        title: '高武：我比师父多活了三百年',
+        premise: '我死一次就回到三百年前，第七次醒来时，当年的师父还在叫我师祖。',
+        reason: '数字“三百年”把辈分错位量化，荒诞感一眼可见。',
+        tags: ['高武', '辈分', '数字'],
+        gene: { shape: '高武设定 + 辈分/数字反差', motifs: ['高武', '师父', '三百年'], conflict: '越死辈分越高，最后成了师父的师祖', tone: '短剧/爽感' },
+      },
+      {
+        theme: '他只想在宗门后勤躺平，系统却每天给他加魔尊经验。',
+        title: '说好躺平的我怎么成了魔尊',
+        premise: '我只想在后山躺平，系统却把我每天做的饭记成魔尊业绩；全修真界都来讨伐我。',
+        reason: '“躺平”与“魔尊”目标反差，读者想知道系统怎么坑他。',
+        tags: ['系统', '躺平', '魔尊'],
+        gene: { shape: '摆烂目标 + 系统强行升级', motifs: ['躺平', '系统', '魔尊'], conflict: '越想摆烂越被系统推成魔尊', tone: '短剧/搞笑' },
+      },
+      {
+        theme: '他收了一群天才徒弟，自己却连入门剑法都不会，全靠嘴遁。',
+        title: '全宗门都以为我是废物师尊',
+        premise: '我连入门剑法都不会，却靠一张嘴把全宗门忽悠成第一；直到真魔尊来听课。',
+        reason: '“废物”和“师尊”并列，身份反差直接成立。',
+        tags: ['师尊', '废物', '反讽'],
+        gene: { shape: '废物身份 + 全员误认', motifs: ['师尊', '废物', '宗门'], conflict: '越不会越被当成深藏不露', tone: '短剧/反讽' },
+      },
+      {
+        theme: '现代奶茶店开在仙门山脚，掌门喝上瘾后拿镇派法宝抵账。',
+        title: '我在仙门卖奶茶，掌门天天来赊账',
+        premise: '我把奶茶店开到仙门山脚，掌门天天赊账；直到他拿镇派剑抵一杯珍珠奶茶。',
+        reason: '现代小生意撞上仙门权力，日常感和荒诞感同时成立。',
+        tags: ['仙门', '奶茶', '日常'],
+        gene: { shape: '现代职业闯入仙侠 + 日常荒诞', motifs: ['奶茶店', '仙门', '掌门'], conflict: '掌门赊账赊到要拿镇派剑抵债', tone: '短剧/轻喜' },
+      },
+      {
+        theme: '她被退婚当天捡到一个孩子，孩子他爹是刚出关的魔尊。',
+        title: '退婚当天我捡到了魔尊的崽',
+        premise: '退婚当天我捡到一个崽，他管我叫娘，管刚出关的魔尊叫爹。',
+        reason: '退婚与捡崽两个事件硬撞，关系网一秒建立。',
+        tags: ['退婚', '魔尊', '带崽'],
+        gene: { shape: '退婚事件 + 意外关系绑定', motifs: ['退婚', '崽', '魔尊'], conflict: '被退婚当天捡到魔尊的孩子', tone: '短剧/甜爽' },
+      },
+      {
+        theme: '系统逼他走反派剧情，他每次反着来，最后把女主娶回家。',
+        title: '系统让我害女主，我把她娶了',
+        premise: '系统每天催我害女主，我转头给她送饭；任务失败一百次后，她带着嫁妆来救我。',
+        reason: '系统指令与主角选择相反，反差带来连续笑点和悬念。',
+        tags: ['系统', '反派', '女主'],
+        gene: { shape: '系统任务 + 反向操作', motifs: ['系统', '女主', '嫁妆'], conflict: '系统让害女主，主角却把女主娶了', tone: '短剧/甜爽' },
+      },
+      {
+        theme: '他在剑冢沉睡三百年，醒来发现背上长出一柄会说话的剑。',
+        title: '沉睡三百年后我背上多了个剑灵',
+        premise: '我在剑冢睡了三年，醒来背上多了个剑灵；它说我是它第三百个主人。',
+        reason: '沉睡+身体异变，把“金手指”变成甩不掉的麻烦。',
+        tags: ['剑灵', '沉睡', '金手指'],
+        gene: { shape: '沉睡开局 + 身体绑定奇遇', motifs: ['剑冢', '剑灵', '三百年'], conflict: '醒来背上多了个甩不掉的剑灵', tone: '短剧/奇遇' },
+      },
+      {
+        theme: '他继承一座破庙，靠给山精野怪办业务攒香火成圣。',
+        title: '开局一座破庙，我靠香火成圣',
+        premise: '我继承一座漏雨破庙，第一位香客是山鬼；它许愿让整座山都来上香。',
+        reason: '开局资产极低，成长路径具体，数字/经营钩子清楚。',
+        tags: ['庙', '香火', '经营'],
+        gene: { shape: '低开局 + 经营成长', motifs: ['破庙', '香火', '山鬼'], conflict: '靠给山精野怪办业务攒香火成圣', tone: '短剧/经营' },
+      },
+    ];
     const n = Math.max(1, Math.min(8, Number(ctx.count) || 3));
     const used = new Set((ctx.usedTitles || []).map((x) => String(x)));
-    const available = bank.filter((x) => !used.has(x.title));
-    const source = available.length >= n ? available : bank;
-    const start = Math.floor(r() * source.length);
+    const pick = (bank, offset) => {
+      const available = bank.filter((x) => !used.has(x.title));
+      const source = available.length ? available : bank;
+      const item = source[(Math.floor(r() * source.length) + offset) % source.length];
+      used.add(item.title);
+      return item;
+    };
     const candidates = Array.from({ length: n }, (_, i) => {
-      const x = source[(start + i) % source.length];
+      const bank = titleStyle === 'classic'
+        ? classicBank
+        : titleStyle === 'shortdrama'
+          ? longBank
+          : (i % 3 === 2 ? classicBank : longBank);
+      const x = pick(bank, i);
       return {
         seedId: `mock_${i}`,
         theme: mode === 'title' ? (current.theme || x.theme) : x.theme,

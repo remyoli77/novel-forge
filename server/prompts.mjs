@@ -7,7 +7,11 @@ const sys = (role) => `你是「墨炉」小说创作系统中的${role}。你�
 
 /* ---------------- 0. 随机主题 → 书名 + 一句话设定 ---------------- */
 
-export function themeInstantMessages({ theme, genre, platform, themeGenre = '', mustWords = [], repair = '' }) {
+export function themeInstantMessages({ theme, genre, platform, themeGenre = '', mustWords = [], repair = '', titleStyle = '' }) {
+  const shortStyle = titleStyle === 'shortdrama' || titleStyle === 'hybrid';
+  const titleRule = shortStyle
+    ? '起一个 10–24 字的短剧感书名：第一人称或直接对读者说话，带关系错位、身份反差、荒诞前提或数字钩子；可用一个逗号/冒号/问号断句，不要书名号，不要只堆网络热词'
+    : '起一个 4–12 字的书名';
   return [
     { role: 'system', content: sys('书名与卖点策划') },
     {
@@ -19,7 +23,7 @@ ${mustWords.length ? `主题核心词（必须保留，至少两个）：${mustW
 请完成四件事：
 0. anchors：先写下主题里 2–4 个不可替换的核心词（人物、物件、规则、数字），例如“记忆、当铺、三笔”。
 1. reason：用 1–2 句判断这个主题的核心冲突/意象，以及它为什么应该叫某个名字。要说出“这个名字和主题的哪一点咬合”，不要泛泛夸好。
-2. title：起一个 4–12 字的书名。必须来自主题里的一个具体意象、物件、动作或反转；不要用“命运/救赎/秘密/重生/逆袭”这类空词，不要书名号。
+2. title：${titleRule}。必须来自主题里的一个具体意象、物件、动作或反转；不要用“命运/救赎/秘密/重生/逆袭”这类空词，不要书名号。
 3. premise：写一句 40 字内的一句话设定。必须同时写清：主角处境 + 核心冲突 + 书名里的那个意象/钩子。
 
 硬性自检：
@@ -41,9 +45,24 @@ ${repair ? `\n【上一版未通过】${repair}\n必须重写，不要解释。`
 
 /* ---------------- 0b. 命名基因库：多候选 / 趋势提取 ---------------- */
 
+/** 三种命名档位只改书名气质，不改题材、视角与设定真实性。 */
+function titleStyleRule(titleStyle, count) {
+  if (titleStyle === 'shortdrama') {
+    return `- 书名风格=短剧爆点：书名 10–24 字，第一人称或直接对读者说话，优先“关系错位、身份反差、荒诞前提、数字钩子”。可以用一个逗号/冒号/问号断句，但不出现书名号，不要只堆网络热词。
+- 可借用的结构（只学骨架，必须换成你自己的词，禁止照抄）："我都X了，你跟我说Y"、"X的我，遇上了Y"、"我比X高N个Y"、"开局X，结果Y"。
+- 每个书名都要有“具体处境 + 反差/悬念”，让读者一眼知道谁在什么荒诞局面里；不要写成抽象情绪或普通短句。`;
+  }
+  if (titleStyle === 'hybrid') {
+    const long = Math.max(1, Math.round((count * 2) / 3));
+    const short = Math.max(1, count - long);
+    return `- 书名风格=混合偏短剧：本批 ${count} 个候选里，约 ${long} 个用短剧长书名（10–24 字，关系/身份/反转/数字钩子），${short} 个用古典短书名（4–9 字，含蓄、具体意象）。长短两种必须来自不同候选，不能全部一个样。`;
+  }
+  return `- 书名风格=古典克制：书名 4–12 字，用一个具体意象、物件、动作或反转留白；不要网络热词、长句、问号或夸张口号。`;
+}
+
 export function namingInstantMessages({
   genre = '', platform = '', pov = '', style = [], seeds = [], recent = [],
-  mode = 'full', current = {}, count = 5, repair = '',
+  mode = 'full', current = {}, count = 5, repair = '', titleStyle = 'hybrid',
 } = {}) {
   const seedBlock = seeds.map((s, i) => `${i + 1}. seedId=${s.id}
    主题种子：${s.theme || '—'}
@@ -76,15 +95,16 @@ ${seedBlock || '（没有可用基因卡）'}
 ${recentBlock}
 
 硬性要求：
-- 每个候选的书名 4–12 字，不出现书名号；一句话设定 20–60 字。
+${mode === 'premise' ? '- 本轮 title 锁定，书名风格要求只用于理解现有书名，不要改书名。\n' : `${titleStyleRule(titleStyle, count)}\n`}- 一句话设定 20–60 字。
 - 书名和设定必须符合本次题材、平台腔调、视角与文风；种子卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
 - 视角要落到设定里：第一人称必须能由“我”亲历；第三人称限知不能写成全知；双视角要能说清两个视角各看到什么。
 - 书名必须落在一个具体意象、物件、动作或反转上；不要用"命运/救赎/秘密/重生/逆袭/宿命/真相"这类空词。
 - 不要照抄种子卡里的主题句、示例书名或示例设定；也不要只替换同义词。
 - 候选之间、候选与最近已用之间，核心意象和冲突引擎必须明显不同；不要三个都用同一种句式开头。
 - premise 必须写清：主角处境 + 核心冲突 + 代价/钩子；必须和书名是同一个故事。
+- reason 要说明这个名字为什么符合本次命名风格（短剧档说清钩子类型，古典档说清意象），不要泛泛夸好。
 - 如果是"只换书名"，premise 原样返回当前设定；如果是"只换一句话设定"，title 原样返回当前书名。
-- gene 是抽出来的抽象模式，不是成品：shape 写命名骨架，motifs 写可替换意象，conflict 写冲突引擎，tone 写语气；不得包含具体书名、人名、地名或专有设定。
+- gene 是抽出来的抽象模式，不是成品：shape 写命名骨架（短剧档要能看出关系错位/身份反差/数字钩子），motifs 写可替换意象，conflict 写冲突引擎，tone 写语气；不得包含具体书名、人名、地名或专有设定。
 - 不要输出解释、不要 markdown、不要书名号。
 ${repair ? `\n【上一版筛选不足】${repair}\n这次必须换新的意象、物件和冲突，不要重复被拒绝的书名或设定。\n` : ''}
 

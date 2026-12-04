@@ -195,6 +195,7 @@ async function handle(req, res, url) {
       platform: input.platform,
       themeGenre: input.themeGenre,
       mustWords: Array.isArray(input.tags) ? input.tags : input.mustWords,
+      titleStyle: input.titleStyle || input.namingStyle || '',
     });
     return ok(res, r);
   }
@@ -211,6 +212,7 @@ async function handle(req, res, url) {
       mode: input.mode || 'full',
       current: input.current || {},
       recent: Array.isArray(input.recent) ? input.recent : [],
+      titleStyle: input.titleStyle || input.namingStyle || 'hybrid',
     });
     return ok(res, r);
   }
@@ -599,7 +601,7 @@ async function handle(req, res, url) {
         const p = requireProject(id);
         const patch = await body(req);
         const beforeBible = p.bible ? JSON.parse(JSON.stringify(p.bible)) : null;
-        const allowed = ['title', 'premise', 'genre', 'styles', 'pov', 'tense', 'platform', 'archetypes', 'lengthPlan', 'bible', 'volumes', 'settings', 'materialTags', 'intro', 'status'];
+        const allowed = ['title', 'premise', 'genre', 'styles', 'namingStyle', 'pov', 'tense', 'platform', 'archetypes', 'lengthPlan', 'bible', 'volumes', 'settings', 'materialTags', 'intro', 'status'];
         for (const k of allowed) if (patch[k] !== undefined) p[k] = patch[k];
         if (patch.title !== undefined) p.title = cleanBookTitle(p.title) || '未命名长篇';
 

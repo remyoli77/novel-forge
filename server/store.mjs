@@ -289,6 +289,7 @@ export function emptyProject(fields = {}) {
     premise: fields.premise || '',
     genre: fields.genre || 'xuanhuan',
     styles: fields.styles || ['cold'],
+    namingStyle: fields.namingStyle || 'hybrid',
     pov: fields.pov || 'third-limited',
     tense: fields.tense || 'past',
     platform: fields.platform || 'qidian',

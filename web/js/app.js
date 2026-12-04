@@ -395,6 +395,14 @@ function openNewProject() {
       </div>
       <div class="field mt"><label>题材（必选）</label><div class="genre-grid" id="np-genres">${genres}</div></div>
       <div class="field"><label>文风（必选，可多选）</label><div class="style-chips" id="np-styles">${styles}</div></div>
+      <div class="field"><label>命名风格</label>
+        <div class="style-chips" id="np-title-styles">
+          <button class="style-chip" type="button" data-title-style="classic">古典克制</button>
+          <button class="style-chip on" type="button" data-title-style="hybrid">混合偏短剧</button>
+          <button class="style-chip" type="button" data-title-style="shortdrama">短剧爆点</button>
+        </div>
+        <div class="tiny muted mt">短剧档 10–24 字，关系/反转/数字钩子；混合档约 2 个短剧名 + 1 个古典名。</div>
+      </div>
       <div class="grid-3">
         <div class="field"><label>视角（必选）</label><select class="select" id="np-pov">
           ${S.templates.povs.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div>
@@ -402,7 +410,7 @@ function openNewProject() {
           ${S.templates.platforms.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div>
         <div class="field"><label>计划章数（必选）</label><input class="input" id="np-chapters" type="number" value="40" min="1" /></div>
       </div>
-      <div class="tiny muted">题材/文风/视角/平台决定抽题方向；改动后，已抽候选会标记为“旧设定”。计划章数只影响分卷，不影响命名。</div>
+      <div class="tiny muted">题材/文风/视角/平台/命名风格决定抽题方向；改动后，已抽候选会标记为“旧设定”。计划章数只影响分卷，不影响命名。</div>
     </div>
     <div class="card flat" style="padding:12px;margin-bottom:10px">
       <div class="row" style="justify-content:space-between;align-items:center">
@@ -448,6 +456,8 @@ function openNewProject() {
     onMount(m) {
       let genre = 'xuanhuan';
       const stylesSel = new Set(['cold']);
+      let titleStyle = 'hybrid';
+      const TITLE_STYLE_LABEL = { classic: '古典克制', hybrid: '混合偏短剧', shortdrama: '短剧爆点' };
       let candidates = [];
       let candidateMode = 'full';
       let selectedTheme = '';
@@ -489,7 +499,7 @@ function openNewProject() {
         const pov = S.templates.povs.find((p) => p.id === povEl.value)?.label || povEl.value;
         const platform = S.templates.platforms.find((p) => p.id === platformEl.value)?.label || platformEl.value;
         const stylesText = styleLabels([...stylesSel]).join(' + ') || '未选文风';
-        const text = `${genreLabel(genre)} · ${stylesText} · ${pov} · ${platform}`;
+        const text = `${genreLabel(genre)} · ${stylesText} · ${pov} · ${platform} · 命名：${TITLE_STYLE_LABEL[titleStyle]}`;
         if (baseSummaryEl) baseSummaryEl.textContent = text;
         if (genStatusEl) {
           genStatusEl.textContent = candidates.length
@@ -548,7 +558,7 @@ function openNewProject() {
         try {
           const r = await api.themeInstant({
             theme: theme.theme, genre, platform: $('#np-platform', m).value,
-            themeGenre: theme.genre || '', tags: theme.tags || [],
+            themeGenre: theme.genre || '', tags: theme.tags || [], titleStyle,
           });
           titleEl.value = r.title;
           premiseEl.value = r.premise;
@@ -573,6 +583,7 @@ function openNewProject() {
             platform: platformEl.value,
             pov: povEl.value,
             style: [...stylesSel],
+            titleStyle,
             count: 3,
             mode,
             current: {
@@ -603,6 +614,7 @@ function openNewProject() {
       const sync = () => {
         $$('[data-genre]', m).forEach((b) => b.classList.toggle('on', b.dataset.genre === genre));
         $$('[data-style]', m).forEach((b) => b.classList.toggle('on', stylesSel.has(b.dataset.style)));
+        $$('[data-title-style]', m).forEach((b) => b.classList.toggle('on', b.dataset.titleStyle === titleStyle));
       };
       $$('[data-genre]', m).forEach((b) => b.addEventListener('click', () => {
         genre = b.dataset.genre; sync(); markStale();
@@ -611,6 +623,10 @@ function openNewProject() {
         const id = b.dataset.style;
         if (stylesSel.has(id)) stylesSel.delete(id); else stylesSel.add(id);
         if (!stylesSel.size) stylesSel.add(id);
+        sync(); markStale();
+      }));
+      $$('[data-title-style]', m).forEach((b) => b.addEventListener('click', () => {
+        titleStyle = b.dataset.titleStyle;
         sync(); markStale();
       }));
       povEl.addEventListener('change', markStale);
@@ -639,6 +655,7 @@ function openNewProject() {
           const p = await createProject({
             title, premise, genre, styles: [...stylesSel],
             pov: $('#np-pov', m).value, platform: $('#np-platform', m).value,
+            namingStyle: titleStyle,
             lengthPlan: { targetChapters: Number($('#np-chapters', m).value) || 40, wordsPerChapter: 2400, volumes: 4 },
           });
           closeModal();

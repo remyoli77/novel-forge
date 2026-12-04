@@ -297,6 +297,19 @@ await test('命名提示词带入视角与题材约束', async () => {
   assert(content.includes('题材=xuanhuan'), '提示词缺题材约束');
 });
 
+await test('短剧档提示词带长书名与钩子约束', async () => {
+  const content = P.namingInstantMessages({
+    genre: 'xuanhuan', platform: 'fanqie', pov: 'first', style: ['fast'],
+    titleStyle: 'shortdrama',
+    seeds: [{ id: 's1', theme: '刚当上掌门就被退婚', shape: '身份反差', motifs: ['掌门'], conflict: '退婚对象是魔尊', tone: '短剧' }],
+    count: 3,
+  })[1].content;
+  assert(content.includes('10–24 字'), '短剧档缺长度约束');
+  assert(content.includes('关系错位') && content.includes('数字钩子'), '短剧档缺钩子类型');
+  assert(content.includes('我都X了，你跟我说Y'), '短剧档缺句式骨架');
+});
+
+
 await test('近重复候选被拦住', async () => {
   const before = N.namingStats().total;
   const r = N.addNamingItems([{
@@ -320,6 +333,24 @@ await test('Mock 生成 3 候选 + 趋势入库', async () => {
   assert(t.added >= 1, `趋势未入库：added=${t.added}, skipped=${t.skipped}`);
   assert(t.total <= 500, `趋势后超上限：${t.total}`);
 });
+
+await test('短剧档候选书名落在 10–24 字且不截断', async () => {
+  const r = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'fanqie', count: 3, titleStyle: 'shortdrama' });
+  assert(r.candidates.length === 3, `候选数=${r.candidates.length}`);
+  for (const c of r.candidates) {
+    assert(c.title.length >= 10 && c.title.length <= 24, `短剧书名长度=${c.title.length}：${c.title}`);
+    assert(!/^[《「『"“]|[\u300b」』"”]$/.test(c.title), `书名残留引号：${c.title}`);
+  }
+  assert(r.candidates.some((c) => /我|你/.test(c.title)), '短剧候选缺少第一/第二人称钩子');
+});
+
+await test('混合档同时给出长短书名', async () => {
+  const r = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'qidian', count: 3, titleStyle: 'hybrid' });
+  const lens = r.candidates.map((c) => c.title.length);
+  assert(lens.some((n) => n >= 10), `混合档缺长书名：${lens.join('/')}`);
+  assert(lens.some((n) => n <= 9), `混合档缺古典短书名：${lens.join('/')}`);
+});
+
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

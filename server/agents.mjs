@@ -92,7 +92,7 @@ export function ensureChapterMeta(project, n) {
 /* ---------------- 1. 一句话 → 方向 ---------------- */
 
 /** 随机主题 → AI 判断为什么叫这个名字，并生成书名 + 一句话设定（新建长篇用，不挂项目） */
-export async function generateThemeInstant({ theme, genre, platform, themeGenre = '', mustWords = [] } = {}) {
+export async function generateThemeInstant({ theme, genre, platform, themeGenre = '', mustWords = [], titleStyle = '' } = {}) {
   const text = String(theme || '').trim();
   if (!text) throw new Error('缺少主题');
   const must = (Array.isArray(mustWords) ? mustWords : [])
@@ -100,13 +100,13 @@ export async function generateThemeInstant({ theme, genre, platform, themeGenre 
 
   const run = async (repair = '') => {
     const res = await chatJSON({
-      messages: P.themeInstantMessages({ theme: text, genre, platform, themeGenre, mustWords: must, repair }),
+      messages: P.themeInstantMessages({ theme: text, genre, platform, themeGenre, mustWords: must, repair, titleStyle }),
       role: 'theme', task: 'theme_instant',
-      ctx: { theme: text, genre, platform, mustWords: must, repair: !!repair },
+      ctx: { theme: text, genre, platform, mustWords: must, repair: !!repair, titleStyle },
       temperature: repair ? 0.6 : 0.85,
     });
     const d = res.data || {};
-    const title = String(d.title || '').replace(/[《》「」『』"'“”]/g, '').trim().slice(0, 20);
+    const title = String(d.title || '').replace(/[《》「」『』"'“”]/g, '').trim().slice(0, 30);
     const premise = String(d.premise || '').trim().slice(0, 100);
     const reason = String(d.reason || '').trim().slice(0, 240);
     const anchors = (Array.isArray(d.anchors) ? d.anchors : [])

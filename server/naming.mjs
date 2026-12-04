@@ -15,6 +15,18 @@ export const NAMING_MAX = 500;
 const CLASSIC_MIN = 100;
 const SOURCES = new Set(['classic', 'llm', 'trend', 'material', 'import']);
 const KINDS = new Set(['theme', 'gene', 'hybrid']);
+const TITLE_STYLES = new Set(['classic', 'hybrid', 'shortdrama']);
+const TITLE_RANGE = {
+  classic: [4, 12],
+  hybrid: [4, 24],
+  shortdrama: [10, 24],
+};
+
+const titleStyleOf = (value) => (TITLE_STYLES.has(value) ? value : 'hybrid');
+const titleFitsStyle = (title, titleStyle) => {
+  const [min, max] = TITLE_RANGE[titleStyleOf(titleStyle)];
+  return title.length >= min && title.length <= max;
+};
 
 const clean = (s, max = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 const arr = (v, max = 6) => (Array.isArray(v) ? v : []).map((x) => clean(x, 24)).filter(Boolean).slice(0, max);
@@ -102,7 +114,7 @@ export function normalizeCard(raw = {}, fallback = {}) {
   const tags = uniq(arr(raw.tags, 6));
   const examples = (Array.isArray(raw.examples) ? raw.examples : [])
     .map((ex) => ({
-      title: clean(ex?.title, 20).replace(/[《》「」『』"'“”]/g, ''),
+      title: clean(ex?.title, 30).replace(/[《》「」『』"'“”]/g, ''),
       premise: clean(ex?.premise, 120),
     }))
     .filter((ex) => ex.title.length >= 2 && ex.premise.length >= 6)
@@ -325,12 +337,13 @@ function safeSeeds(cards) {
   }));
 }
 
-function normalizeCandidate(raw, { mode, current, genre, platform }) {
-  const title = clean(raw.title, 20).replace(/[《》「」『』"'“”]/g, '');
+function normalizeCandidate(raw, { mode, current, genre, platform, titleStyle = 'hybrid' }) {
+  const title = clean(raw.title, 30).replace(/[《》「」『』"'“”]/g, '');
   const premise = clean(raw.premise, 100);
   const theme = clean(raw.theme || current.theme, 80);
-  const finalTitle = mode === 'premise' ? clean(current.title, 20) : title;
+  const finalTitle = mode === 'premise' ? clean(current.title, 30) : title;
   const finalPremise = mode === 'title' ? clean(current.premise, 100) : premise;
+  if (mode !== 'premise' && !titleFitsStyle(finalTitle, titleStyle)) return null;
   if (mode !== 'title' && finalPremise.length < 8) return null;
   if (!finalTitle || finalTitle.length < 2) return null;
   if (mode === 'full' && (!theme || theme.length < 6)) return null;
@@ -352,13 +365,37 @@ function normalizeCandidate(raw, { mode, current, genre, platform }) {
   };
 }
 
-function fallbackCandidates(seeds, count, { mode, current, genre, platform }) {
+function shortDramaFallbackTitles(theme, count) {
+  const core = clean(theme, 20).replace(/[，。！？、；：""''…·《》「」『』]/g, '');
+  if (core.length < 2) return [];
+  const head = core.slice(0, 8);
+  const patterns = [
+    `我都${head}了你跟我说这个`,
+    `${head}的我，遇上了大麻烦`,
+    `说好${head}，结果全变了`,
+    `开局${head}，我成了全场最离谱的人`,
+    `我靠${head}，成了全宗门的笑话`,
+  ];
+  return patterns.filter((t) => t.length >= 10 && t.length <= 24).slice(0, count);
+}
+
+function fallbackCandidates(seeds, count, { mode, current, genre, platform, titleStyle = 'hybrid' }) {
   if (mode === 'title') {
-    const titles = titleCandidates(current.theme || '', genre);
-    return titles.slice(0, count).map((title) => ({
-      theme: current.theme || '', title, premise: current.premise || '',
-      reason: '模型未返回可用书名，先用本地命名变体兜底。', tags: [], fallback: true,
-    }));
+    const titles = titleCandidates(current.theme || '', genre)
+      .filter((t) => titleFitsStyle(t, titleStyle));
+    if (titles.length) {
+      return titles.slice(0, count).map((title) => ({
+        theme: current.theme || '', title, premise: current.premise || '',
+        reason: '模型未返回可用书名，先用本地命名变体兜底。', tags: [], fallback: true,
+      }));
+    }
+    const local = shortDramaFallbackTitles(current.theme || current.premise || '', count);
+    if (local.length) {
+      return local.map((title) => ({
+        theme: current.theme || '', title, premise: current.premise || '',
+        reason: '模型未返回可用书名，先用本地短剧句式兜底；建议重试换一批。', tags: [], fallback: true,
+      }));
+    }
   }
   if (mode === 'premise') {
     return [{
@@ -385,10 +422,10 @@ function fallbackCandidates(seeds, count, { mode, current, genre, platform }) {
 
 function normalizeRecent(recent = []) {
   return (Array.isArray(recent) ? recent : []).map((r) => {
-    if (typeof r === 'string') return { id: '', title: clean(r, 20), premise: '' };
+    if (typeof r === 'string') return { id: '', title: clean(r, 30), premise: '' };
     return {
       id: clean(r?.id, 40),
-      title: clean(r?.title, 20),
+      title: clean(r?.title, 30),
       premise: clean(r?.premise, 100),
     };
   }).filter((r) => r.id || r.title || r.premise);
@@ -397,8 +434,9 @@ function normalizeRecent(recent = []) {
 /** 新建长篇：抽 3 个候选；mode=full/title/premise。 */
 export async function generateNamingCandidates({
   genre = '', platform = '', pov = '', style = [], count = 3, mode = 'full',
-  current = {}, recent = [],
+  current = {}, recent = [], titleStyle = 'hybrid',
 } = {}) {
+  const namingStyle = titleStyleOf(titleStyle);
   const n = Math.max(1, Math.min(5, Number(count) || 3));
   const askCount = Math.min(8, n + 4);
   const recentList = normalizeRecent(recent);
@@ -428,11 +466,13 @@ export async function generateNamingCandidates({
         mode,
         current,
         count: askCount,
+        titleStyle: namingStyle,
       }),
       role: 'theme', task: 'naming_instant',
       temperature: mode === 'full' ? 0.95 : 0.82,
       ctx: {
         genre, platform, pov, mode, seeds: seeds.length, count: askCount, current,
+        titleStyle: namingStyle,
         usedTitles: [...existingTitles, ...recentTitles].slice(-30),
         extra: { seed: Date.now() },
       },
@@ -440,11 +480,11 @@ export async function generateNamingCandidates({
     usage = res.usage;
     cost = res.cost || 0;
   } catch (e) {
-    const fallback = fallbackCandidates(seeds, n, { mode, current, genre, platform });
+    const fallback = fallbackCandidates(seeds, n, { mode, current, genre, platform, titleStyle: namingStyle });
     if (fallback.length) {
       touchNaming(seeds.map((s) => s.id));
       return {
-        candidates: fallback, seeds: safeSeeds(seeds), fallback: true,
+        candidates: fallback, seeds: safeSeeds(seeds), fallback: true, titleStyle: namingStyle,
         warning: `模型调用失败，已用本地基因卡兜底：${e.message}`,
         usage: null, cost: 0, library: namingStats(),
       };
@@ -456,7 +496,7 @@ export async function generateNamingCandidates({
   const usedTitles = [...existingTitles, ...recentTitles];
   const usedPremises = [...existingPremises, ...recentPremises];
   const accept = (item) => {
-    const cand = normalizeCandidate(item, { mode, current, genre, platform });
+    const cand = normalizeCandidate(item, { mode, current, genre, platform, titleStyle: namingStyle });
     if (!cand) return;
     if (mode !== 'premise' && tooClose(cand.title, usedTitles, 0.7)) return;
     if (mode !== 'title' && tooClose(cand.premise, usedPremises, 0.56)) return;
@@ -486,12 +526,14 @@ export async function generateNamingCandidates({
           mode,
           current,
           count: Math.min(8, missing + 3),
+          titleStyle: namingStyle,
           repair: `上一版只有 ${accepted.length} 个候选通过去重，还需要 ${missing} 个。已拒绝/已用书名：${usedTitles.slice(-12).join('、') || '（无）'}。`,
         }),
         role: 'theme', task: 'naming_instant',
         temperature: mode === 'full' ? 0.95 : 0.82,
         ctx: {
           genre, platform, pov, mode, seeds: seeds.length, count: missing + 3, current,
+          titleStyle: namingStyle,
           usedTitles: usedTitles.slice(-30),
           extra: { seed: Date.now() + 1 },
         },
@@ -513,10 +555,10 @@ export async function generateNamingCandidates({
   }
 
   if (!accepted.length) {
-    const fallback = fallbackCandidates(seeds, n, { mode, current, genre, platform });
+    const fallback = fallbackCandidates(seeds, n, { mode, current, genre, platform, titleStyle: namingStyle });
     touchNaming(seeds.map((s) => s.id));
     return {
-      candidates: fallback, seeds: safeSeeds(seeds), fallback: true,
+      candidates: fallback, seeds: safeSeeds(seeds), fallback: true, titleStyle: namingStyle,
       warning: '模型返回的候选都与已有库/最近使用过近，已用本地基因卡兜底',
       usage, cost, library: namingStats(),
     };
@@ -531,12 +573,18 @@ export async function generateNamingCandidates({
   }
   touchNaming(seeds.map((s) => s.id));
 
+  const hasLong = accepted.some((c) => c.title.length >= 10);
+  const hasShort = accepted.some((c) => c.title.length <= 9);
+  const hybridMix = namingStyle !== 'hybrid' || mode !== 'full' || accepted.length < 2 || (hasLong && hasShort);
+
   return {
     candidates: accepted,
     seeds: safeSeeds(seeds),
     fallback: false,
+    titleStyle: namingStyle,
     warning: [
       accepted.length < n ? `只筛出 ${accepted.length} 个合格候选，可再换一批` : '',
+      !hybridMix ? '混合档没凑齐「短剧长名 + 古典短名」的搭配，可再换一批' : '',
       retryWarning,
     ].filter(Boolean).join('；'),
     usage,
