@@ -387,92 +387,254 @@ function openNewProject() {
 
   openModal(`
     <h2>新建长篇</h2>
-    <div class="m-sub">先给一句话。题材与文风可以之后再调，所有设定都可改。</div>
-    <div class="field mb"><label>书名</label>
-      <div class="row" style="gap:6px">
-        <input class="input" id="np-title" style="flex:1" placeholder="例如：临街旧铺" />
-        <button class="btn tiny" type="button" id="np-theme">随机主题</button>
+    <div class="m-sub">按 1→2→3 走：先定基础设定，再抽主题候选，最后确认书名与设定。基础设定会决定候选的题材、文风、视角和平台腔调。</div>
+    <div class="card flat" style="padding:12px;margin-bottom:10px">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="serif" style="font-weight:600">1. 基础设定（必选）</div>
+        <span class="tiny muted" id="np-base-summary"></span>
+      </div>
+      <div class="field mt"><label>题材（必选）</label><div class="genre-grid" id="np-genres">${genres}</div></div>
+      <div class="field"><label>文风（必选，可多选）</label><div class="style-chips" id="np-styles">${styles}</div></div>
+      <div class="grid-3">
+        <div class="field"><label>视角（必选）</label><select class="select" id="np-pov">
+          ${S.templates.povs.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div>
+        <div class="field"><label>发布平台（必选）</label><select class="select" id="np-platform">
+          ${S.templates.platforms.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div>
+        <div class="field"><label>计划章数（必选）</label><input class="input" id="np-chapters" type="number" value="40" min="1" /></div>
+      </div>
+      <div class="tiny muted">题材/文风/视角/平台决定抽题方向；改动后，已抽候选会标记为“旧设定”。计划章数只影响分卷，不影响命名。</div>
+    </div>
+    <div class="card flat" style="padding:12px;margin-bottom:10px">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="serif" style="font-weight:600">2. 抽主题候选</div>
+        <span class="tiny muted" id="np-gen-status"></span>
+      </div>
+      <div class="row wrap mt" style="gap:8px;align-items:center">
+        <button class="btn primary" type="button" id="np-theme">AI 抽 3 个主题</button>
+        <span class="tiny muted">每张卡包含主题句、书名和一句话设定；也可以跳过抽题，直接手写。</span>
       </div>
     </div>
-    <div class="field mb"><label>一句话设定</label>
-      <textarea class="textarea" id="np-premise" rows="3" placeholder="一个能典当记忆的当铺，掌柜每晚只做三笔生意。"></textarea>
-      <div class="tiny muted" id="np-theme-reason" style="min-height:18px;margin-top:4px"></div>
-    </div>
-    <div class="field mb"><label>题材</label><div class="genre-grid" id="np-genres">${genres}</div></div>
-    <div class="field mb"><label>文风（可多选）</label><div class="style-chips" id="np-styles">${styles}</div></div>
-    <div class="grid-3">
-      <div class="field"><label>视角</label><select class="select" id="np-pov">
-        ${S.templates.povs.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div>
-      <div class="field"><label>发布平台</label><select class="select" id="np-platform">
-        ${S.templates.platforms.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div>
-      <div class="field"><label>计划章数</label><input class="input" id="np-chapters" type="number" value="40" min="1" /></div>
+    <div class="card flat" style="padding:12px">
+      <div class="serif" style="font-weight:600">3. 确认书名与一句话设定</div>
+      <div class="flag-row" id="np-stale" style="display:none;margin-top:8px">
+        <span class="chip warn tiny">旧设定</span>
+        <span class="small">基础设定已变，当前候选基于旧设定；建议按新设定重抽。直接创建会保留当前书名/设定。</span>
+        <button class="btn tiny primary" type="button" id="np-stale-regen">按新设定重抽</button>
+      </div>
+      <div class="field mt" id="np-theme-panel" style="display:none">
+        <label>主题候选 <span class="tiny muted" id="np-theme-lib"></span></label>
+        <div class="grid-3" id="np-theme-cards" style="gap:8px"></div>
+        <div class="row wrap mt" style="gap:6px">
+          <button class="btn tiny" type="button" id="np-theme-more">换一批</button>
+          <button class="btn tiny ghost" type="button" id="np-theme-title">只换书名</button>
+          <button class="btn tiny ghost" type="button" id="np-theme-premise">只换设定</button>
+          <span class="tiny muted">点候选卡填入；库会记住最近用过的书名/设定，下一批自动避开。</span>
+        </div>
+      </div>
+      <div class="field mt"><label>书名</label>
+        <input class="input" id="np-title" placeholder="例如：临街旧铺" />
+      </div>
+      <div class="field"><label>一句话设定</label>
+        <textarea class="textarea" id="np-premise" rows="3" placeholder="一个能典当记忆的当铺，掌柜每晚只做三笔生意。"></textarea>
+        <div class="tiny muted" id="np-theme-reason" style="min-height:18px;margin-top:4px"></div>
+      </div>
     </div>
     <div class="modal-foot">
       <button class="btn ghost" data-close>取消</button>
       <button class="btn primary" id="np-create">创建并开始构思</button>
     </div>
   `, {
+    wide: true,
     onMount(m) {
       let genre = 'xuanhuan';
       const stylesSel = new Set(['cold']);
-      const sync = () => {
-        $$('[data-genre]', m).forEach((b) => b.classList.toggle('on', b.dataset.genre === genre));
-        $$('[data-style]', m).forEach((b) => b.classList.toggle('on', stylesSel.has(b.dataset.style)));
+      let candidates = [];
+      let candidateMode = 'full';
+      let selectedTheme = '';
+      let candidatesStale = false;
+      const recentKey = 'novel.naming.recent';
+      const titleEl = $('#np-title', m);
+      const premiseEl = $('#np-premise', m);
+      const reasonEl = $('#np-theme-reason', m);
+      const panel = $('#np-theme-panel', m);
+      const cardsEl = $('#np-theme-cards', m);
+      const libEl = $('#np-theme-lib', m);
+      const staleEl = $('#np-stale', m);
+      const baseSummaryEl = $('#np-base-summary', m);
+      const genStatusEl = $('#np-gen-status', m);
+      const povEl = $('#np-pov', m);
+      const platformEl = $('#np-platform', m);
+      const readRecent = () => {
+        try {
+          const list = JSON.parse(localStorage.getItem(recentKey) || '[]');
+          return Array.isArray(list) ? list.slice(0, 20) : [];
+        } catch { return []; }
       };
-      $$('[data-genre]', m).forEach((b) => b.addEventListener('click', () => { genre = b.dataset.genre; sync(); }));
-      $$('[data-style]', m).forEach((b) => b.addEventListener('click', () => {
-        const id = b.dataset.style;
-        if (stylesSel.has(id)) stylesSel.delete(id); else stylesSel.add(id);
-        if (!stylesSel.size) stylesSel.add(id);
-        sync();
-      }));
-      $('#np-theme', m).addEventListener('click', async () => {
-        const btn = $('#np-theme', m);
+      const rememberRecent = (c) => {
+        const title = String(c?.title || '').trim();
+        if (!title) return;
+        const list = readRecent().filter((x) => x.title !== title);
+        list.unshift({ id: c.seedId || '', title, premise: String(c.premise || '').slice(0, 100) });
+        try { localStorage.setItem(recentKey, JSON.stringify(list.slice(0, 20))); } catch {}
+      };
+      const setReason = (c, extra = '') => {
+        if (!reasonEl) return;
+        const parts = [];
+        if (c?.theme) parts.push(`主题：${c.theme}`);
+        if (c?.reason) parts.push(c.reason);
+        if (extra) parts.push(extra);
+        reasonEl.textContent = parts.join(' ｜ ');
+      };
+      const updateBaseSummary = () => {
+        const pov = S.templates.povs.find((p) => p.id === povEl.value)?.label || povEl.value;
+        const platform = S.templates.platforms.find((p) => p.id === platformEl.value)?.label || platformEl.value;
+        const stylesText = styleLabels([...stylesSel]).join(' + ') || '未选文风';
+        const text = `${genreLabel(genre)} · ${stylesText} · ${pov} · ${platform}`;
+        if (baseSummaryEl) baseSummaryEl.textContent = text;
+        if (genStatusEl) {
+          genStatusEl.textContent = candidates.length
+            ? (candidatesStale ? '候选基于旧设定，建议重抽' : `候选基于：${text}`)
+            : `将基于：${text}`;
+        }
+      };
+      const markStale = () => {
+        if (candidates.length) {
+          candidatesStale = true;
+          if (staleEl) staleEl.style.display = '';
+        }
+        updateBaseSummary();
+      };
+      const renderCards = (r, mode) => {
+        candidates = Array.isArray(r.candidates) ? r.candidates : [];
+        candidateMode = mode;
+        if (!candidates.length) return;
+        candidatesStale = false;
+        if (staleEl) staleEl.style.display = 'none';
+        updateBaseSummary();
+        cardsEl.innerHTML = candidates.map((c, i) => `
+          <button class="card flat" data-np-cand="${i}" type="button"
+            style="text-align:left;padding:10px;border:1px solid ${i === 0 ? 'var(--accent)' : 'var(--line)'};background:transparent;cursor:pointer">
+            <div class="tiny muted">${mode === 'full' ? esc(c.theme || '') : mode === 'title' ? '新书名' : '新设定'}</div>
+            <div style="font-weight:600;margin-top:3px">${esc(c.title || '')}</div>
+            ${mode !== 'title' ? `<div class="tiny muted mt">${esc(c.premise || '')}</div>` : ''}
+            ${c.reason ? `<div class="tiny muted mt">${esc(String(c.reason).slice(0, 60))}</div>` : ''}
+            <div class="row wrap mt" style="gap:4px">${(c.tags || []).map((t) => `<span class="chip tiny">${esc(t)}</span>`).join('')}</div>
+          </button>`).join('');
+        panel.style.display = '';
+        libEl.textContent = `命名库 ${r.library?.total ?? '—'}/${r.library?.max ?? 500} · ${r.fallback ? '本地兜底' : 'AI 合成'}`;
+        $$('[data-np-cand]', cardsEl).forEach((el) => el.addEventListener('click', () => applyCandidate(Number(el.dataset.npCand))));
+      };
+      const applyCandidate = (idx) => {
+        const c = candidates[idx];
+        if (!c) return;
+        if (candidateMode === 'full') {
+          titleEl.value = c.title || '';
+          premiseEl.value = c.premise || '';
+          selectedTheme = c.theme || '';
+        } else if (candidateMode === 'title') {
+          titleEl.value = c.title || '';
+        } else {
+          premiseEl.value = c.premise || '';
+        }
+        setReason(c);
+        rememberRecent(c);
+        $$('[data-np-cand]', cardsEl).forEach((el) => {
+          el.style.borderColor = Number(el.dataset.npCand) === idx ? 'var(--accent)' : 'var(--line)';
+        });
+      };
+      const legacyFallback = async (err) => {
         const theme = drawThemes({ count: 1, platform: $('#np-platform', m).value, genre })[0];
-        if (!theme) return toast('当前题材/平台没有可抽的主题', 'err');
-        const titleEl = $('#np-title', m);
-        const premiseEl = $('#np-premise', m);
-        const reasonEl = $('#np-theme-reason', m);
-        const oldText = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = 'AI 起名中…';
-        if (reasonEl) reasonEl.textContent = '';
+        if (!theme) throw err;
         try {
           const r = await api.themeInstant({
-            theme: theme.theme,
-            genre,
-            platform: $('#np-platform', m).value,
-            themeGenre: theme.genre || '',
-            tags: theme.tags || [],
+            theme: theme.theme, genre, platform: $('#np-platform', m).value,
+            themeGenre: theme.genre || '', tags: theme.tags || [],
           });
-          // 书名和设定必须一起换，否则会出现“新书名 + 旧设定”
           titleEl.value = r.title;
           premiseEl.value = r.premise;
-          if (reasonEl) {
-            const parts = [];
-            if (r.mustWords?.length) parts.push(`主题核心词：${r.mustWords.join('、')}（保留 ${r.mustCoverage}/${r.mustWords.length}）`);
-            else if (r.anchors?.length) parts.push(`主题锚点：${r.anchors.join('、')}`);
-            if (r.reason) parts.push(`AI 判断：${r.reason}`);
-            if (r.warning) parts.push(`⚠ ${r.warning}`);
-            reasonEl.textContent = parts.join(' ｜ ');
-          }
-          toast(`已按主题生成：${r.title}`);
-        } catch (e) {
-          // AI 失败时用同一组本地主题兜底，仍然保证书名与设定成对
+          setReason({ theme: theme.theme, reason: r.reason }, r.warning ? `⚠ ${r.warning}` : '');
+        } catch {
           titleEl.value = theme.title;
           premiseEl.value = theme.premise;
-          if (reasonEl) reasonEl.textContent = `AI 起名失败，已用本地主题兜底：${e.message}`;
-          toast('AI 起名失败，已用本地主题兜底', 'err');
+          setReason({ theme: theme.theme, reason: 'AI 起名失败，已用本地主题兜底' });
+        }
+      };
+      const drawNaming = async (mode = 'full') => {
+        const btn = $('#np-theme', m);
+        const oldText = btn.textContent;
+        if (candidatesStale && mode !== 'full') return toast('基础设定已变，请先按新设定重抽，再只换书名/设定', 'err');
+        if (mode === 'title' && !premiseEl.value.trim()) return toast('先有一句话设定，再只换书名', 'err');
+        if (mode === 'premise' && !titleEl.value.trim()) return toast('先有书名，再只换设定', 'err');
+        btn.disabled = true;
+        btn.textContent = mode === 'full' ? 'AI 抽题中…' : '生成候选中…';
+        try {
+          const r = await api.namingInstant({
+            genre,
+            platform: platformEl.value,
+            pov: povEl.value,
+            style: [...stylesSel],
+            count: 3,
+            mode,
+            current: {
+              theme: selectedTheme || '',
+              title: titleEl.value.trim(),
+              premise: premiseEl.value.trim(),
+            },
+            recent: readRecent(),
+          });
+          if (!r.candidates?.length) throw new Error(r.warning || '没有生成可用候选');
+          renderCards(r, mode);
+          if (mode === 'full') applyCandidate(0);
+          toast(mode === 'full' ? `已抽到 ${r.candidates.length} 个候选` : (mode === 'title' ? '已生成书名候选' : '已生成设定候选'));
+        } catch (e) {
+          if (mode === 'full') {
+            try {
+              await legacyFallback(e);
+              toast('AI 多候选失败，已退回单主题兜底', 'err');
+            } catch (e2) { toast(e2.message || e.message, 'err'); }
+          } else {
+            toast(e.message, 'err');
+          }
         } finally {
           btn.disabled = false;
           btn.textContent = oldText;
         }
-      });
+      };
+      const sync = () => {
+        $$('[data-genre]', m).forEach((b) => b.classList.toggle('on', b.dataset.genre === genre));
+        $$('[data-style]', m).forEach((b) => b.classList.toggle('on', stylesSel.has(b.dataset.style)));
+      };
+      $$('[data-genre]', m).forEach((b) => b.addEventListener('click', () => {
+        genre = b.dataset.genre; sync(); markStale();
+      }));
+      $$('[data-style]', m).forEach((b) => b.addEventListener('click', () => {
+        const id = b.dataset.style;
+        if (stylesSel.has(id)) stylesSel.delete(id); else stylesSel.add(id);
+        if (!stylesSel.size) stylesSel.add(id);
+        sync(); markStale();
+      }));
+      povEl.addEventListener('change', markStale);
+      platformEl.addEventListener('change', markStale);
+      $('#np-theme', m).addEventListener('click', () => drawNaming('full'));
+      $('#np-theme-more', m).addEventListener('click', () => drawNaming('full'));
+      $('#np-theme-title', m).addEventListener('click', () => drawNaming('title'));
+      $('#np-theme-premise', m).addEventListener('click', () => drawNaming('premise'));
+      $('#np-stale-regen', m).addEventListener('click', () => drawNaming('full'));
       sync();
+      updateBaseSummary();
       $('#np-create', m).addEventListener('click', async () => {
         const premise = $('#np-premise', m).value.trim();
         const title = $('#np-title', m).value.trim() || '未命名长篇';
         if (!premise) return toast('请先写一句话设定', 'err');
+        if (candidatesStale) {
+          const ok = await confirmDialog(
+            '基础设定已变',
+            '当前书名/设定是基于旧题材、文风、视角或平台生成的。继续创建会保留当前内容，但可能和基础设定不一致。',
+            { okText: '仍然创建' },
+          );
+          if (!ok) return;
+        }
+        rememberRecent({ title, premise });
         try {
           const p = await createProject({
             title, premise, genre, styles: [...stylesSel],

@@ -12,12 +12,13 @@ const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
-const INCLUDE_DIRS = ['server', 'web', 'scripts'];
+const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots'];
 const INCLUDE_FILES = [
-  'package.json', 'README.md', 'ROADMAP_V3.md', 'HANDOFF.md', 'docs/PACKAGING.md', 'docs/P4-DECISIONS.md',
+  'package.json', 'README.md', 'README_FULL.md', 'LICENSE', 'COMMERCIAL.md', 'TRADEMARK.md',
+  'CONTRIBUTING.md', 'config.example.json', 'ROADMAP_V3.md', 'docs/PACKAGING.md', 'docs/P4-DECISIONS.md',
   '启动墨炉.vbs', '停止墨炉.vbs', '墨炉托盘.vbs', '安装墨炉.ps1', '卸载墨炉.ps1', '安装墨炉.vbs', '卸载墨炉.vbs',
 ];
-const SKIP = new Set(['data', 'dist', 'node_modules', '.git', 'data.backup-20261117', '.local-secrets.json', '.secrets.json', '.env']);
+const SKIP = new Set(['data', 'dist', 'node_modules', '.git', 'data.backup-20261117', '.local-secrets.json', '.secrets.json', '.env', '.env.local']);
 
 function walk(dir, base = '') {
   const out = [];
@@ -58,7 +59,7 @@ const files = [
   ...entries.map((e) => ({ name: `墨炉-便携版/${e.name}`, data: fs.readFileSync(e.path) })),
 ];
 const zip = makeZip(files);
-const outFile = path.join(DIST, `墨炉-便携版-v${pkg.version}.zip`);
+const outFile = path.join(DIST, `墨炉-Windows-便携版-v${pkg.version}.zip`);
 fs.writeFileSync(outFile, zip);
 console.log(`已生成 ${outFile}`);
 console.log(`文件 ${entries.length} 个 · ${(zip.length / 1024 / 1024).toFixed(2)} MB`);

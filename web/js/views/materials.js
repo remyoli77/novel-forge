@@ -12,6 +12,7 @@ let techFilter = 'all';
 let sourceUsage = new Map();
 let rankings = [];
 let rankingPreview = null;
+let namingPreview = null;
 let hits = [];
 let pasteHandler = null;
 let craftFilter = 'all';
@@ -264,7 +265,22 @@ function rankingHtml() {
       <input class="input" id="rk-label" placeholder="榜单名称（可选）" style="flex:1;min-width:160px" />
       <button class="btn sm" id="rk-parse">解析预览</button>
       <button class="btn sm primary" id="rk-save">保存榜单</button>
+      <button class="btn sm ghost" id="rk-genes" title="只抽象命名模式，不保存原书名">提炼命名基因</button>
     </div>
+    ${namingPreview?.length ? `<div class="card flat mt" style="padding:10px">
+      <div class="row wrap" style="gap:6px;align-items:center">
+        <span class="chip ok tiny">命名基因 +${namingPreview.length}</span>
+        <span class="tiny muted">已入库，新建长篇会优先避开最近用过的书名/设定</span>
+      </div>
+      <div class="grid-3 mt" style="gap:8px">
+        ${namingPreview.map((g) => `<div class="card flat" style="padding:8px">
+          <div class="tiny muted">${esc(g.shape || '命名基因')}</div>
+          <div class="small mt">${esc((g.examples?.[0]?.title) || '—')}</div>
+          <div class="tiny muted mt">${esc((g.examples?.[0]?.premise) || '')}</div>
+          <div class="row wrap mt" style="gap:4px">${(g.motifs || []).slice(0, 3).map((m) => `<span class="chip tiny">${esc(m)}</span>`).join('')}</div>
+        </div>`).join('')}
+      </div>
+    </div>` : ''}
     ${preview ? `<div class="mt">
       <div class="row wrap" style="gap:6px">
         <span class="chip ${preview.items.length ? 'ok' : 'warn'} tiny">${preview.items.length} 条</span>
@@ -317,6 +333,25 @@ function bindRanking(root) {
       rerender();
       toast(`榜单已保存（共 ${r.total} 份）`);
     } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#rk-genes', root)?.addEventListener('click', async () => {
+    const text = $('#rk-text', root).value.trim();
+    if (!text) return toast('先粘贴榜单文本', 'err');
+    const btn = $('#rk-genes', root);
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '提炼中…';
+    try {
+      const r = await api.namingTrend({ text, label: $('#rk-label', root)?.value.trim() || '' });
+      namingPreview = r.genes || [];
+      rerender();
+      toast(`命名库 +${r.added} 张（${r.total}/${r.max}），跳过 ${r.skipped} 张`);
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
   });
   $$('[data-rk-del]', root).forEach((b) => b.addEventListener('click', async () => {
     try {

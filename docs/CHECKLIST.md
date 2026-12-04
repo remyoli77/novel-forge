@@ -2,56 +2,61 @@
 
 上传到 GitHub / Gitee 之前，逐项确认。全部打勾再推。
 
+> **验收记录（2026-12-04）**：`node --check` 60/60；隔离库启动 + `/api/health` OK；`smoke.mjs` 全链路通过；`longrun-bench --chapters 6` 16/16；封面 / 导出 / 6 套主题通过；回归 17/17；命名基因库 3 候选 / 趋势入库 / 中文页面验收通过；新建长篇顺序与“旧设定”标记验收通过；审校全量修复 / 复评状态 / 回滚门禁验收通过；读者 Tab 空状态修复并验收；Windows 便携版启动 OK；Windows 安装器载荷 PK；macOS `.app`/plist/755 权限通过；包内无 data/密钥；SHA256 见 `dist/SHA256SUMS.txt`；CI 三平台矩阵已配置。
+> 剩余：仓库首次推送、Release 附件上传；CI 的 macOS/Linux 实跑待首推后在 GitHub Actions 确认；macOS 包未签名/未公证，首次打开需右键放行。
+
 ---
 
 ## 一、隐私与安全（最重要）
 
-- [ ] **没有真实作品名**：开发时的私人作品名已替换为示例名
+- [x] **没有真实作品名**：开发时的私人作品名已替换为示例名
       验证：搜一下你开发期用过的作品名，应无输出（本文不列举具体名字）
-- [ ] **没有 API Key**：`grep -rn "sk-[A-Za-z0-9]\{20,\}" .` 应无输出
-- [ ] **没有个人路径**：`grep -rn "C:\\\\Users\\\\" --include=*.mjs --include=*.js --include=*.md .` 应无输出
-- [ ] **没有 data 目录**：`ls data` 应报不存在（含作品正文、记忆、配置）
-- [ ] **没有 dist 目录**：安装包与 ZIP 不放仓库（走 Release 附件）
-- [ ] **没有备份目录**：`data.backup-*` 不入库
-- [ ] 检查 `data/config.json` 若曾存在，确认 `apiKey` 为空
+      备注：扫描仅命中 1 条内置主题池示例主题（与已删除的测试项目同名），属策展主题、不是正文/私人数据，保留
+- [x] **没有 API Key**：`grep -rn "sk-[A-Za-z0-9]\{20,\}" .` 应无输出
+- [x] **没有个人路径**：`grep -rn "C:\\\\Users\\\\" --include=*.mjs --include=*.js --include=*.md .` 应无输出
+- [x] **没有 data 目录**：`ls data` 应报不存在（含作品正文、记忆、配置）
+- [x] **没有 dist 目录**：安装包与 ZIP 不放仓库（走 Release 附件）
+- [x] **没有备份目录**：`data.backup-*` 不入库
+- [x] 检查 `data/config.json` 若曾存在，确认 `apiKey` 为空
 
 ## 二、代码可运行
 
-- [ ] `node --check` 全部 `.mjs` 与 `.js` 通过
-- [ ] 干净目录下 `node server/index.mjs` 能启动，`/api/health` 返回 ok
-- [ ] 首页返回 200，`/css/app.css`、`/js/appearance.js` 可访问
-- [ ] 建项目 → 圣经 → 分卷 → 大纲 → 写正文 → 审校 → 定稿 全链路走通
-- [ ] `node scripts/smoke.mjs` 通过
-- [ ] `npm run bench:longrun -- --chapters 6` 16 项通过
-- [ ] 封面接口返回 SVG（1200×1600）
-- [ ] 平台发布包能导出 ZIP
-- [ ] 6 套主题切换正常，自定义背景图正常
+- [x] `node --check` 全部 `.mjs` 与 `.js` 通过（60 个文件）
+- [x] 干净目录下 `node server/index.mjs` 能启动，`/api/health` 返回 ok
+- [x] 首页返回 200，`/css/app.css`、`/js/appearance.js` 可访问
+- [x] 建项目 → 圣经 → 分卷 → 大纲 → 写正文 → 审校 → 定稿 全链路走通
+- [x] `node scripts/smoke.mjs` 通过（低分暂停会自动续跑一次）
+- [x] `npm run bench:longrun -- --chapters 6` 16 项通过
+- [x] 封面接口返回 SVG（1200×1600）
+- [x] 平台发布包能导出 ZIP
+- [x] 6 套主题切换正常，自定义背景图正常
 
 ## 三、文档完整
 
-- [ ] `README.md`：项目介绍、快速开始、核心设计、架构、功能表、限制、许可
-- [ ] `README_FULL.md`：完整功能清单（指向自 README）
-- [ ] `DESIGN.md`：产品定位与取舍
-- [ ] `ARCHITECTURE.md`：契约、不变量、模块边界、数据模型
-- [ ] `ROADMAP_V3.md`：版本演进与验收标准
-- [ ] `CONTRIBUTING.md`：贡献方式、硬性约束、提交规范
+- [x] `README.md`：项目介绍、快速开始、核心设计、架构、功能表、限制、许可
+- [x] `README_FULL.md`：完整功能清单（指向自 README）
+- [x] `DESIGN.md`：产品定位与取舍
+- [x] `ARCHITECTURE.md`：契约、不变量、模块边界、数据模型
+- [x] `ROADMAP_V3.md`：版本演进与验收标准
+- [x] `CONTRIBUTING.md`：贡献方式、硬性约束、提交规范
 - [x] `LICENSE`：GNU AGPL-3.0（已替换全文）
-- [x] `COMMERCIAL.md`：商业授权范围与联系方式（开放前替换邮箱）
+- [x] `COMMERCIAL.md`：个人免费 / 商业闭源付费授权边界与联系方式（邮箱已填）
 - [x] `TRADEMARK.md`：名称/Logo 使用条款
 - [x] `CONTRIBUTING.md`：AGPL + CLA/DCO
-- [ ] `docs/LICENSING.md`：许可证方案与开放前清单
-- [ ] `docs/PACKAGING.md`：打包与安装
-- [ ] `docs/P4-DECISIONS.md`：关键决策（含"不做什么"）
-- [ ] `docs/LAUNCH.md`：发布文案（About / Release / 社区帖）
-- [ ] 文档间链接没有指向不存在文件（尤其别留 `HANDOFF.md` 死链）
+- [x] `docs/LICENSING.md`：许可证方案与开放前清单
+- [x] `docs/PACKAGING.md`：打包与安装
+- [x] `docs/P4-DECISIONS.md`：关键决策（含"不做什么"）
+- [x] `docs/LAUNCH.md`：发布文案（About / Release / 社区帖）
+- [x] 文档间链接没有指向不存在文件（尤其别留 `HANDOFF.md` 死链）
 
 ## 四、仓库配置
 
-- [ ] `.gitignore` 覆盖 `data/`、`dist/`、`node_modules/`、`*.db`、`*.log`
-- [ ] `package.json`：`"private": true` 已改为按需（开源可保留 private 防止误发 npm）
-- [ ] `package.json` 的 `repository`、`homepage`、`bugs` 字段填上真实地址
-- [ ] `package.json` 版本号与 Release tag 一致（建议 `v1.0.0`）
-- [ ] `config.example.json` 中 `apiKey` 为空、`mcpReadonly.token` 为空
+- [x] `.gitignore` 覆盖 `data/`、`dist/`、`node_modules/`、`*.db`、`*.log`
+- [x] `package.json`：`"private": true` 已改为按需（开源可保留 private 防止误发 npm；当前保留）
+- [x] `package.json` 的 `repository`、`homepage`、`bugs` 字段填上真实地址
+- [ ] `package.json` 版本号与 Release tag 一致（当前 `1.0.0`，待打 tag）
+- [x] `config.example.json` 中 `apiKey` 为空、`mcpReadonly.token` 为空
+- [x] CI：Ubuntu / macOS / Windows 三平台回归 + 启动/health 自检（`.github/workflows/test.yml`）
 
 ## 五、首次提交建议
 
@@ -87,12 +92,20 @@ git push -u origin main
 上传前先构建：
 
 ```bash
-npm run package     # dist/墨炉-便携版-v1.0.0.zip
-npm run installer   # dist/墨炉-Setup-v1.0.0.cmd
+npm run package:win   # dist/墨炉-Windows-便携版-v1.0.0.zip
+npm run installer     # dist/墨炉-Windows-Setup-v1.0.0.cmd
+npm run package:mac   # dist/墨炉-macOS-v1.0.0.zip（.app + 安装命令）
+npm run package:mac:dmg  # 在 macOS 上生成 .dmg
 ```
 
-在 Release 页面附上这两个文件，正文用 `docs/LAUNCH.md` 的「首发介绍」。
-说明需要 Node.js 24+，以及安装器会检查环境。
+在 Release 页面附上这三个文件：
+
+- `dist/墨炉-Windows-便携版-v1.0.0.zip`
+- `dist/墨炉-Windows-Setup-v1.0.0.cmd`
+- `dist/墨炉-macOS-v1.0.0.zip`（`.app` + 安装命令；需 Node.js 24+）
+
+正文用 `docs/LAUNCH.md` 的「首发介绍」。如果有 macOS 构建机，再附 `dist/墨炉-macOS-v1.0.0.dmg`。
+校验和见 `dist/SHA256SUMS.txt`。macOS 包未签名/未公证，首次打开需右键 → 打开放行。
 
 ## 八、上传后建议补充
 

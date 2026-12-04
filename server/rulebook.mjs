@@ -467,9 +467,10 @@ export function validateOutlineRuleMath(project, chapter, { memory, prior: prior
     const fixed = fixedByKey.get(key) || 0;
     const covered = hasDynamic || fixed !== 0 || result.applied.some((a) => a.key === key);
     if (!covered) {
-      const level = Math.abs(d.delta) > 0.001 ? 'error' : 'warning';
-      issues.push(issue(level, 'outline.ruleOps',
-        `「${st.label}」声明了变化 ${d.raw.change || ''}，但没有对应的 ruleOps 来源${level === 'error' ? '；数值代价不能凭空出现' : ''}`));
+      // 0 变化只是说明“本章没动这项”，不需要 ruleOps 来源；真正的漏记由非零值报错。
+      if (Math.abs(d.delta) <= 0.001) continue;
+      issues.push(issue('error', 'outline.ruleOps',
+        `「${st.label}」声明了变化 ${d.raw.change || ''}，但没有对应的 ruleOps 来源；数值代价不能凭空出现`));
       continue;
     }
     if (!hasDynamic && Math.abs(d.delta - fixed) > 0.001) {

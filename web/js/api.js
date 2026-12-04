@@ -31,6 +31,9 @@ export const api = {
 
   templates: () => request('/templates'),
   themeInstant: (b) => request('/theme/instant', { method: 'POST', body: b }),
+  namingInstant: (b) => request('/naming/instant', { method: 'POST', body: b }),
+  namingTrend: (b) => request('/naming/trend', { method: 'POST', body: b }),
+  namingPool: () => request('/naming/pool'),
   platforms: () => request('/platforms'),
   models: () => request('/models'),
   systemStats: () => request('/system/stats'),

@@ -629,6 +629,130 @@ export function mockJSON(task, ctx = {}) {
     };
   }
 
+  if (task === 'naming_instant') {
+    const mode = ctx.mode || 'full';
+    const current = ctx.current || {};
+    const bank = [
+      {
+        theme: '一个替人保管名字的人，最后发现自己的名字也在别人的账上。',
+        title: '余温不认账', premise: '他每替人保管一个名字，就忘掉自己的一段旧事；直到账上出现他的名字。',
+        reason: '“余温”和“不认账”把温度与赖账放在一起，正好对应记忆被保管的规则。',
+        tags: ['记忆', '账本', '名字'],
+        gene: { shape: '把代价写进书名', motifs: ['温度', '账本', '名字'], conflict: '每保管一次就失去一段旧事', tone: '冷峻/古风' },
+      },
+      {
+        theme: '令期只剩三日，他必须在剑与名册之间烧掉一个。',
+        title: '三日后交剑', premise: '追杀令只剩三日，他每拖一天就跌半境；交剑可活，名册会被抹掉。',
+        reason: '数字把期限顶到书名上，读者一眼知道倒计时在跑。',
+        tags: ['期限', '剑', '名册'],
+        gene: { shape: '用数字做倒计时', motifs: ['三日', '断剑', '名册'], conflict: '期限内必须交出最不想交的东西', tone: '紧绷' },
+      },
+      {
+        theme: '最低身份的杂役握着最高权限的剑，每用一次就被册子记成另一个人。',
+        title: '杂役改册', premise: '杂役摸到一柄认人的剑，能改名册；每改一次，他自己就少一页。',
+        reason: '身份反差直接放在书名里：最底层的人改最高层的册。',
+        tags: ['身份', '名册', '反讽'],
+        gene: { shape: '用身份反差制造钩子', motifs: ['杂役', '剑冢', '名册'], conflict: '用一次权限就被记成另一个人', tone: '反讽' },
+      },
+      {
+        theme: '所有人都说剑不认主，可剑温只认他一个人的手。',
+        title: '剑不认主', premise: '名册写剑归宗门，剑温却只认他的手；他越用剑，名册越不认他。',
+        reason: '否定式书名把“不认”放在最前面，和主题的规则冲突咬合。',
+        tags: ['剑', '否定', '规则'],
+        gene: { shape: '否定式书名：反常识', motifs: ['剑温', '名册', '手'], conflict: '规则说剑不认人，剑却只认一个人', tone: '冷硬' },
+      },
+      {
+        theme: '每个人都在替别人垫账，直到有人发现自己就是那笔账。',
+        title: '谁在垫账', premise: '令上境界被人提前垫过，他顺着血纹查下去，发现垫账的人写的是他的名字。',
+        reason: '问题式书名把“谁”留给读者，和垫账的悬念一致。',
+        tags: ['账', '悬念', '身份'],
+        gene: { shape: '用问题做书名', motifs: ['血纹', '账页', '名字'], conflict: '查别人的账，最后查到自己是账', tone: '悬疑' },
+      },
+      {
+        theme: '旧铺只在夜雨里开门，卖的不是货，是别人明天要忘的事。',
+        title: '旧铺夜雨', premise: '夜雨一落，旧铺就开门；他用一件旧物换走客人明天要忘的事。',
+        reason: '双段式书名把场景和天气并置，直接给出可拍的开场。',
+        tags: ['旧铺', '夜雨', '记忆'],
+        gene: { shape: '双段式书名：意象+意象', motifs: ['旧铺', '夜雨', '旧物'], conflict: '用旧物换走别人明天要忘的事', tone: '潮湿/克制' },
+      },
+      {
+        theme: '守灯人每夜点一盏灯，灯灭时他会忘掉一个名字。',
+        title: '灯下无影', premise: '他守着最后一盏灯，每灭一次就忘掉一个名字；灯油只够烧到天亮。',
+        reason: '“灯下无影”把光和丢失放在一起，和守灯人的代价咬合。',
+        tags: ['灯', '名字', '守夜'],
+        gene: { shape: '用否定式意象留白', motifs: ['灯', '影子', '名字'], conflict: '每守一夜就忘掉一个名字', tone: '清冷/夜感' },
+      },
+      {
+        theme: '旧桥只渡欠了债的人，桥下流的不是水，是没还完的账。',
+        title: '旧桥不渡', premise: '旧桥只渡欠债的人，他每过一次就替人还一笔账，直到桥下出现他的名字。',
+        reason: '“不渡”把桥的规则写成书名，和欠债主题直接咬合。',
+        tags: ['桥', '债', '规则'],
+        gene: { shape: '用规则否定做书名', motifs: ['旧桥', '账', '水'], conflict: '过一次桥就替人还一笔债', tone: '阴冷/克制' },
+      },
+      {
+        theme: '借命的人每借一年，就要把一年的记忆押在别人那里。',
+        title: '借命人', premise: '他靠借命活过三次死局，每次借命都要押一年的记忆；第四次没人肯借。',
+        reason: '“借命人”三个字把身份和代价一起说清。',
+        tags: ['借命', '记忆', '代价'],
+        gene: { shape: '身份+代价做短书名', motifs: ['命', '记忆', '押契'], conflict: '借一年命就押一年记忆', tone: '冷硬/宿命' },
+      },
+      {
+        theme: '最后一页被撕掉的人，会在所有人的记忆里慢慢消失。',
+        title: '最后一页', premise: '名册最后一页被撕掉，他开始从所有人的记忆里消失；只有仇人还记得他。',
+        reason: '“最后一页”既是物件也是倒计时，和消失规则一致。',
+        tags: ['名册', '消失', '记忆'],
+        gene: { shape: '用物件+倒计时做书名', motifs: ['名册', '最后一页', '名字'], conflict: '被撕掉一页就从记忆里消失', tone: '悬疑/冷峻' },
+      },
+    ];
+    const n = Math.max(1, Math.min(8, Number(ctx.count) || 3));
+    const used = new Set((ctx.usedTitles || []).map((x) => String(x)));
+    const available = bank.filter((x) => !used.has(x.title));
+    const source = available.length >= n ? available : bank;
+    const start = Math.floor(r() * source.length);
+    const candidates = Array.from({ length: n }, (_, i) => {
+      const x = source[(start + i) % source.length];
+      return {
+        seedId: `mock_${i}`,
+        theme: mode === 'title' ? (current.theme || x.theme) : x.theme,
+        title: mode === 'premise' ? (current.title || x.title) : x.title,
+        premise: mode === 'title' ? (current.premise || x.premise) : x.premise,
+        reason: x.reason, tags: x.tags, gene: x.gene,
+      };
+    });
+    return { candidates };
+  }
+
+  if (task === 'naming_trend') {
+    return {
+      genes: [
+        {
+          shape: '把代价写进书名', motifs: ['旧账', '温度', '名字'],
+          conflict: '每用一次能力，就失去一段与某人的记忆', tone: '冷峻/古风',
+          examples: [{ title: '借温的人', premise: '他把剑温借给仇人，每借一次就少半境。' }],
+          tags: ['记忆', '账本'], affinity: { genres: ['xuanhuan'], platforms: ['qidian'] },
+        },
+        {
+          shape: '用数字做倒计时', motifs: ['三日', '腰牌', '断剑'],
+          conflict: '期限到之前必须交出最不想交的东西', tone: '紧绷',
+          examples: [{ title: '三日期满', premise: '令期只剩三日，交剑可活，交名可死。' }],
+          tags: ['期限', '剑'], affinity: { genres: ['xianxia'], platforms: ['qidian'] },
+        },
+        {
+          shape: '用身份反差制造钩子', motifs: ['杂役', '剑冢', '名册'],
+          conflict: '最低身份的人握着最高权限，每用一次就被记成另一个人', tone: '反讽',
+          examples: [{ title: '册外之人', premise: '名册上没有他的名字，令上却写着他的价。' }],
+          tags: ['身份', '名册'], affinity: { genres: ['xuanhuan'], platforms: ['fanqie'] },
+        },
+        {
+          shape: '用问题做书名', motifs: ['血纹', '账页', '名字'],
+          conflict: '查别人的账，最后查到自己是账', tone: '悬疑',
+          examples: [{ title: '垫账人', premise: '他查别人的账，最后查到自己是那笔账。' }],
+          tags: ['账', '悬念'], affinity: { genres: ['mystery'], platforms: ['zhihu'] },
+        },
+      ],
+    };
+  }
+
   if (task === 'theme_pool') {
     const genres = extra.genres?.length ? extra.genres : ['xuanhuan'];
     const platforms = extra.platforms?.length ? extra.platforms : ['qidian'];

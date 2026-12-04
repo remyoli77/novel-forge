@@ -1,11 +1,13 @@
 # 墨炉打包与安装说明
 
-零依赖是硬约束，所以发布形态分三档：
+零依赖是硬约束，所以发布形态分以下几种：
 
 | 形态 | 产物 | 适用 | 需要工具链 |
 |---|---|---|---|
-| 便携版 | `dist/墨炉-便携版-v1.0.0.zip` | 解压即用，U 盘/临时试用 | 无 |
-| 单文件安装器 | `dist/墨炉-Setup-v1.0.0.cmd` | 双击安装到 `%LOCALAPPDATA%\Minglu` | 无 |
+| Windows 便携版 | `dist/墨炉-Windows-便携版-v1.0.0.zip` | 解压即用，U 盘/临时试用 | 无 |
+| Windows 安装器 | `dist/墨炉-Windows-Setup-v1.0.0.cmd` | 双击安装到 `%LOCALAPPDATA%\Minglu` | 无 |
+| macOS 安装包 | `dist/墨炉-macOS-v1.0.0.zip` | `.app` + 用户级安装命令 | 无（构建机可为 Windows） |
+| macOS DMG | `dist/墨炉-macOS-v1.0.0.dmg` | 拖拽安装；需在 macOS 上构建 | macOS `hdiutil` |
 | MSI | 未提供 | 企业批量部署 | 需 WiX Toolset |
 
 ## 平台支持
@@ -18,12 +20,30 @@
 | 自动开浏览器窗口 | ✅ | ✅ `open` | ✅ `xdg-open` |
 | 一键启动脚本 | `启动墨炉.vbs` | `启动墨炉.command` | `sh scripts/start.sh` |
 | 托盘 / 开机自启 | ✅ PowerShell | ❌ 未提供 | ❌ 未提供 |
-| 单文件安装器 | ✅ `.cmd` | ❌ 用 ZIP 或源码 | ❌ 用 ZIP 或源码 |
+| 单文件安装器 | ✅ `.cmd` | ✅ ZIP 内含 `.app` + 安装命令 | ❌ 用 ZIP 或源码 |
 | 截图 OCR | ✅ Windows.Media.Ocr | ❌ 手动粘贴 | ❌ 手动粘贴 |
 
 要求 Node.js **24+**（`node:sqlite` 内置）。
 
 ### macOS
+
+推荐直接下载 `dist/墨炉-macOS-v1.0.0.zip`：
+
+1. 解压 ZIP。
+2. 双击「安装到应用程序文件夹.command」→ 安装到 `~/Applications/墨炉.app` 并打开。
+3. 若 macOS 提示无法打开：右键 `墨炉.app` → 打开；或到 系统设置 → 隐私与安全性 放行。
+4. 也可以不安装，直接双击 ZIP 里的「启动墨炉.command」从当前文件夹运行。
+
+数据目录：`~/Library/Application Support/Minglu`（升级/覆盖安装不删除）。
+
+需要 `.dmg` 时，在 macOS 上运行：
+
+```bash
+npm run package:mac:dmg
+# 等价于 sh scripts/package-macos-dmg.sh
+```
+
+从源码运行：
 
 ```bash
 chmod +x 启动墨炉.command   # 只需一次
@@ -45,8 +65,10 @@ node scripts/desktop.mjs --no-open
 ## 构建
 
 ```bash
-npm run package            # 便携版 ZIP
-npm run installer          # 单文件安装器（.cmd 自解压）
+npm run package:win        # Windows 便携版 ZIP
+npm run installer          # Windows 单文件安装器（.cmd 自解压）
+npm run package:mac        # macOS ZIP（.app + 安装命令）
+npm run package:mac:dmg    # macOS DMG（只能在 macOS 上构建）
 ```
 
 安装器原理：把便携包 ZIP 以 base64 追加到 `.cmd` 末尾，双击后由同一文件内的 PowerShell 段读出、解压到目标目录，再创建快捷方式。不需要联网，不需要管理员权限。
@@ -86,8 +108,10 @@ npm i -g wixtoolset  # 或安装 WiX 后
 ## 验证清单
 
 - [ ] `node scripts/build-installer.mjs` 输出载荷文件数
-- [ ] 模拟解压：读 `#__PAYLOAD__#` 之后的内容 → base64 解码 → ZIP magic 为 `PK`
+- [ ] 模拟解压：按**整行等于** `#__PAYLOAD__#` 定位载荷 → base64 解码 → ZIP magic 为 `PK`
 - [ ] 解压后 `server/index.mjs`、`墨炉托盘.vbs` 存在
 - [ ] 解压目录内 `node server/index.mjs` 能起服务、`/api/health` 通
+- [ ] macOS ZIP 解压后 `墨炉.app/Contents/MacOS/novel-forge` 可执行、`Info.plist` 可解析
+- [ ] macOS 安装后 `~/Applications/墨炉.app` 存在，数据写入 `~/Library/Application Support/Minglu`
 - [ ] 安装后桌面与开始菜单出现「墨炉」
 - [ ] 卸载后快捷方式消失、`data` 仍在

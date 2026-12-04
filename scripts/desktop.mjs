@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const DATA = path.join(ROOT, 'data');
+const DATA = process.env.NOVEL_DATA_DIR || path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT || 4477);
 const URL = `http://127.0.0.1:${PORT}/`;
 const PID_FILE = path.join(DATA, 'server.pid');

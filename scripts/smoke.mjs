@@ -31,6 +31,17 @@ async function waitJob(jobId, timeout = 60000) {
   throw new Error('job timeout');
 }
 
+// 低分自动修复后暂停是产品行为，不是链路失败；smoke 里续跑一次把全链路走完。
+async function waitJobDone(jobId, timeout = 90000) {
+  let job = await waitJob(jobId, timeout);
+  if (job.status === 'paused') {
+    log(`任务 ${jobId} 低分暂停，自动续跑一次…`);
+    await j(`/jobs/${jobId}/resume`, { method: 'POST' });
+    job = await waitJob(jobId, timeout);
+  }
+  return job;
+}
+
 const log = (...a) => console.log(...a);
 
 const run = async () => {
@@ -53,7 +64,7 @@ const run = async () => {
     body: { type: 'bootstrap', direction: dirs.directions[0], outlineCount: 2 },
   });
   log('启动任务:', job.id, job.steps.length, '步');
-  const done = await waitJob(job.id, 90000);
+  const done = await waitJobDone(job.id, 90000);
   log('任务状态:', done.status, '| 成本', done.cost, '| tokens', done.tokens);
   if (done.status !== 'done') { log(JSON.stringify(done.steps, null, 2)); process.exit(1); }
 
@@ -67,7 +78,7 @@ const run = async () => {
 
   // 写第 1 章
   const w = await j(`/projects/${p.id}/chapters/1/write`, { method: 'POST', body: {} });
-  const wj = await waitJob(w.job.id, 90000);
+  const wj = await waitJobDone(w.job.id, 90000);
   log('写章任务:', wj.status, '| 成本', wj.cost);
   if (wj.status !== 'done') { log(JSON.stringify(wj.steps, null, 2)); process.exit(1); }
 

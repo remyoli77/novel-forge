@@ -39,6 +39,93 @@ ${repair ? `\n【上一版未通过】${repair}\n必须重写，不要解释。`
   ];
 }
 
+/* ---------------- 0b. 命名基因库：多候选 / 趋势提取 ---------------- */
+
+export function namingInstantMessages({
+  genre = '', platform = '', pov = '', style = [], seeds = [], recent = [],
+  mode = 'full', current = {}, count = 5, repair = '',
+} = {}) {
+  const seedBlock = seeds.map((s, i) => `${i + 1}. seedId=${s.id}
+   主题种子：${s.theme || '—'}
+   命名骨架：${s.shape || '—'}
+   意象：${(s.motifs || []).join('、') || '—'}
+   冲突引擎：${s.conflict || '—'}
+   语气：${s.tone || '—'}`).join('\n');
+  const recentBlock = recent.length
+    ? recent.map((r, i) => `${i + 1}. 书名：${r.title || '—'}｜设定：${r.premise || '—'}`).join('\n')
+    : '（无）';
+  const modeBlock = mode === 'title'
+    ? `本轮只换书名：当前主题「${current.theme || '—'}」和当前一句话设定「${current.premise || '—'}」锁定不变。给 ${count} 个方向明显不同的书名；premise 必须原样返回当前设定。`
+    : mode === 'premise'
+      ? `本轮只换一句话设定：当前书名「${current.title || '—'}」和当前主题「${current.theme || '—'}」锁定不变。给 ${count} 个不同方向的设定；title 必须原样返回当前书名。`
+      : `本轮生成 ${count} 个完整候选；每个候选必须使用不同的 seedId，且核心冲突引擎不能相同。`;
+
+  return [
+    { role: 'system', content: sys('命名基因策划') },
+    {
+      role: 'user',
+      content: `你在使用一个"命名基因库"生成新书名/一句话设定，不是照抄库里的成品。
+
+本次约束：题材=${genre || '不限'}；平台=${platform || '不限'}；视角=${pov || '不限'}；文风=${style.join('、') || '不限'}
+${modeBlock}
+
+命名基因（只取结构、意象、冲突、语气；不要照抄其中的主题句）：
+${seedBlock || '（没有可用基因卡）'}
+
+最近已经用过的书名/设定（禁止重复或近似，换完全不同的意象和冲突）：
+${recentBlock}
+
+硬性要求：
+- 每个候选的书名 4–12 字，不出现书名号；一句话设定 20–60 字。
+- 书名和设定必须符合本次题材、平台腔调、视角与文风；种子卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
+- 视角要落到设定里：第一人称必须能由“我”亲历；第三人称限知不能写成全知；双视角要能说清两个视角各看到什么。
+- 书名必须落在一个具体意象、物件、动作或反转上；不要用"命运/救赎/秘密/重生/逆袭/宿命/真相"这类空词。
+- 不要照抄种子卡里的主题句、示例书名或示例设定；也不要只替换同义词。
+- 候选之间、候选与最近已用之间，核心意象和冲突引擎必须明显不同；不要三个都用同一种句式开头。
+- premise 必须写清：主角处境 + 核心冲突 + 代价/钩子；必须和书名是同一个故事。
+- 如果是"只换书名"，premise 原样返回当前设定；如果是"只换一句话设定"，title 原样返回当前书名。
+- gene 是抽出来的抽象模式，不是成品：shape 写命名骨架，motifs 写可替换意象，conflict 写冲突引擎，tone 写语气；不得包含具体书名、人名、地名或专有设定。
+- 不要输出解释、不要 markdown、不要书名号。
+${repair ? `\n【上一版筛选不足】${repair}\n这次必须换新的意象、物件和冲突，不要重复被拒绝的书名或设定。\n` : ''}
+
+只输出 JSON：
+{"candidates":[{"seedId":"","theme":"新的主题句","title":"书名","premise":"一句话设定","reason":"为什么这个名字和设定咬合（1–2句）","tags":["标签"],"gene":{"shape":"命名骨架","motifs":["意象1","意象2"],"conflict":"冲突引擎","tone":"语气"}}]}`,
+    },
+  ];
+}
+
+export function namingTrendMessages({ items = [], platform = '', label = '', count = 12 } = {}) {
+  const list = items.map((x, i) => `${i + 1}. ${x.title}${x.genre ? `｜${x.genre}` : ''}${x.tags?.length ? `｜${x.tags.join('、')}` : ''}`).join('\n');
+  return [
+    { role: 'system', content: sys('命名趋势分析师') },
+    {
+      role: 'user',
+      content: `下面是一份公开榜单的书名/标签（只作一次性分析，不要照抄，不要把原书名写进输出）。请抽象出 ${count} 组"命名基因"，供后续举一反三。
+
+榜单：${label || '未命名'}；平台：${platform || '不限'}
+${list}
+
+每组基因必须包含：
+- shape：命名骨架（例如"把代价写进书名""用数字做倒计时""用身份反差制造钩子"），不能出现具体书名。
+- motifs：3–5 个可替换意象/物件/场景，不能是原书名的专有名词。
+- conflict：可复用的冲突引擎（谁想要什么、被什么规则阻止、付出什么代价）。
+- tone：语气/平台腔调。
+- examples：2–3 个**全新**书名 + 一句话设定。不能是输入榜单里的书名，也不能只改一两个字；不能使用原书名的专有名词、人物名、地名或独特情节。
+- tags / affinity：题材、平台标签，可多选。
+
+硬性要求：
+- 只提炼模式，不复制任何原书名、作者名、简介原句或独特设定。
+- 示例必须是新造的，不能把两个原书名硬拼在一起。
+- 书名 4–12 字，不出现书名号；一句话设定 20–60 字。
+- 不要用"命运/救赎/秘密/重生/逆袭/宿命/真相"这类空词堆砌。
+- 不要输出解释、不要 markdown。
+
+只输出 JSON：
+{"genes":[{"shape":"","motifs":[""],"conflict":"","tone":"","examples":[{"title":"","premise":""}],"tags":[""],"affinity":{"genres":[""],"platforms":[""]}}]}`,
+    },
+  ];
+}
+
 /* ---------------- 1. 一句话 → 三个方向 ---------------- */
 
 export function directionsMessages({ premise, templateBlock, genreLabel, angles = [], count = 3, variation = 0 }) {
@@ -474,7 +561,7 @@ ${lastText}
 
 /* ---------------- 6. 审校 ---------------- */
 
-export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '' }) {
+export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
   return [
     { role: 'system', content: sys('审校（主审 + 挑刺）') },
     {
@@ -499,6 +586,12 @@ ${JSON.stringify(chapter.outline || {}, null, 2)}
 
 【确定性检查已发现】
 ${deterministic.length ? deterministic.map((d) => `- [${d.type}] ${d.detail}`).join('\n') : '（无）'}
+${previousIssues.length ? `
+【上一轮已修问题（只报仍未解决或新出现的）】
+${previousIssues.slice(0, 12).map((it, i) => `${i + 1}. [${it.type || ''}/${it.severity || ''}]「${it.quote || ''}」问题：${it.why || ''} 改法：${it.fix || ''}`).join('\n')}
+${repairSummary ? `本轮已应用修复：${repairSummary}\n` : ''}
+要求：已修复的旧问题不要再报；旧问题仍存在时 status 写 remaining；新问题 status 写 new。
+` : ''}
 
 【正文】
 ${text}
@@ -536,13 +629,13 @@ ${project?.bible?.rulebook ? `
 - 规则系统公理优先于临时解释；正文临时新增规则救场、或把角色推断当成规则，报 rule 类 issue。
 - rule 类 issue 的 fix 要具体到“改成哪个操作、补哪个代价/证据”，不要只说“调整逻辑”。
 ` : ''}
-最多 5 条，按 severity 排序。
+列出所有 high/medium 问题（通常不超过 12 条），不要漏；low 只列最关键的 1–2 条。按 severity 排序。初次审校 status 用 new。
 ${project?.settings?.goldenThree !== false && chapter?.n <= 3 ? `
 【黄金三章检查】本章属于前三章，额外检查：开头 300 字内是否有冲突/异常；主角目标与缺陷是否各出现一次；是否完成对应章节任务；是否出现大段设定说明或人物履历。违反时按 instruction 类 issue 报告。` : ''}
 
 输出 JSON：
 {"scores":{"coherence":0,"character":0,"style":0,"instruction":0,"readability":0,"theme":0},
- "issues":[{"type":"coherence|character|style|instruction|readability|theme|rule","severity":"high|medium|low","quote":"","why":"","fix":""}],
+ "issues":[{"type":"coherence|character|style|instruction|readability|theme|rule","severity":"high|medium|low","quote":"","why":"","fix":"","status":"new|remaining"}],
  "verdict":"一句话结论"}
 只输出 JSON。`,
     },
@@ -579,15 +672,17 @@ ${flagText}
 ${text}
 
 输出 JSON：
-{"replacements":[{"quote":"从正文逐字复制的原文片段","replacement":"替换后的文字","note":"解决了什么"}],"inserts":[{"after":"从正文逐字复制的锚点片段","text":"要插入的文字","note":"补了什么"}]}
+{"plan":[{"issue":1,"where":"段落/beat","action":"打算怎么改"}],"replacements":[{"quote":"从正文逐字复制的原文片段","replacement":"替换后的文字","note":"解决了什么"}],"inserts":[{"after":"从正文逐字复制的锚点片段","text":"要插入的文字","note":"补了什么"}]}
 
 规则：
+- 先通读全文，按段落/beat 做一份覆盖全部问题的 plan；每个问题都必须有对应改动，不要只修前几条。
 - quote / after 必须从正文逐字复制，且只出现一次；找不到或重复出现就跳过，不要猜。
+- 同一段落有多个问题时，合并成一次替换，避免多个 replacement 互相覆盖。
 - 能用替换解决的用 replacements；问题是“缺失/没有落地/没有写出来”时用 inserts，插在 after 这一段之后。
 - replacement 只替换 quote 这一段，长度接近原文；inserts.text 只补 1–3 句/一小段，不要扩写整章，不要新增人物/设定/剧情。
-- 保持视角、事实、时间线、人物口吻不变；只按 fix / 确定性检查解决 why。
-- replacements + inserts 总数不超过 ${issues.length + flags.length} 条；不要处理未列出的问题。
-- 如果问题无法在不改剧情的情况下解决，宁可不改，也不要硬塞一个不匹配的动作。
+- 保持视角、事实、时间线、人物口吻不变；修 A 时要检查上下文，不能引出 B（不能改变前后因果、在场人物、已知信息）。
+- replacements + inserts 总数不超过 ${issues.length + flags.length} 条；覆盖全部列出的问题，但不要处理未列出的无关段落。
+- 如果某个问题无法在不改剧情的情况下解决，在 plan 里写“无法安全修复”，不要硬塞一个不匹配的动作。
 只输出 JSON。`,
     },
   ];
@@ -700,7 +795,7 @@ export function driftMessages({ project, volumeGoal, mainline, summary }) {
 
 /* ---------------- 10. 对抗审（专门挑刺） ---------------- */
 
-export function adversaryMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', templateBlock, deterministic, authorBlock = '' }) {
+export function adversaryMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', templateBlock, deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
   return [
     { role: 'system', content: sys('对抗审稿人。你的唯一目标是找出会让读者弃书的问题，不要礼貌，不要凑数。') },
     {
@@ -723,6 +818,12 @@ ${JSON.stringify(chapter.outline || {}, null, 2)}
 
 【确定性检查】
 ${deterministic.length ? deterministic.map((d) => `- [${d.type}] ${d.detail}`).join('\n') : '（无）'}
+${previousIssues.length ? `
+【上一轮已修问题（只报仍未解决或新出现的）】
+${previousIssues.slice(0, 12).map((it, i) => `${i + 1}. [${it.type || ''}/${it.severity || ''}]「${it.quote || ''}」问题：${it.why || ''} 改法：${it.fix || ''}`).join('\n')}
+${repairSummary ? `本轮已应用修复：${repairSummary}\n` : ''}
+要求：已修复的旧问题不要再报；旧问题仍存在时 status 写 remaining；新问题 status 写 new。
+` : ''}
 
 【正文】
 ${text}
@@ -734,12 +835,12 @@ ${text}
 4. 重复与套路：是否与前面章节桥段雷同？是否有"水字数"段落？
 5. 主线偏移：这一章删掉，主线是否不受影响？
 
-只报告真正严重的问题，最多 4 条。quote 必须是正文中连续出现的一段（10–60 字）。
+列出所有真正严重（high/medium）的问题，不要漏；low 只列最关键的 1–2 条。quote 必须是正文中连续出现的一段（10–60 字）。
 scores 用更严格的标准给分（0–5 整数）。
 
 输出 JSON：
 {"scores":{"coherence":0,"character":0,"style":0,"instruction":0,"readability":0,"theme":0},
- "issues":[{"type":"coherence|character|style|instruction|readability|theme|rule","severity":"high|medium|low","quote":"","why":"","fix":""}],
+ "issues":[{"type":"coherence|character|style|instruction|readability|theme|rule","severity":"high|medium|low","quote":"","why":"","fix":"","status":"new|remaining"}],
  "verdict":"一句话：最该先改哪里"}
 只输出 JSON。`,
     },
@@ -792,7 +893,7 @@ ${brief(reviewB)}
 
 输出 JSON：
 {"scores":{${dims.map((d) => `"${d}":0`).join(',')}},
- "issues":[{"type":"coherence|character|style|instruction|readability|theme|rule","severity":"high|medium|low","quote":"","why":"","fix":""}],
+ "issues":[{"type":"coherence|character|style|instruction|readability|theme|rule","severity":"high|medium|low","quote":"","why":"","fix":"","status":"new|remaining"}],
  "adjudication":[{"dimension":"${dims[0]}","reason":""}],
  "verdict":"一句话裁决"}
 只输出 JSON。`,

@@ -5,13 +5,28 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "description": "墨炉 · 长篇小说创作 Agent 工作台（零依赖）",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/remyoli77/novel-forge.git"
+  },
+  "homepage": "https://github.com/remyoli77/novel-forge#readme",
+  "bugs": {
+    "url": "https://github.com/remyoli77/novel-forge/issues"
+  },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server/index.mjs",
     "test": "node tests/regression.mjs",
+    "ci:health": "node scripts/ci-health.mjs",
     "desktop": "node scripts/desktop.mjs",
     "tray": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tray.ps1",
     "stop": "node scripts/desktop.mjs --stop",
     "package": "node scripts/package-portable.mjs",
+    "package:win": "node scripts/package-portable.mjs",
+    "package:mac": "node scripts/package-macos.mjs",
+    "package:mac:dmg": "sh scripts/package-macos-dmg.sh",
     "installer": "node scripts/build-installer.mjs",
     "smoke": "node scripts/smoke.mjs",
     "bench:longrun": "node scripts/longrun-bench.mjs"

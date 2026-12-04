@@ -218,6 +218,8 @@ function unchangedBibleFields(prev, next) {
 export async function generateBible(project, direction) {
   const tpl = composeTemplate(project);
   const config = getConfig();
+  // 圣经是全书最大的一次结构化输出；沿用 2200 默认上限会被截断成半截 JSON。
+  const bibleMaxTokens = Math.max(6000, Number(config.maxTokens) || 0);
   const prev = project.bible;
   const base = {
     premise: project.premise || direction?.logline || '',
@@ -233,6 +235,7 @@ export async function generateBible(project, direction) {
   const res = await chatJSON({
     messages: baseMessages,
     role: 'outliner', task: 'bible', ctx: { project, extra: { direction } },
+    maxTokens: bibleMaxTokens,
   });
   account(project, res);
   let data = res.data;
@@ -240,22 +243,23 @@ export async function generateBible(project, direction) {
   let totalCost = res.cost || 0;
   let totalUsage = res.usage || { prompt: 0, completion: 0 };
 
-  // 结构校验：真实模型偶尔会把圣经输出成数组，直接展开会写坏项目
-  if (!isBibleShape(data)) {
+  // 结构校验：真实模型偶尔会把圣经输出成数组，或被 max_tokens 截断。
+  if (!isBibleShape(data) || res.truncated) {
     const fix = await chatJSON({
       messages: [
         ...baseMessages,
         { role: 'assistant', content: JSON.stringify(data ?? null).slice(0, 1200) },
-        { role: 'user', content: '上一条不是合格的圣经对象：必须是单个 JSON 对象（不能是数组），且包含 logline、theme、worldRules、conflict、protagonist、cast、mainline、taboos、endingImage。请重新输出完整对象。' },
+        { role: 'user', content: `上一条${res.truncated ? '被截断，' : ''}不是合格的圣经对象：必须是单个 JSON 对象（不能是数组），且包含 logline、theme、worldRules、conflict、protagonist、cast、mainline、taboos、endingImage。请压缩到 1200 字以内重新输出完整对象：themeCard.motifs 最多 2 个、cast 最多 2 个、每个 voiceCard 不超过 4 行、rulebook terms 最多 4 个、state 最多 5 个；不要展开解释，确保 JSON 完整闭合。` },
       ],
       role: 'outliner', task: 'bible', ctx: { project, extra: { direction } },
       temperature: 0.4,
+      maxTokens: bibleMaxTokens,
     });
     account(project, fix);
     totalCost += fix.cost || 0;
     totalUsage = addUsage(totalUsage, fix.usage);
     if (isBibleShape(fix.data)) data = fix.data;
-    else throw new Error('模型返回的圣经结构不正确（不是对象），请重试或换模型');
+    else throw new Error(`模型返回的圣经结构不正确${res.truncated || fix.truncated ? '（输出被截断）' : ''}；已按 ${bibleMaxTokens} tokens 重试。请在设置里把单次最大 tokens 调到 6000+，或换支持长输出的模型`);
   }
   let unchanged = direction && prev ? unchangedBibleFields(prev, data) : [];
 
@@ -269,6 +273,7 @@ export async function generateBible(project, direction) {
         }),
         role: 'outliner', task: 'bible', ctx: { project, extra: { direction } },
         temperature: 0.9,
+        maxTokens: bibleMaxTokens,
       });
       account(project, retry);
       const better = unchangedBibleFields(prev, retry.data);
@@ -307,15 +312,16 @@ export async function generateBible(project, direction) {
 /* ---------------- 2.5 从正文反推圣经 ---------------- */
 
 export async function generateBibleFromText(project, sample) {
+  const maxTokens = Math.max(6000, Number(getConfig().maxTokens) || 0);
   const res = await chatJSON({
     messages: P.bibleFromTextMessages({ sample: truncate(sample, 14000), title: project.title }),
     role: 'outliner', task: 'bible_from_text',
-    ctx: { project, extra: { sample } }, temperature: 0.3,
+    ctx: { project, extra: { sample } }, temperature: 0.3, maxTokens,
   });
   account(project, res);
   let data = res.data;
   if (!isBibleShape(data)) {
-    throw new Error('模型返回的圣经结构不正确（不是对象），请重试或换模型');
+    throw new Error(`模型返回的圣经结构不正确${res.truncated ? '（输出被截断）' : ''}；已按 ${maxTokens} tokens 生成。请在设置里把单次最大 tokens 调到 6000+，或换支持长输出的模型`);
   }
   if (data?.rulebook) {
     const rb = normalizeRulebook(data.rulebook);
@@ -733,9 +739,12 @@ export function recapIssues(project, n, outline, memory = {}) {
 
   const prev = n > 1 ? getChapter(project.id, n - 1) : null;
   if (prev?.outline) {
+    // 读/转/借温这类是可重复的规则动作，账本会逐次扣费；只有「破/保」这种
+    // 高代价公开动作连续出现时才提示可能是同一场戏重演。
+    const repeatSensitive = new Set(['破', '保']);
     const prevOps = new Set((prev.outline.ruleOps || []).map((o) => o.op).filter(Boolean));
     for (const op of outline.ruleOps || []) {
-      if (op.op && prevOps.has(op.op)) {
+      if (op.op && repeatSensitive.has(op.op) && prevOps.has(op.op)) {
         issues.push({
           level: 'warning', where: 'outline.ruleOps',
           message: `上一章已经用过「${op.op}」，本章再用会重复同一笔代价；确认不是重演`,
@@ -1410,7 +1419,7 @@ export async function continueChapter(project, n, { onDelta, signal, targetWords
 
 /* ---------------- 6. 审校 ---------------- */
 
-export async function reviewSnapshot(project, chapter) {
+export async function reviewSnapshot(project, chapter, { previousIssues = [], repairSummary = '' } = {}) {
   const memory = getMemory(project.id);
   if (!chapter?.text) throw new Error('本章还没有正文');
   const tpl = composeTemplate(project);
@@ -1438,18 +1447,23 @@ export async function reviewSnapshot(project, chapter) {
     styleBlock: stylePromptBlock(project.styleProfile),
     deterministic: flags,
     authorBlock: authorProfileBlock(config.authorProfile),
+    previousIssues,
+    repairSummary,
   };
+  const reviewMaxTokens = Math.max(5000, Number(config.maxTokens) || 0);
 
   const tasks = [
     chatJSON({
       messages: P.reviewMessages(shared),
       role: 'critic', task: 'review', ctx: { project, chapter, extra: {} }, temperature: 0.3,
+      maxTokens: reviewMaxTokens,
     }),
   ];
   if (config.dualReview !== false) {
     tasks.push(chatJSON({
       messages: P.adversaryMessages(shared),
       role: 'adversary', task: 'adversary', ctx: { project, chapter, extra: {} }, temperature: 0.4,
+      maxTokens: reviewMaxTokens,
     }));
   }
 
@@ -1482,6 +1496,7 @@ export async function reviewSnapshot(project, chapter) {
           role: 'critic', task: 'third_vote',
           ctx: { project, chapter, extra: { disputedDims: disagreement.askDims } },
           temperature: 0.2,
+          maxTokens: Math.max(3000, Number(config.maxTokens) || 0),
         });
         account(project, res);
         third = res.data;
@@ -1524,10 +1539,10 @@ export async function reviewSnapshot(project, chapter) {
   return { review, flags, usage, cost };
 }
 
-export async function reviewChapter(project, n) {
+export async function reviewChapter(project, n, options = {}) {
   const chapter = getChapter(project.id, n);
   if (!chapter?.text) throw new Error('本章还没有正文');
-  const r = await reviewSnapshot(project, chapter);
+  const r = await reviewSnapshot(project, chapter, options);
 
   chapter.review = r.review;
   if (chapter.status !== 'approved') chapter.status = 'reviewed';
@@ -1603,11 +1618,17 @@ function mergeReviews(list, { third = null, askDims = [] } = {}) {
       if (!rec.sources.includes(role)) rec.sources.push(role);
       if ((SEVERITY_ORDER[it.severity] ?? 9) < (SEVERITY_ORDER[rec.severity] ?? 9)) rec.severity = it.severity;
       if (!rec.fix && it.fix) rec.fix = it.fix;
+      if (it.status === 'remaining') rec.status = 'remaining';
+      else if (!rec.status) rec.status = 'new';
     }
   }
-  const issues = [...byKey.values()]
-    .sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9) || b.votes - a.votes)
-    .slice(0, 6);
+  // 全量保留 high/medium；low 只留最关键的 3 条，避免修复 prompt 被低价值问题淹没。
+  const allIssues = [...byKey.values()]
+    .sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9) || b.votes - a.votes);
+  const issues = [
+    ...allIssues.filter((x) => x.severity !== 'low'),
+    ...allIssues.filter((x) => x.severity === 'low').slice(0, 3),
+  ];
 
   return {
     scores,
@@ -1649,11 +1670,25 @@ export async function rewriteSelection(project, n, { selection, instruction, bef
 
 /* ---------------- 7.5 低分定点修复 ---------------- */
 
-export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
+/** 修稿回滚只看真实回归：确定性检查变差、high 问题变多，或分数明显下降且没有任何修复证据。 */
+export function shouldRevertRepair({
+  before = null, after = null, fixed = 0,
+  flagBefore = 0, flagAfter = 0, highBefore = 0, highAfter = 0,
+  highComparable = true, reviewFailed = false,
+} = {}) {
+  if (reviewFailed) return { revert: false, reason: '复审失败，保留修复文本，请重新审校' };
+  if (flagAfter > flagBefore) return { revert: true, reason: `确定性告警增加：${flagBefore} → ${flagAfter}` };
+  if (highComparable && highAfter > highBefore) return { revert: true, reason: `high 问题增加：${highBefore} → ${highAfter}` };
+  const scoreDrop = before != null && typeof after === 'number' && before - after > 0.3;
+  if (scoreDrop && fixed === 0) return { revert: true, reason: `分数下降且没有可验证修复：${before} → ${after}` };
+  return { revert: false, reason: '' };
+}
+
+export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
   const chapter = getChapter(project.id, n);
   if (!chapter?.text?.trim()) throw new Error('本章还没有正文');
   const review = chapter.review;
-  const limit = Math.max(1, Math.min(5, Number(maxIssues) || 3));
+  const limit = Math.max(1, Math.min(30, Number(maxIssues) || 30));
   const candidates = (review?.issues || [])
     .map((it) => {
       const v = verifyQuote(chapter.text, it?.quote);
@@ -1672,7 +1707,7 @@ export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
   // 确定性检查里的“缺失型”问题（信用没落地、mustRegex 没命中、事实冲突等）没有引文，用 inserts 补写
   const fixableFlags = (chapter.flags || [])
     .filter((f) => ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned'].includes(f.type))
-    .slice(0, 3);
+    .slice(0, 20);
   if (!issues.length && !fixableFlags.length) {
     throw new Error('没有可定点修复的问题（审校引文均未通过逐字核验，也没有可补写的确定性告警）');
   }
@@ -1688,6 +1723,7 @@ export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
     .slice(-20)
     .map((f) => `· ${f.subject}｜${f.predicate}：${f.object}（第${f.chapter}章）`)
     .join('\n');
+  const repairMaxTokens = Math.max(5000, Number(getConfig().maxTokens) || 0);
 
   const res = await chatJSON({
     messages: P.repairMessages({
@@ -1706,10 +1742,12 @@ export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
     role: 'writer', task: 'repair',
     ctx: { project, chapter, extra: { issues, flags: fixableFlags, text: chapter.text } },
     temperature: 0.3,
+    maxTokens: repairMaxTokens,
   });
   account(project, res);
 
   const replacements = Array.isArray(res.data?.replacements) ? res.data.replacements : [];
+  const plan = Array.isArray(res.data?.plan) ? res.data.plan : [];
   const originalText = chapter.text;
   const originalStatus = chapter.status;
   const originalReview = chapter.review;
@@ -1754,7 +1792,7 @@ export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
   const v = chapter.versions.length + 1;
   chapter.versions.push({
     v, at: nowISO(), source: 'review-fix',
-    note: `按审校问题修复 ${applied.length} 处`,
+    note: `按审校问题全量修复 ${applied.length} 处`,
     text, words: countWords(text),
   });
   chapter.currentVersion = v;
@@ -1772,11 +1810,54 @@ export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
   saveChapter(project.id, chapter);
   saveProject(project);
 
-  const rr = await reviewChapter(project, n);
-  saveProject(project);
-  const after = rr.review.composite;
-  // 定点修稿如果没有让分数提高，一律回退：避免用“改了几处但更差/持平”的版本破坏正文与记忆链路
-  const reverted = before != null && typeof after === 'number' && after <= before;
+  let rr = null;
+  let reviewError = '';
+  try {
+    rr = await reviewChapter(project, n, {
+      previousIssues: issues,
+      repairSummary: applied.map((x, i) => `${i + 1}. ${x.insert ? '补写' : '替换'}：${String(x.note || '').slice(0, 80)}`).join('；'),
+    });
+    saveProject(project);
+  } catch (e) {
+    reviewError = e.message;
+  }
+  const after = rr?.review?.composite ?? null;
+  let afterFlags = rr?.flags || [];
+  if (reviewError) {
+    try {
+      const check = runChecks({ project, chapter, text: chapter.text, memory: getMemory(project.id) });
+      afterFlags = check.flags;
+    } catch {}
+  }
+  const reviewIssues = rr?.review?.issues || [];
+  // 复评模型不一定稳定输出 status；用原问题引文做一次保守归类：
+  // 引文仍是原问题 → remaining；引文变了/新出现 → new。
+  const qkey = (s) => String(s || '').replace(/\s+/g, '');
+  const originalQuotes = (review?.issues || []).map((it) => qkey(it.quote)).filter(Boolean);
+  for (const it of reviewIssues) {
+    if (it.status === 'remaining') continue;
+    const q = qkey(it.quote);
+    const sameOld = q && originalQuotes.some((old) => old === q || (q.length >= 8 && old.includes(q)) || (old.length >= 8 && q.includes(old)));
+    if (sameOld) it.status = 'remaining';
+    else if (!it.status) it.status = 'new';
+  }
+  const hasStatuses = reviewIssues.length > 0;
+  const remainingIssues = reviewIssues.filter((it) => it.status === 'remaining');
+  const newIssues = reviewIssues.filter((it) => it.status !== 'remaining');
+  const highBefore = (review?.issues || []).filter((it) => it.severity === 'high').length;
+  const highAfter = reviewIssues.filter((it) => it.severity === 'high').length;
+  const flagBefore = (originalFlags || []).length;
+  const flagsResolved = Math.max(0, flagBefore - afterFlags.length);
+  const quoteGone = issues.filter((it) => it.quote && !chapter.text.includes(it.quote)).length;
+  const fixed = Math.max(quoteGone, flagsResolved);
+  const decision = shouldRevertRepair({
+    before, after, fixed,
+    flagBefore, flagAfter: afterFlags.length,
+    highBefore, highAfter,
+    highComparable: (review?.issues || []).length > 0,
+    reviewFailed: !!reviewError,
+  });
+  const reverted = decision.revert;
   if (reverted) {
     chapter.versions = (chapter.versions || []).filter((x) => x.v !== v);
     chapter.text = originalText;
@@ -1794,17 +1875,42 @@ export async function repairFromReview(project, n, { maxIssues = 3 } = {}) {
     }
     saveChapter(project.id, chapter);
     saveProject(project);
+  } else if (rr) {
+    rr.review.repairAudit = {
+      before,
+      after,
+      fixed,
+      remaining: hasStatuses ? remainingIssues.length : null,
+      newIssues: hasStatuses ? newIssues.length : reviewIssues.length,
+      flagBefore,
+      flagAfter: afterFlags.length,
+      applied: applied.length,
+      skipped: skipped.length,
+      plan: plan.length,
+      reviewError,
+    };
+    chapter.review = rr.review;
+    saveChapter(project.id, chapter);
+    saveProject(project);
   }
   return {
     before,
     after,
     reverted,
+    revertReason: decision.reason,
+    fixed,
+    remaining: hasStatuses ? remainingIssues.length : null,
+    newIssues: hasStatuses ? newIssues.length : reviewIssues.length,
+    flagBefore,
+    flagAfter: afterFlags.length,
     applied,
     skipped,
+    plan: plan.length,
+    reviewError,
     version: reverted ? originalVersion : v,
-    review: reverted ? originalReview : rr.review,
-    usage: addUsage(res.usage, rr.usage),
-    cost: (res.cost || 0) + (rr.cost || 0),
+    review: reverted ? originalReview : (rr?.review || null),
+    usage: addUsage(res.usage, rr?.usage || { prompt: 0, completion: 0 }),
+    cost: (res.cost || 0) + (rr?.cost || 0),
   };
 }
 

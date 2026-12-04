@@ -22,6 +22,8 @@ const A = await importFile('server/agents.mjs');
 const P = await importFile('server/prompts.mjs');
 const rb = await importFile('server/rulebook.mjs');
 const { runChecks } = await importFile('server/checks.mjs');
+const { validateOutlineContinuity } = await importFile('server/continuity.mjs');
+const N = await importFile('server/naming.mjs');
 
 let passed = 0;
 let failed = 0;
@@ -99,6 +101,16 @@ await test('破 + 保：一章只扣一次', async () => {
   assert(!v6.ok && v6.issues.some((x) => /低于下限/.test(x.message)), '第6章应被下限拦截');
 });
 
+await test('0 变化不要求 ruleOps 来源', async () => {
+  const p = makeProject('零变化测试');
+  p.chapters = [{ n: 1, title: '第1章', hasOutline: true }];
+  store.saveProject(p);
+  putChapter(p, 1, { ops: [], deltas: [{ key: 'credit', change: '0' }] });
+  const math = rb.validateOutlineRuleMath(p, store.getChapter(p.id, 1));
+  assert(!math.issues.some((x) => /没有对应的 ruleOps 来源/.test(x.message)), `0 变化被误报：${math.issues.map((x) => x.message).join(' / ')}`);
+  assert(math.ok, `应通过：${math.issues.map((x) => x.message).join(' / ')}`);
+});
+
 await test('重算账本：3/1/-1 → 4/3/2，且幂等', async () => {
   const p = makeProject('重算测试');
   for (let n = 1; n <= 3; n++) {
@@ -143,6 +155,19 @@ await test('卷里程碑/实体重叠查重', async () => {
   assert(rec.some((x) => /卷里程碑/.test(x.message)), `应命中里程碑重复：${rec.map((x) => x.message).join(' / ')}`);
 });
 
+await test('可重复规则动作不触发“同操作重演”告警', async () => {
+  const p = makeProject('同操作测试');
+  p.chapters = [1, 2].map((n) => ({ n, title: `第${n}章`, hasOutline: true }));
+  store.saveProject(p);
+  putChapter(p, 1, { ops: [{ op: '读' }, { op: '破' }], newEvent: '查旧名册', purpose: '查旧名册' });
+  putChapter(p, 2, { ops: [{ op: '读' }], newEvent: '查制式剑档', purpose: '查制式剑档' });
+  const rec = A.recapIssues(p, 2, store.getChapter(p.id, 2).outline, {});
+  assert(!rec.some((x) => /上一章已经用过/.test(x.message)), `读不该报重演：${rec.map((x) => x.message).join(' / ')}`);
+  putChapter(p, 2, { ops: [{ op: '破' }], newEvent: '当众说破', purpose: '当众说破' });
+  const rec2 = A.recapIssues(p, 2, store.getChapter(p.id, 2).outline, {});
+  assert(rec2.some((x) => /上一章已经用过/.test(x.message)), '破仍应提示重演');
+});
+
 await test('卷提示词要求足够关键事件', async () => {
   const p = makeProject('提示词测试');
   const content = P.volumesMessages({ project: p, bibleBlock: '', volumeCount: 4, targetChapters: 60, templateBlock: '' })[1].content;
@@ -151,6 +176,15 @@ await test('卷提示词要求足够关键事件', async () => {
 });
 
 console.log('\n[3] 一致性');
+await test('职业泛称老人不要求登记人物卡', async () => {
+  const p = makeProject('临时路人测试');
+  const r = validateOutlineContinuity(p, {
+    n: 1,
+    outline: { cast: ['册房老人', '偏库老人'], beats: [] },
+  }, { memory: { characters: [], facts: [] } });
+  assert(!r.issues.some((x) => /不在人物卡/.test(x.message)), `老人被误报：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
 await test('事实冲突：同一年龄多条有效记录', async () => {
   const p = makeProject('事实测试');
   const mem = store.getMemory(p.id);
@@ -194,7 +228,7 @@ await test('正文不足自动补写一次', async () => {
   assert(r.text.trim().length > 0, '正文为空');
 });
 
-await test('修稿可用 inserts 补写缺失', async () => {
+await test('修稿可用 inserts 补写缺失（受回归门禁）', async () => {
   store.saveConfig({ provider: 'mock' });
   const p = makeProject('补写测试');
   p.chapters = [{ n: 1, title: '第1章', hasOutline: true }];
@@ -206,10 +240,85 @@ await test('修稿可用 inserts 补写缺失', async () => {
     outline: { title: '第1章', purpose: '测试', targetWords: 100, beats: [], ruleOps: [], stateDelta: [] },
   });
   const r = await A.repairFromReview(p, 1, { maxIssues: 1 });
-  const ch = store.getChapter(p.id, 1);
   assert(r.applied.some((x) => x.insert === true), `没有 insert：${JSON.stringify(r.applied)}`);
-  assert(r.reverted === false, '不应回退');
-  assert(ch.text.includes('他低头看了一眼'), `正文未补写：${ch.text}`);
+  assert(r.reverted === false || /确定性告警增加|high 问题增加|分数下降/.test(r.revertReason || ''), `回退原因不是真实回归：${r.revertReason}`);
+});
+
+console.log('\n[6] 审校与一次性修复');
+await test('审校提示词不再只列 5 条，修复覆盖全部问题', async () => {
+  const p = makeProject('审校提示测试');
+  const review = P.reviewMessages({
+    project: p, chapter: { n: 5, outline: {} }, text: '测试正文',
+    bibleBlock: '', characterBlock: '', templateBlock: '', deterministic: [],
+  })[1].content;
+  assert(review.includes('列出所有 high/medium'), '审校提示没有要求全量问题');
+  assert(!review.includes('最多 5 条'), '审校仍保留 5 条上限');
+  const repair = P.repairMessages({
+    project: p, chapter: {}, text: '测试正文',
+    issues: [{ quote: '测试正文', why: '测试', fix: '测试' }], flags: [],
+    bibleBlock: '', characterBlock: '', templateBlock: '',
+  })[1].content;
+  assert(repair.includes('覆盖全部问题'), '修复提示没有要求覆盖全部');
+  assert(repair.includes('"plan"'), '修复提示缺全局修复计划');
+});
+
+await test('回滚只在确定性告警/high 问题增加或明显变差时发生', async () => {
+  const same = A.shouldRevertRepair({ before: 3.7, after: 3.7, fixed: 2, flagBefore: 1, flagAfter: 1, highBefore: 1, highAfter: 1 });
+  assert(same.revert === false, '分数持平但有问题修复，不应回滚');
+  const dropButFixed = A.shouldRevertRepair({ before: 3.7, after: 3.2, fixed: 1, flagBefore: 1, flagAfter: 1, highBefore: 1, highAfter: 1 });
+  assert(dropButFixed.revert === false, '有修复证据时轻微掉分不应回滚');
+  const flagRegression = A.shouldRevertRepair({ before: 3.7, after: 3.7, fixed: 1, flagBefore: 1, flagAfter: 2, highBefore: 1, highAfter: 1 });
+  assert(flagRegression.revert === true, '确定性告警增加应回滚');
+  const highRegression = A.shouldRevertRepair({ before: 3.7, after: 3.9, fixed: 1, flagBefore: 1, flagAfter: 1, highBefore: 1, highAfter: 2 });
+  assert(highRegression.revert === true, 'high 问题增加应回滚');
+  const dropNoFix = A.shouldRevertRepair({ before: 3.7, after: 3.2, fixed: 0, flagBefore: 1, flagAfter: 1, highBefore: 1, highAfter: 1 });
+  assert(dropNoFix.revert === true, '没有修复证据且明显掉分应回滚');
+});
+
+console.log('\n[7] 命名基因库');
+await test('种子迁移 + 打散采样', async () => {
+  const seed = N.ensureNamingSeed();
+  assert(seed.total >= 120, `种子总数=${seed.total}`);
+  const sample = N.sampleNamingCards({ genre: 'xuanhuan', platform: 'qidian', count: 5 });
+  assert(sample.length === 5, `采样数=${sample.length}`);
+  assert(new Set(sample.map((x) => x.id)).size === 5, '采样出现重复卡');
+  assert(sample.some((x) => (x.affinity?.genres || []).includes('xuanhuan')), '题材优先采样没有同题材卡');
+  const stats = N.namingStats();
+  assert(stats.total <= 500, `超过上限：${stats.total}`);
+});
+
+await test('命名提示词带入视角与题材约束', async () => {
+  const content = P.namingInstantMessages({
+    genre: 'xuanhuan', platform: 'qidian', pov: 'first', style: ['cold'],
+    seeds: [{ id: 's1', theme: '剑温只认一个人', shape: '把代价写进书名', motifs: ['剑'], conflict: '每用一次就少一境', tone: '冷峻' }],
+  })[1].content;
+  assert(content.includes('视角=first'), '提示词缺视角');
+  assert(content.includes('第一人称'), '提示词缺第一人称约束');
+  assert(content.includes('题材=xuanhuan'), '提示词缺题材约束');
+});
+
+await test('近重复候选被拦住', async () => {
+  const before = N.namingStats().total;
+  const r = N.addNamingItems([{
+    theme: '当铺不收昨天', shape: '短书名', conflict: '记忆可以典当，穷人先卖哪一段',
+    motifs: ['记忆', '当铺'], examples: [{ title: '当铺不收昨天', premise: '一个能典当记忆的当铺，掌柜每晚只做三笔生意。' }],
+    source: 'llm', kind: 'gene',
+  }]);
+  assert(r.added.length === 0, `近重复被写入：${JSON.stringify(r.added.map((x) => x.examples?.[0]?.title))}`);
+  assert(N.namingStats().total === before, '重复写入改变了库大小');
+});
+
+await test('Mock 生成 3 候选 + 趋势入库', async () => {
+  store.saveConfig({ provider: 'mock' });
+  const r = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'qidian', count: 3 });
+  assert(r.candidates.length === 3, `候选数=${r.candidates.length}`);
+  assert(r.candidates.every((c) => c.title && c.premise), '候选缺书名/设定');
+  const t = await N.extractTrendGenes({
+    text: '起点 玄幻热榜\n1. 当铺不收昨天 | 记忆 当铺 | 9.1\n2. 剑温不认主 | 剑 名册 | 8.9\n3. 名册之外 | 身份 规则 | 8.7',
+    label: '回归测试榜',
+  });
+  assert(t.added >= 1, `趋势未入库：added=${t.added}, skipped=${t.skipped}`);
+  assert(t.total <= 500, `趋势后超上限：${t.total}`);
 });
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);

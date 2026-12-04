@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import * as progress from '../progress.js';
 import { $, $$, esc, toast, openModal, closeModal, emptyState, confirmDialog } from '../ui.js';
-import { S, emit, refreshProject, navigate, genreLabel, volumesStale } from '../store.js';
+import { S, refreshProject, navigate, genreLabel, styleLabels, volumesStale } from '../store.js';
 import { openThemePicker } from '../theme-picker.js';
 
 let directions = [];
@@ -70,7 +70,9 @@ export function render(root) {
     <div class="section">
       ${heroHtml()}
     </div>
-    <div class="section">${templateHtml()}</div>
+    ${resumeBannerHtml()}
+    ${templateSummaryHtml()}
+    <div class="section" id="tpl-section" style="display:none">${templateHtml()}</div>
     <div class="section" id="dir-section">${directionsHtml()}</div>
     <div class="section" id="bible-section">${bibleHtml()}</div>
   `;
@@ -81,8 +83,41 @@ export function primary() {
   const p = S.project;
   if (!p) return;
   if (!p.bible) return generateDirections();
-  if (p.bibleStale || !p.volumes?.length || volumesStale(p)) return bootstrapWrite();
+  if (p.bibleStale || !p.volumes?.length || volumesStale(p) || missingOpeningOutlines().length) return bootstrapWrite();
   return navigate('outline');
+}
+
+/** 前 3 章里还没有实际大纲的章节号（meta.hasOutline 由后端按章节行统计） */
+function missingOpeningOutlines() {
+  if (S.project?.source === 'imported') return [];
+  return [1, 2, 3].filter((n) => {
+    const meta = (S.chapters || []).find((c) => Number(c.n) === n);
+    return meta && !meta.hasOutline;
+  });
+}
+
+function resumeBannerHtml() {
+  const p = S.project;
+  if (!p || p.source === 'imported' || !p.bible || p.bibleStale) return '';
+  if (!p.volumes?.length || volumesStale(p)) return '';
+  const missing = missingOpeningOutlines();
+  if (!missing.length) return '';
+  const label = missing.length === 3 ? '前 3 章' : `第 ${missing.join('、')} 章`;
+  return `<div class="flag-row" style="margin-bottom:14px">
+    <span class="chip warn tiny">断点</span>
+    <span>开书流程还差章节大纲：圣经和分卷已就绪，${label}还没有大纲。接着补不会重做前面的步骤。</span>
+    <button class="btn tiny primary" id="resume-bootstrap">继续生成${label}大纲</button>
+  </div>`;
+}
+
+function oneClickLabel() {
+  const p = S.project;
+  if (!p?.bible) return '先生成圣经';
+  if (p.bibleStale || !p.volumes?.length || volumesStale(p)) return '一键开书（圣经→分卷→前 3 章大纲）';
+  const missing = missingOpeningOutlines();
+  if (missing.length === 3) return '继续生成前 3 章大纲';
+  if (missing.length) return `继续生成第 ${missing.join('、')} 章大纲`;
+  return '查看分卷大纲';
 }
 
 function heroHtml() {
@@ -101,9 +136,13 @@ function heroHtml() {
     </div>`;
   }
   const angles = S.templates?.directionAngles || [];
+  const hasSetup = !!(p.premise || p.title);
   return `<div class="hero">
-    <h2>从一句话开始</h2>
-    <p>这一句会被拆成世界观、冲突、人物与主线。方向类型可自选，不满意直接换一批。</p>
+    <h2>${hasSetup ? `继续构思《${esc(p.title || '未命名长篇')}》` : '从一句话开始'}</h2>
+    <p>${hasSetup
+      ? '新建时已带入下面的书名和一句话设定；这里是在同一部作品上继续生成方向与圣经，不会新建第二部。'
+      : '这一句会被拆成世界观、冲突、人物与主线。方向类型可自选，不满意直接换一批。'}</p>
+    <div class="tiny muted" style="margin-top:10px">一句话设定${hasSetup ? '（已带入，可修改）' : '（必填）'}</div>
     <input class="premise-input" id="premise" value="${esc(p.premise || '')}"
       placeholder="例如：一个能典当记忆的当铺，掌柜每晚只做三笔生意。" />
     <div class="field mt-lg mb" style="gap:8px">
@@ -124,6 +163,33 @@ function heroHtml() {
     ${!p.bibleStale && volumesStale(p) ? `<div class="flag-row mt"><span class="chip warn tiny">链条</span>
       <span>圣经已修改，现有分卷仍是旧版，大纲会跟着旧分卷走。</span>
       <button class="btn tiny primary" id="replan-inline">重新规划分卷</button></div>` : ''}
+  </div>`;
+}
+
+function templateSummaryHtml() {
+  const p = S.project;
+  const t = S.templates;
+  const pov = t.povs.find((x) => x.id === p.pov)?.label || p.pov || '未选视角';
+  const platform = t.platforms.find((x) => x.id === p.platform)?.label || p.platform || '未选平台';
+  const stylesText = (p.styles || []).length ? styleLabels(p.styles).join(' + ') : '未选文风';
+  const chips = [
+    `书名《${p.title || '未命名长篇'}》`,
+    genreLabel(p.genre),
+    stylesText,
+    pov,
+    platform,
+    `${p.lengthPlan?.targetChapters || 40} 章`,
+  ];
+  return `<div class="card flat" style="padding:12px;margin-bottom:10px">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px">
+      <div>
+        <b>基础设定（已从新建带入）</b>
+        <div class="tiny muted mt">这是同一部作品的当前设定，不是重新开书。修改题材/文风/视角/平台会重建圣经；计划章数只影响分卷。</div>
+        <div class="row wrap mt" style="gap:6px">${chips.map((x) => `<span class="chip plain tiny">${esc(x)}</span>`).join('')}</div>
+        <div class="tiny muted mt">一句话：${esc((p.premise || '').slice(0, 90) || '未填写')}</div>
+      </div>
+      <button class="btn tiny" type="button" id="edit-template">修改基础设定</button>
+    </div>
   </div>`;
 }
 
@@ -192,7 +258,7 @@ function directionsHtml() {
     </div></div>`;
   }
   return `<div class="section-head"><h2>方向卡片</h2>
-    <div class="row"><span class="sub">选定一个作为全书基调，之后仍可修改</span>
+    <div class="row"><span class="sub">选定一个作为全书基调；会在当前作品上重建圣经，不会新建第二部</span>
       <button class="btn sm" id="dir-more">换一批</button></div></div>
     <div class="direction-grid">${directions.map((d, i) => `
       <div class="direction-card">
@@ -336,7 +402,7 @@ function bibleHtml() {
       ${S.project.volumes?.length
         ? `<button class="btn" id="go-outline">查看分卷大纲 →</button>`
         : `<button class="btn" id="plan-vol">规划分卷</button>`}
-      <button class="btn ghost" id="oneclick">一键开书（圣经→分卷→前三章大纲）</button>
+      <button class="btn ghost" id="oneclick">${oneClickLabel()}</button>
     </div>
   </div>`;
 }
@@ -344,6 +410,16 @@ function bibleHtml() {
 /* ---------------- 绑定 ---------------- */
 
 function bind(root) {
+  const editTpl = $('#edit-template', root);
+  if (editTpl) editTpl.addEventListener('click', () => {
+    const section = $('#tpl-section', root);
+    if (!section) return;
+    const open = section.style.display !== 'none';
+    section.style.display = open ? 'none' : '';
+    editTpl.textContent = open ? '修改基础设定' : '收起基础设定';
+    if (!open) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
   $('#premise', root).addEventListener('change', async (e) => {
     await api.patchProject(S.project.id, { premise: e.target.value.trim() });
     await refreshProject();
@@ -548,6 +624,8 @@ function bind(root) {
   });
   const one = $('#oneclick', root);
   if (one) one.addEventListener('click', bootstrapWrite);
+  const resume = $('#resume-bootstrap', root);
+  if (resume) resume.addEventListener('click', bootstrapWrite);
   const replan = $('#replan-inline', root);
   if (replan) replan.addEventListener('click', planVolumes);
   const rebuild = $('#rebuild-bible', root);
@@ -822,6 +900,7 @@ async function planVolumes() {
 async function bootstrapWrite() {
   if (!S.project.bible) return toast('先生成全书圣经', 'err');
   await maybeSaveBible();
+  let forceOpening = false;
   if (S.project.bibleStale) {
     const ok = await confirmDialog(
       '设定与圣经不一致',
@@ -832,6 +911,7 @@ async function bootstrapWrite() {
     try {
       await progress.track('按当前设定重建圣经', () => api.bible(S.project.id), { detail: '重建后再重排分卷' });
       await refreshProject();
+      forceOpening = true;
       toast('圣经已按当前设定重建');
     } catch (e) { return toast(e.message, 'err'); }
   }
@@ -843,12 +923,40 @@ async function bootstrapWrite() {
       S.project.volumes = r.volumes;
       S.chapters = r.chapters || [];
       await refreshProject();
+      forceOpening = true;
     } catch (e) { return toast(e.message, 'err'); }
   }
-  navigate('outline');
-  S.pending = { type: 'outline-batch', from: 1, to: 3 };
-  emit('project');
-  toast('已生成分卷，正在批量生成前 3 章大纲');
+  // 圣经/分卷重建后，旧的前 3 章大纲也基于旧版，必须一起重生成；
+  // 普通中断只补缺，不覆盖已经生成好的章节。
+  const missing = forceOpening ? [1, 2, 3] : missingOpeningOutlines();
+  if (!missing.length) {
+    navigate('outline');
+    toast('前 3 章大纲已就绪');
+    return;
+  }
+  const label = missing.length === 3 ? '前 3 章' : `第 ${missing.join('、')} 章`;
+  const h = progress.begin(`补齐${label}大纲`, {
+    detail: `共 ${missing.length} 章；按顺序生成，保证规则账本接得上`,
+  });
+  try {
+    for (let i = 0; i < missing.length; i++) {
+      const n = missing[i];
+      h.update({
+        label: `生成第${n}章大纲`,
+        detail: `第 ${i + 1}/${missing.length} 章 · 读取圣经、分卷、规则账本与已用事件`,
+      });
+      await api.outline(S.project.id, n);
+      await refreshProject();
+    }
+    h.end();
+    await refreshProject();
+    navigate('outline');
+    toast(`${label}大纲已补齐`);
+  } catch (e) {
+    h.end('已中断');
+    await refreshProject().catch(() => {});
+    toast(`补大纲中断：${e.message}；已完成的章节保留，可再点“继续生成”`, 'err');
+  }
 }
 
 function showVoiceResult(vt, root) {

@@ -12,7 +12,7 @@ import { uid, nowISO, countWords, shortHash, sha256, normalizeOutline, normalize
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
-export const DATA = path.join(ROOT, 'data');
+export const DATA = process.env.NOVEL_DATA_DIR || path.join(ROOT, 'data');
 export const DB_FILE = process.env.NOVEL_DB || path.join(DATA, 'novel-forge.db');
 export const SECRETS_FILE = process.env.NOVEL_SECRETS || path.join(ROOT, '.local-secrets.json');
 
@@ -91,6 +91,18 @@ CREATE TABLE IF NOT EXISTS theme_pool (
   data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_theme_pool_source ON theme_pool(source, created_at DESC);
+CREATE TABLE IF NOT EXISTS naming_patterns (
+  id TEXT PRIMARY KEY,
+  source TEXT,
+  kind TEXT,
+  score REAL DEFAULT 0,
+  created_at TEXT,
+  updated_at TEXT,
+  last_used_at TEXT,
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_naming_source ON naming_patterns(source, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_naming_score ON naming_patterns(score DESC, last_used_at ASC);
 CREATE TABLE IF NOT EXISTS chapter_commits (
   project_id TEXT NOT NULL,
   id TEXT NOT NULL,

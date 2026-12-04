@@ -6,12 +6,24 @@ on:
   workflow_dispatch:
 
 jobs:
-  regression:
-    runs-on: ubuntu-latest
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Run regression
+      - name: Syntax check
+        shell: bash
+        run: |
+          while IFS= read -r -d '' f; do
+            node --check "$f"
+          done < <(find server web scripts tests -type f \( -name '*.mjs' -o -name '*.js' \) -print0)
+      - name: Regression
         run: npm test
+      - name: Start and health check
+        run: npm run ci:health

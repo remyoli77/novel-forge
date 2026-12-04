@@ -12,6 +12,7 @@ import {
   listRankings, saveRanking, deleteRanking,
 } from './store.mjs';
 import { synthesizeThemeSeeds } from './themePool.mjs';
+import { generateNamingCandidates, extractTrendGenes, namingStats, listNamingItems } from './naming.mjs';
 import { buildCoverSvg, COVER_PALETTES } from './cover.mjs';
 import { parseRanking, summarizeRanking } from './ranking.mjs';
 import { TECHNIQUES, TECHNIQUE_TYPES } from './techniques.mjs';
@@ -196,6 +197,43 @@ async function handle(req, res, url) {
       mustWords: Array.isArray(input.tags) ? input.tags : input.mustWords,
     });
     return ok(res, r);
+  }
+
+  // 命名基因库：3 个候选 / 只换书名 / 只换设定
+  if (a === 'naming' && b === 'instant' && method === 'POST') {
+    const input = await body(req);
+    const r = await generateNamingCandidates({
+      genre: input.genre,
+      platform: input.platform,
+      pov: input.pov,
+      style: Array.isArray(input.style) ? input.style : [],
+      count: Number(input.count) || 3,
+      mode: input.mode || 'full',
+      current: input.current || {},
+      recent: Array.isArray(input.recent) ? input.recent : [],
+    });
+    return ok(res, r);
+  }
+
+  if (a === 'naming' && b === 'trend' && method === 'POST') {
+    const input = await body(req);
+    const r = await extractTrendGenes({
+      text: input.text,
+      platform: input.platform,
+      label: input.label,
+    });
+    return ok(res, r);
+  }
+
+  if (a === 'naming' && b === 'pool' && method === 'GET') {
+    return ok(res, {
+      ...namingStats(),
+      items: listNamingItems().slice(0, 80).map((x) => ({
+        id: x.id, source: x.source, kind: x.kind, shape: x.shape,
+        motifs: x.motifs, conflict: x.conflict, tone: x.tone,
+        examples: x.examples?.slice(0, 1) || [], tags: x.tags,
+      })),
+    });
   }
 
   if (a === 'config') {
@@ -667,14 +705,16 @@ async function handle(req, res, url) {
           if (input.title !== undefined) { ch.title = input.title; if (meta) meta.title = input.title; }
           if (input.outline !== undefined) {
             ch.outline = input.outline;
+            const mem = getMemory(id);
             if (p.bible?.rulebook) {
-              const math = validateOutlineRuleMath(p, ch, { memory: getMemory(id) });
+              const math = validateOutlineRuleMath(p, ch, { memory: mem });
               ch.outline.ruleAudit = {
                 ok: math.ok, issues: math.issues, prior: math.prior || null,
                 next: math.next || null, source: math.source || '',
               };
             }
-            ch.outline.continuityAudit = validateOutlineContinuity(p, ch, { memory: getMemory(id) });
+            ch.outline.continuityAudit = validateOutlineContinuity(p, ch, { memory: mem });
+            ch.outline.recapAudit = { issues: A.recapIssues(p, n, ch.outline, mem) };
             if (meta && wasApproved) meta.stale = true;
           }
           // 正文变了：已定稿/已审校都不再成立，降级为草稿，等重新审校/定稿

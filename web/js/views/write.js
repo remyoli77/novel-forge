@@ -556,31 +556,35 @@ async function doReview() {
 
 async function repairReview() {
   if (!S.chapter?.text?.trim()) return toast('没有正文可修复', 'err');
-  const issues = (S.chapter.review?.issues || []).filter((it) => it.quote && ['high', 'medium'].includes(it.severity));
+  const issues = (S.chapter.review?.issues || []).filter((it) => it.quote && it.quoteVerified && ['high', 'medium'].includes(it.severity));
   const flagCount = (S.chapter.flags || []).filter((f) =>
     ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned'].includes(f.type)).length;
-  if (!issues.length && !flagCount) return toast('没有可定点修复的审校问题或缺失告警', 'err');
+  if (!issues.length && !flagCount) return toast('没有可修复的审校问题或缺失告警', 'err');
   const parts = [];
-  if (issues.length) parts.push(`改审校引用的 ${Math.min(3, issues.length)} 处`);
-  if (flagCount) parts.push(`补写 ${Math.min(3, flagCount)} 处缺失`);
-  const scope = parts.join('，') || '定点修复';
+  if (issues.length) parts.push(`审校问题 ${issues.length} 条`);
+  if (flagCount) parts.push(`确定性缺失 ${flagCount} 条`);
+  const scope = parts.join('，') || '全部问题';
   const ok = await confirmDialog(
-    '按问题定点修复？',
-    `只${scope}，不整章重写；会生成 review-fix 版本，修完自动复审一次。`,
-    { okText: '开始修复' },
+    '全量修复全部问题？',
+    `将一次处理${scope}：先做全局修复计划，再逐条替换/补写；修完先跑确定性检查，再带原问题清单复评。分数持平不会回退，只有告警增加、high 问题增加或明显变差才回退。`,
+    { okText: '全量修复' },
   );
   if (!ok) return;
   await flushSave();
   try {
-    const r = await progress.track(`修复第${S.n}章`, () => api.repair(S.project.id, S.n, { maxIssues: 3 }), {
-      detail: '按 quote 定点替换 / 按缺失告警补写 → 自动复审；分数没提高会自动回退',
+    const r = await progress.track(`修复第${S.n}章`, () => api.repair(S.project.id, S.n, {}), {
+      detail: '覆盖全部问题 → 确定性检查 → 带原问题复评',
     });
     await refreshProject(true);
     curTab = 'review';
     renderAside();
-    toast(r.reverted
-      ? `修复后分数未提高（${r.before ?? '—'} → ${r.after ?? '—'}），已自动回退，正文保持原样`
-      : `修复完成：${r.before ?? '—'} → ${r.after ?? '—'}（应用 ${r.applied?.length || 0} 处）`);
+    if (r.reverted) {
+      toast(`修复已回退：${r.revertReason || '出现真实回归'}`, 'err');
+    } else {
+      const remain = r.remaining == null ? '未标注' : r.remaining;
+      const extra = r.reviewError ? `；复审失败：${r.reviewError}` : '';
+      toast(`修复完成：分数 ${r.before ?? '—'} → ${r.after ?? '—'}；已修 ${r.fixed ?? 0}；旧问题剩余 ${remain}；新问题 ${r.newIssues ?? 0}；应用 ${r.applied?.length || 0} 处${extra}`, r.reviewError ? 'err' : '');
+    }
     if (r.skipped?.length) console.warn('repair skipped', r.skipped);
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -628,6 +632,7 @@ function reviewHtml() {
       <div class="i-head">
         <span class="chip ${it.severity === 'high' ? 'bad' : it.severity === 'low' ? 'plain' : 'warn'} tiny">${esc(it.type)}</span>
         <span class="tiny muted">${esc(it.severity)}</span>
+        ${it.status === 'remaining' ? '<span class="chip warn tiny">旧问题未修完</span>' : (it.status === 'new' && r?.repairAudit ? '<span class="chip bad tiny">新问题</span>' : '')}
         ${it.quote ? (it.quoteVerified
           ? '<span class="chip ok tiny">引文已核验</span>'
           : '<span class="chip bad tiny">引文未核验</span>') : ''}
@@ -661,7 +666,7 @@ function reviewHtml() {
   }
   const flagFixable = (S.chapter?.flags || []).some((f) =>
     ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned'].includes(f.type));
-  const fixable = flagFixable || (r?.issues || []).some((it) => it.quote && it.quoteVerified !== false && ['high', 'medium'].includes(it.severity));
+  const fixable = flagFixable || (r?.issues || []).some((it) => it.quote && it.quoteVerified && ['high', 'medium'].includes(it.severity));
 
   return `
     ${r ? `<div class="card" style="padding:12px;margin-bottom:10px">
@@ -672,6 +677,10 @@ function reviewHtml() {
       </div>
       ${scoreBars(r.scores)}
       ${r.autoRepair ? `<div class="flag-row" style="margin-top:8px"><span class="chip warn tiny">自动修复</span><span class="small">低分后自动修了 ${r.autoRepair.applied} 处：${r.autoRepair.before} → ${r.autoRepair.after}</span></div>` : ''}
+      ${r.repairAudit ? `<div class="flag-row" style="margin-top:8px">
+        <span class="chip teal tiny">全量修复</span>
+        <span class="small">已修 ${r.repairAudit.fixed ?? 0} 处 · 旧问题剩余 ${r.repairAudit.remaining == null ? '未标注' : r.repairAudit.remaining} · 新问题 ${r.repairAudit.newIssues ?? 0} · 分数 ${r.repairAudit.before ?? '—'} → ${r.repairAudit.after ?? '—'}</span>
+      </div>` : ''}
       ${r.thirdVote?.resolved ? `<div class="flag-row" style="margin-top:8px"><span class="chip teal tiny">三审裁决</span><span class="small">分歧维度：${esc((r.thirdVote.dims || []).join('、'))}${r.thirdVote.verdict ? `；${esc(r.thirdVote.verdict)}` : ''}</span></div>` : ''}
       ${r.thirdVote && !r.thirdVote.resolved ? `<div class="flag-row" style="margin-top:8px"><span class="chip warn tiny">第三票失败</span><span class="small">${esc(r.thirdVote.error || '未返回可用结果')}；保留双审平均分</span></div>` : ''}
       ${r.quoteAudit?.total ? `<div class="tiny muted" style="margin-top:4px">引文核验：${r.quoteAudit.verified}/${r.quoteAudit.total} 条可在正文中逐字找到${r.quoteAudit.unverified ? `，${r.quoteAudit.unverified} 条未核验` : ''}</div>` : ''}
@@ -686,7 +695,7 @@ function reviewHtml() {
     ${flags.length ? `<div class="tiny muted" style="margin:12px 0 6px">确定性检查</div>${flagHtml}` : ''}
     <div class="btn-row mt">
       <button class="btn sm" id="aside-review">重新审校</button>
-      ${fixable ? '<button class="btn sm primary" id="aside-repair">按问题修复</button>' : ''}
+      ${fixable ? '<button class="btn sm primary" id="aside-repair">修复全部问题</button>' : ''}
     </div>
   `;
 }
@@ -912,7 +921,8 @@ async function renderReader(box) {
         <div class="tiny muted mt">正文会发送到该外部接口；结果只作参考，不自动改写、不阻断定稿。</div>
       </div>`;
   }
-  $('#reader-detect', box).addEventListener('click', async () => {
+  const detectBtn = $('#reader-detect', box);
+  if (detectBtn) detectBtn.addEventListener('click', async () => {
     const det = S.config?.config?.detector;
     if (!det?.url) return toast('先在设置里配置外部检测器 URL', 'err');
     const ok = await confirmDialog('发送正文到外部检测器？', `本章正文会发送到：${det.url}。只返回 AI 概率，不会存储正文。`, { okText: '检测' });
@@ -925,7 +935,8 @@ async function renderReader(box) {
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  $('#reader-run', box).addEventListener('click', async () => {
+  const runBtn = $('#reader-run', box);
+  if (runBtn) runBtn.addEventListener('click', async () => {
     try {
       const res = await progress.track('读者视角评分', () => api.reader(S.project.id, S.n), { detail: '按目标读者阅读' });
       S.chapter.readerReview = res.readerReview;
