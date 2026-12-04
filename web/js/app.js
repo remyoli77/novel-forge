@@ -401,7 +401,7 @@ function openNewProject() {
           <button class="style-chip on" type="button" data-title-style="hybrid">混合偏短剧</button>
           <button class="style-chip" type="button" data-title-style="shortdrama">短剧爆点</button>
         </div>
-        <div class="tiny muted mt">短剧档 10–24 字，关系/反转/数字钩子；混合档约 2 个短剧名 + 1 个古典名。</div>
+        <div class="tiny muted mt">短剧档 10–24 字，关系/反转/数字钩子，可无厘头但要有悬念；混合档约 2 个短剧名 + 1 个古典名。</div>
       </div>
       <div class="grid-3">
         <div class="field"><label>视角（必选）</label><select class="select" id="np-pov">

@@ -306,6 +306,7 @@ await test('短剧档提示词带长书名与钩子约束', async () => {
   })[1].content;
   assert(content.includes('10–24 字'), '短剧档缺长度约束');
   assert(content.includes('关系错位') && content.includes('数字钩子'), '短剧档缺钩子类型');
+  assert(content.includes('无厘头'), '短剧档缺无厘头/搞怪语气');
   assert(content.includes('我都X了，你跟我说Y'), '短剧档缺句式骨架');
 });
 
