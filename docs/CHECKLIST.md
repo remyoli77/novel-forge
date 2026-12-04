@@ -3,7 +3,9 @@
 上传到 GitHub / Gitee 之前，逐项确认。全部打勾再推。
 
 > **验收记录（2026-12-04）**：`node --check` 60/60；隔离库启动 + `/api/health` OK；`smoke.mjs` 全链路通过；`longrun-bench --chapters 6` 16/16；封面 / 导出 / 6 套主题通过；回归 17/17；命名基因库 3 候选 / 趋势入库 / 中文页面验收通过；新建长篇顺序与“旧设定”标记验收通过；审校全量修复 / 复评状态 / 回滚门禁验收通过；读者 Tab 空状态修复并验收；Windows 便携版启动 OK；Windows 安装器载荷 PK；macOS `.app`/plist/755 权限通过；包内无 data/密钥；SHA256 见 `dist/SHA256SUMS.txt`；CI 三平台矩阵已配置。
-> 剩余：仓库首次推送、Release 附件上传；CI 的 macOS/Linux 实跑待首推后在 GitHub Actions 确认；macOS 包未签名/未公证，首次打开需右键放行。
+> 剩余：CI 的 macOS/Linux 实跑待 GitHub Actions；macOS 包未签名/未公证，首次打开需右键放行；是否转公开待确认。
+>
+> 私有仓库已首推：`e760350f5f5b9db73695536d643639c2c49306d0`；Release 草稿 `v1.0.0` 已上传 3 个资产（仓库仍为 PRIVATE）。
 
 ---
 
@@ -54,7 +56,7 @@
 - [x] `.gitignore` 覆盖 `data/`、`dist/`、`node_modules/`、`*.db`、`*.log`
 - [x] `package.json`：`"private": true` 已改为按需（开源可保留 private 防止误发 npm；当前保留）
 - [x] `package.json` 的 `repository`、`homepage`、`bugs` 字段填上真实地址
-- [ ] `package.json` 版本号与 Release tag 一致（当前 `1.0.0`，待打 tag）
+- [x] `package.json` 版本号与 Release tag 一致（当前 `1.0.0`；草稿 tag `v1.0.0` 已建）
 - [x] `config.example.json` 中 `apiKey` 为空、`mcpReadonly.token` 为空
 - [x] CI：Ubuntu / macOS / Windows 三平台回归 + 启动/health 自检（`.github/workflows/test.yml`）
 
@@ -98,11 +100,14 @@ npm run package:mac   # dist/墨炉-macOS-v1.0.0.zip（.app + 安装命令）
 npm run package:mac:dmg  # 在 macOS 上生成 .dmg
 ```
 
-在 Release 页面附上这三个文件：
+在 Release 页面附上这三个文件（GitHub 资产名使用 ASCII，避免中文下载名乱码）：
 
-- `dist/墨炉-Windows-便携版-v1.0.0.zip`
-- `dist/墨炉-Windows-Setup-v1.0.0.cmd`
-- `dist/墨炉-macOS-v1.0.0.zip`（`.app` + 安装命令；需 Node.js 24+）
+- `dist/墨炉-Windows-便携版-v1.0.0.zip` → `minglu-windows-portable-v1.0.0.zip`
+- `dist/墨炉-Windows-Setup-v1.0.0.cmd` → `minglu-windows-setup-v1.0.0.cmd`
+- `dist/墨炉-macOS-v1.0.0.zip` → `minglu-macos-v1.0.0.zip`（`.app` + 安装命令；需 Node.js 24+）
+- 校验和：`SHA256SUMS.txt`（已随 Release 草稿上传）
+
+> 当前 Release `v1.0.0` 是 **draft**，仓库 `PRIVATE`；确认后再发布/转公开。
 
 正文用 `docs/LAUNCH.md` 的「首发介绍」。如果有 macOS 构建机，再附 `dist/墨炉-macOS-v1.0.0.dmg`。
 校验和见 `dist/SHA256SUMS.txt`。macOS 包未签名/未公证，首次打开需右键 → 打开放行。
