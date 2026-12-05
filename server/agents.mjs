@@ -1,5 +1,5 @@
 import { chat, chatJSON, addUsage } from './llm.mjs';
-import { getConfig, getChapter, saveChapter, getMemory, saveMemory, getMaterials, settingsFingerprint, getProject, saveProject, addChapterCommit, listThemePool, addThemePoolItems, resolveRoleModel, resolveAuxModel } from './store.mjs';
+import { getConfig, getChapter, saveChapter, getMemory, saveMemory, getMaterials, settingsFingerprint, getProject, saveProject, addChapterCommit, listThemePool, addThemePoolItems, resolveRoleModel, resolveAuxTarget } from './store.mjs';
 import { composeTemplate, DIRECTION_ANGLES, GENRE_LIST, PLATFORM_LIST } from './templates.mjs';
 import * as P from './prompts.mjs';
 import { assembleContext, applyChronicle, bibleBlock, volumeBlock, characterCard, outlineBlock, factActiveAt, authorProfileBlock, annotationsBlock } from './memory.mjs';
@@ -2129,13 +2129,15 @@ export async function blindVoiceTest(project, n = 0) {
 /** 用 B 组执笔模型另写一版（只入版本，不改当前稿），供盲评对比 */
 export async function abWriteDraft(project, n, { modelB = '', extraInstruction = '' } = {}) {
   const config = getConfig();
-  const bModel = String(modelB || resolveAuxModel(config, 'writerB') || '').trim();
+  const bTarget = resolveAuxTarget(config, 'writerB');
+  const bModel = String(modelB || bTarget?.model || '').trim();
   if (!bModel) throw new Error('先在设置里启用 B 组执笔模型（设置 → 角色分配 → B 组执笔）');
   const ctx = buildWriteContext(project, n, { extraInstruction });
   const res = await chat({
     messages: ctx.messages,
     role: 'writer',
     model: bModel,
+    connectionId: modelB ? '' : (bTarget?.connectionId || ''),
     task: 'prose_ab',
     ctx: { project, chapter: ctx.chapter, seed: `ab-${n}-${Date.now()}`, text: ctx.chapter.text || '' },
     maxTokens: Math.max(1200, Math.round(ctx.targetWords * 2)),

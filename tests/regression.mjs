@@ -237,6 +237,41 @@ await test('模型继承：默认模型 / 角色跟随 / 备用与 B 组', async
   assert(store.resolveAuxModel(store.getConfig(), 'fallback') === '', '备用模型关闭后仍有值');
 });
 
+await test('多接入：保存 / 切换 / Key 隔离', async () => {
+  const base = store.getConfig();
+  store.saveConfig({
+    activeConnectionId: 'conn_a',
+    connections: [
+      {
+        id: 'conn_a', name: '接入 A', provider: 'mock', baseUrl: 'https://a.example/v1',
+        models: { ...base.models, writer: 'a-model' }, defaultModel: 'a-model', apiKey: 'sk-a',
+      },
+      {
+        id: 'conn_b', name: '接入 B', provider: 'openai', baseUrl: 'https://b.example/v1',
+        models: { ...base.models, writer: 'b-model' }, defaultModel: 'b-model',
+      },
+    ],
+  });
+  const a = store.getConfig();
+  assert(a.connections.length === 2, `接入数=${a.connections.length}`);
+  assert(a.activeConnectionId === 'conn_a', `当前接入=${a.activeConnectionId}`);
+  assert(a.baseUrl === 'https://a.example/v1', '切换后接口地址不对');
+  assert(a.models.writer === 'a-model', '切换后模型不对');
+  assert(a.apiKey === 'sk-a', 'A 接入 Key 丢失');
+  assert(a.connections.find((c) => c.id === 'conn_b').hasKey === false, 'B 接入不应有 Key');
+  store.saveConfig({ activeConnectionId: 'conn_b' });
+  const b = store.getConfig();
+  assert(b.baseUrl === 'https://b.example/v1', 'B 接入地址未生效');
+  assert(b.models.writer === 'b-model', 'B 接入模型未生效');
+  assert(b.apiKey === '', `B 接入不应复用 A 的 Key：${b.apiKey}`);
+  store.saveConfig({ activeConnectionId: 'conn_a' });
+  assert(store.getConfig().apiKey === 'sk-a', '切回 A 后 Key 丢失');
+  store.saveConfig({
+    activeConnectionId: 'conn_default',
+    connections: [{ id: 'conn_default', name: '默认接入', provider: 'mock', baseUrl: 'https://api.openai.com/v1', models: base.models }],
+  });
+});
+
 console.log('\n[5] 写稿与修稿（mock 模型）');
 await test('正文不足自动补写一次', async () => {
   store.saveConfig({ provider: 'mock' });

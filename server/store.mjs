@@ -158,6 +158,10 @@ export const DEFAULT_CONFIG = {
   },
   modelList: [],
   defaultModel: '',
+  modelRefs: {},
+  defaultModelRef: '',
+  fallbackRef: '',
+  writerBRef: '',
   headers: {},
   tiers: {
     writer: 'high', outliner: 'low', critic: 'medium',
@@ -201,6 +205,59 @@ const LEGACY_MODELS = new Set([
   'qwen2.5:14b', 'qwen2.5:7b', 'llama3.1:8b',
 ]);
 
+
+const CONNECTION_MODES = new Set(['off', 'default', 'role', 'custom']);
+
+/** 归一化一条模型接入；API Key 不落这里，由 secrets 按 id 单独保存。 */
+function normalizeConnection(raw = {}, index = 0) {
+  const models = { ...DEFAULT_CONFIG.models, ...(raw.models || {}) };
+  if (!raw.models || !Object.prototype.hasOwnProperty.call(raw.models, 'theme')) {
+    models.theme = models.utility || models.writer;
+  }
+  for (const [role, id] of Object.entries(models)) {
+    if (LEGACY_MODELS.has(id)) models[role] = DEFAULT_CONFIG.models[role] || id;
+  }
+  const defaultModel = String(raw.defaultModel || models.writer || DEFAULT_CONFIG.models.writer || '').trim();
+  const fallbackMode = CONNECTION_MODES.has(raw.fallbackMode) ? raw.fallbackMode : (raw.fallbackModel ? 'custom' : 'off');
+  const writerBMode = CONNECTION_MODES.has(raw.writerBMode) ? raw.writerBMode : (raw.writerB ? 'custom' : 'off');
+  const modelList = (Array.isArray(raw.modelList) ? raw.modelList : [])
+    .map((x) => (typeof x === 'string'
+      ? { id: x, label: x }
+      : { id: String(x?.id || ''), label: String(x?.label || x?.id || '') }))
+    .filter((x) => x.id).slice(0, 100);
+  let id = String(raw.id || `conn_${index + 1}`).replace(/[^\w-]/g, '').slice(0, 64);
+  if (!id) id = `conn_${index + 1}`;
+  return {
+    id,
+    name: String(raw.name || (index === 0 ? '默认接入' : `接入 ${index + 1}`)).slice(0, 60),
+    provider: raw.provider === 'mock' ? 'mock' : 'openai',
+    baseUrl: String(raw.baseUrl || DEFAULT_CONFIG.baseUrl).slice(0, 300),
+    headers: raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers) ? raw.headers : {},
+    modelList,
+    models,
+    defaultModel,
+    fallbackMode,
+    fallbackRole: raw.fallbackRole || 'writer',
+    fallbackModel: String(raw.fallbackModel || '').slice(0, 120),
+    writerBMode,
+    writerBRole: raw.writerBRole || 'critic',
+    writerB: String(raw.writerB || '').slice(0, 120),
+    pricing: { ...DEFAULT_CONFIG.pricing, ...(raw.pricing || {}) },
+  };
+}
+
+
+function parseModelRef(ref) {
+  const text = String(ref || '');
+  const idx = text.indexOf('::');
+  if (idx > 0) return { connectionId: text.slice(0, idx), model: text.slice(idx + 2) };
+  return { connectionId: '', model: text };
+}
+
+function makeModelRef(connectionId, model) {
+  return connectionId && model ? `${connectionId}::${model}` : '';
+}
+
 export function getConfig() {
   const row = db.prepare('SELECT data FROM config WHERE id = 1').get();
   let saved = row ? JSON.parse(row.data) : {};
@@ -218,43 +275,99 @@ export function getConfig() {
     try { db.prepare('UPDATE config SET data = ? WHERE id = 1').run(JSON.stringify(saved)); } catch {}
   }
 
-  const models = { ...DEFAULT_CONFIG.models, ...(saved.models || {}) };
-  // 老配置没有 theme 角色时跟随 utility，避免默认落到当前服务商不认识的模型。
-  // 用户显式把 theme 设为空字符串时表示“跟随默认”，不要覆盖。
-  if (!saved.models || !Object.prototype.hasOwnProperty.call(saved.models, 'theme')) {
-    models.theme = models.utility || models.writer;
+  const rawConnections = Array.isArray(saved.connections) && saved.connections.length
+    ? saved.connections.slice(0, 2)
+    : [{
+        id: 'conn_default',
+        name: '默认接入',
+        provider: saved.provider || DEFAULT_CONFIG.provider,
+        baseUrl: saved.baseUrl,
+        headers: saved.headers,
+        modelList: saved.modelList,
+        models: saved.models,
+        defaultModel: saved.defaultModel,
+        fallbackMode: saved.fallbackMode,
+        fallbackRole: saved.fallbackRole,
+        fallbackModel: saved.fallbackModel,
+        writerBMode: saved.writerBMode,
+        writerBRole: saved.writerBRole,
+        writerB: saved.writerB,
+        pricing: saved.pricing,
+      }];
+  const seen = new Set();
+  let connections = rawConnections.map((raw, i) => {
+    const conn = normalizeConnection(raw, i);
+    while (seen.has(conn.id)) conn.id = `${conn.id}_${i}`;
+    seen.add(conn.id);
+    return conn;
+  });
+  let activeConnectionId = String(saved.activeConnectionId || '');
+  if (!connections.some((c) => c.id === activeConnectionId)) activeConnectionId = connections[0]?.id || 'conn_default';
+  const connectionKeys = secrets.connectionKeys && typeof secrets.connectionKeys === 'object'
+    ? secrets.connectionKeys : {};
+  const activeKey = process.env.NOVEL_API_KEY
+    || connectionKeys[activeConnectionId]
+    || (activeConnectionId === 'conn_default' ? (secrets.apiKey || '') : '');
+  const keyFor = (c) => process.env.NOVEL_API_KEY
+    || connectionKeys[c.id]
+    || (c.id === 'conn_default' ? (secrets.apiKey || '') : '')
+    || (c.id === activeConnectionId ? activeKey : '')
+    || '';
+  connections = connections.map((c) => ({ ...c, hasKey: !!keyFor(c), apiKey: keyFor(c) }));
+  const active = connections.find((c) => c.id === activeConnectionId) || connections[0];
+  const byId = new Map(connections.map((c) => [c.id, c]));
+  const refFor = (rawRef, fallbackConnId, fallbackModel) => {
+    const parsed = parseModelRef(rawRef);
+    const cid = byId.has(parsed.connectionId) ? parsed.connectionId : fallbackConnId;
+    let model = parsed.model || fallbackModel || '';
+    if (!model) model = byId.get(cid)?.defaultModel || '';
+    return makeModelRef(cid, model);
+  };
+  const modelRefs = {};
+  for (const role of ['writer', 'outliner', 'critic', 'adversary', 'chronicler', 'utility', 'theme']) {
+    const fallbackModel = active.models?.[role] || saved.models?.[role] || active.defaultModel || '';
+    modelRefs[role] = refFor(saved.modelRefs?.[role], activeConnectionId, fallbackModel);
   }
-  for (const [role, id] of Object.entries(models)) {
-    if (LEGACY_MODELS.has(id)) models[role] = DEFAULT_CONFIG.models[role] || id;
-  }
-  const defaultModel = String(saved.defaultModel || models.writer || DEFAULT_CONFIG.models.writer || '').trim();
-  const fallbackMode = ['off', 'default', 'role', 'custom'].includes(saved.fallbackMode)
-    ? saved.fallbackMode
-    : (saved.fallbackModel ? 'custom' : 'off');
-  const writerBMode = ['off', 'default', 'role', 'custom'].includes(saved.writerBMode)
-    ? saved.writerBMode
-    : (saved.writerB ? 'custom' : 'off');
+  const defaultModelRef = refFor(saved.defaultModelRef, activeConnectionId, active.defaultModel || modelRefs.writer);
+  const fallbackModeRaw = ['off', 'default', 'role', 'custom'].includes(saved.fallbackMode)
+    ? saved.fallbackMode : (saved.fallbackModel ? 'custom' : 'off');
+  const writerBModeRaw = ['off', 'default', 'role', 'custom'].includes(saved.writerBMode)
+    ? saved.writerBMode : (saved.writerB ? 'custom' : 'off');
+  const fallbackRef = fallbackModeRaw === 'custom'
+    ? refFor(saved.fallbackRef, activeConnectionId, saved.fallbackModel || active.fallbackModel) : '';
+  const writerBRef = writerBModeRaw === 'custom'
+    ? refFor(saved.writerBRef, activeConnectionId, saved.writerB || active.writerB) : '';
+
   const cfg = {
     ...DEFAULT_CONFIG,
     ...saved,
-    models,
-    defaultModel,
-    fallbackMode,
-    fallbackRole: saved.fallbackRole || 'writer',
-    writerBMode,
-    writerBRole: saved.writerBRole || 'critic',
-    pricing: { ...DEFAULT_CONFIG.pricing, ...(saved.pricing || {}) },
-    modelList: Array.isArray(saved.modelList) ? saved.modelList : [],
-    headers: { ...DEFAULT_CONFIG.headers, ...(saved.headers || {}) },
+    connections,
+    activeConnectionId,
+    modelRefs,
+    defaultModelRef,
+    fallbackRef,
+    writerBRef,
+    provider: active.provider,
+    baseUrl: active.baseUrl,
+    headers: { ...DEFAULT_CONFIG.headers, ...(active.headers || {}) },
+    modelList: active.modelList,
+    models: active.models,
+    defaultModel: active.defaultModel,
+    fallbackMode: active.fallbackMode,
+    fallbackRole: active.fallbackRole,
+    fallbackModel: active.fallbackModel,
+    writerBMode: active.writerBMode,
+    writerBRole: active.writerBRole,
+    writerB: active.writerB,
+    pricing: { ...DEFAULT_CONFIG.pricing, ...(active.pricing || {}) },
     tiers: { ...DEFAULT_CONFIG.tiers, ...(saved.tiers || {}) },
     detector: { ...DEFAULT_CONFIG.detector, ...(saved.detector || {}) },
     authorProfile: { ...DEFAULT_CONFIG.authorProfile, ...(saved.authorProfile || {}) },
+    apiKey: activeKey,
   };
 
-  // 优先级：环境变量 > 本地 secrets 文件 > 空
   if (process.env.NOVEL_API_KEY) cfg.apiKey = process.env.NOVEL_API_KEY;
-  else if (secrets.apiKey) cfg.apiKey = secrets.apiKey;
-  else cfg.apiKey = '';
+  else cfg.apiKey = activeKey;
   if (process.env.NOVEL_DETECTOR_KEY) cfg.detector = { ...cfg.detector, apiKey: process.env.NOVEL_DETECTOR_KEY };
   else if (secrets.detectorApiKey) cfg.detector = { ...cfg.detector, apiKey: secrets.detectorApiKey };
   else cfg.detector = { ...cfg.detector, apiKey: '' };
@@ -263,74 +376,220 @@ export function getConfig() {
 
 export const MODEL_ROLES = ['writer', 'outliner', 'critic', 'adversary', 'chronicler', 'utility', 'theme'];
 
-/**
- * 角色实际使用的模型：
- * - 角色显式配置优先
- * - 否则跟随 defaultModel
- * - defaultModel 为空时跟随 writer
- * - 最后回落到内置默认，保证真实接口不会拿到空模型名
- */
-export function resolveRoleModel(config = {}, role = 'writer') {
-  const direct = String(config.models?.[role] || '').trim();
-  if (direct) return direct;
-  const def = String(config.defaultModel || '').trim();
-  if (def) return def;
-  const writer = String(config.models?.writer || '').trim();
-  if (writer) return writer;
-  return DEFAULT_CONFIG.models[role] || DEFAULT_CONFIG.models.writer || '';
+function connectionFor(config = {}, id = '') {
+  const list = Array.isArray(config.connections) ? config.connections : [];
+  return list.find((c) => c.id === id)
+    || list.find((c) => c.id === config.activeConnectionId)
+    || list[0]
+    || null;
+}
+
+/** 角色实际使用的接入与模型：modelRefs 优先，其次当前接入，最后内置默认。 */
+export function resolveRoleTarget(config = {}, role = 'writer') {
+  const parsed = parseModelRef(config.modelRefs?.[role] || '');
+  const conn = connectionFor(config, parsed.connectionId);
+  const model = parsed.model
+    || conn?.models?.[role]
+    || config.models?.[role]
+    || config.defaultModel
+    || conn?.defaultModel
+    || DEFAULT_CONFIG.models[role]
+    || DEFAULT_CONFIG.models.writer
+    || '';
+  return { connectionId: conn?.id || '', connection: conn, model: String(model).trim() };
+}
+
+export function resolveDefaultTarget(config = {}) {
+  const parsed = parseModelRef(config.defaultModelRef || '');
+  const conn = connectionFor(config, parsed.connectionId);
+  const model = parsed.model
+    || config.defaultModel
+    || conn?.defaultModel
+    || conn?.models?.writer
+    || DEFAULT_CONFIG.models.writer
+    || '';
+  return { connectionId: conn?.id || '', connection: conn, model: String(model).trim() };
 }
 
 /** 备用模型 / B 组执笔：off | default | role | custom */
-export function resolveAuxModel(config = {}, key = 'fallback') {
+export function resolveAuxTarget(config = {}, key = 'fallback') {
   const isB = key === 'writerB';
   const modeKey = isB ? 'writerBMode' : 'fallbackMode';
   const roleKey = isB ? 'writerBRole' : 'fallbackRole';
   const modelKey = isB ? 'writerB' : 'fallbackModel';
   const legacy = String(config[modelKey] || '').trim();
   const mode = String(config[modeKey] || (legacy ? 'custom' : 'off'));
-  if (mode === 'off') return '';
-  if (mode === 'default') return resolveRoleModel(config, 'writer');
-  if (mode === 'role') return resolveRoleModel(config, config[roleKey] || (isB ? 'critic' : 'writer'));
-  if (mode === 'custom') return legacy;
-  return '';
+  if (mode === 'off') return null;
+  if (mode === 'default') return resolveDefaultTarget(config);
+  if (mode === 'role') return resolveRoleTarget(config, config[roleKey] || (isB ? 'critic' : 'writer'));
+  if (mode === 'custom') {
+    const parsed = parseModelRef((isB ? config.writerBRef : config.fallbackRef) || '');
+    const conn = connectionFor(config, parsed.connectionId);
+    const model = parsed.model || legacy || conn?.defaultModel || '';
+    return { connectionId: conn?.id || '', connection: conn, model: String(model).trim() };
+  }
+  return null;
+}
+
+export function resolveRoleModel(config = {}, role = 'writer') {
+  return resolveRoleTarget(config, role).model;
+}
+
+export function resolveAuxModel(config = {}, key = 'fallback') {
+  return resolveAuxTarget(config, key)?.model || '';
 }
 
 export function resolvedModelMap(config = {}) {
   const models = {};
-  for (const role of MODEL_ROLES) models[role] = resolveRoleModel(config, role);
+  const refs = {};
+  const connections = {};
+  for (const role of MODEL_ROLES) {
+    const target = resolveRoleTarget(config, role);
+    models[role] = target.model;
+    refs[role] = makeModelRef(target.connectionId, target.model);
+    connections[role] = target.connection ? { id: target.connection.id, name: target.connection.name } : null;
+  }
+  const def = resolveDefaultTarget(config);
+  const fallback = resolveAuxTarget(config, 'fallback');
+  const writerB = resolveAuxTarget(config, 'writerB');
   return {
-    defaultModel: String(config.defaultModel || resolveRoleModel(config, 'writer') || '').trim(),
+    defaultModel: def.model,
+    defaultRef: makeModelRef(def.connectionId, def.model),
     models,
-    fallback: resolveAuxModel(config, 'fallback'),
-    writerB: resolveAuxModel(config, 'writerB'),
+    refs,
+    connections,
+    fallback: fallback?.model || '',
+    fallbackRef: fallback ? makeModelRef(fallback.connectionId, fallback.model) : '',
+    writerB: writerB?.model || '',
+    writerBRef: writerB ? makeModelRef(writerB.connectionId, writerB.model) : '',
   };
 }
 
 export function saveConfig(patch = {}) {
   const current = getConfig();
   const secrets = readSecrets();
+  const connectionKeys = secrets.connectionKeys && typeof secrets.connectionKeys === 'object'
+    ? { ...secrets.connectionKeys } : {};
   let secretsChanged = false;
+  if (secrets.apiKey && !connectionKeys.conn_default) connectionKeys.conn_default = secrets.apiKey;
 
-  // 密钥只写入本地 secrets 文件，不进 config 表
-  if (patch.apiKey !== undefined) {
-    if (patch.apiKey) secrets.apiKey = patch.apiKey;
-    else delete secrets.apiKey;
+  // 1) 连接列表：优先用本次提交的，否则沿用当前
+  if (Array.isArray(patch.connections) && patch.connections.length > 2) {
+    throw new Error('最多只能接入两个平台；请先删除一个再新增');
+  }
+  const source = Array.isArray(patch.connections) && patch.connections.length
+    ? patch.connections : current.connections;
+  let connections = source.map((raw, i) => normalizeConnection(raw, i));
+  const seen = new Set();
+  connections.forEach((c, i) => {
+    while (seen.has(c.id)) c.id = `${c.id}_${i}`;
+    seen.add(c.id);
+  });
+  if (!connections.length) {
+    connections = [normalizeConnection({ id: 'conn_default', ...current }, 0)];
+  }
+  let activeConnectionId = String(patch.activeConnectionId || current.activeConnectionId || '');
+  if (!connections.some((c) => c.id === activeConnectionId)) activeConnectionId = connections[0].id;
+
+  // 2) 兼容旧调用：顶层 provider/baseUrl/models 等字段应用到当前接入
+  let activeIdx = connections.findIndex((c) => c.id === activeConnectionId);
+  let active = connections[activeIdx];
+  if (!active) { activeIdx = 0; active = connections[0]; activeConnectionId = active.id; }
+  const activeFields = ['provider', 'baseUrl', 'headers', 'modelList', 'models', 'defaultModel',
+    'fallbackMode', 'fallbackRole', 'fallbackModel', 'writerBMode', 'writerBRole', 'writerB', 'pricing'];
+  let touched = false;
+  if (active) {
+    for (const key of activeFields) {
+      if (patch[key] !== undefined) { active[key] = patch[key]; touched = true; }
+    }
+    if (touched) {
+      const normalized = normalizeConnection(active, activeIdx);
+      normalized.id = active.id;
+      connections[activeIdx] = normalized;
+    }
+  }
+
+  // 3) Key 只进 secrets：按连接 id 保存，删除接入时一并清理
+  for (const raw of (Array.isArray(patch.connections) ? patch.connections : [])) {
+    if (!raw || raw.apiKey === undefined) continue;
+    const id = normalizeConnection(raw).id;
+    if (raw.apiKey) connectionKeys[id] = String(raw.apiKey);
+    else delete connectionKeys[id];
     secretsChanged = true;
+  }
+  if (patch.apiKey !== undefined) {
+    if (patch.apiKey) {
+      connectionKeys[activeConnectionId] = String(patch.apiKey);
+      if (activeConnectionId === 'conn_default') secrets.apiKey = String(patch.apiKey);
+    } else {
+      delete connectionKeys[activeConnectionId];
+      if (activeConnectionId === 'conn_default') delete secrets.apiKey;
+    }
+    secretsChanged = true;
+  }
+  for (const id of Object.keys(connectionKeys)) {
+    if (!connections.some((c) => c.id === id)) {
+      delete connectionKeys[id];
+      secretsChanged = true;
+    }
   }
   if (patch.detector && patch.detector.apiKey !== undefined) {
     if (patch.detector.apiKey) secrets.detectorApiKey = patch.detector.apiKey;
     else delete secrets.detectorApiKey;
     secretsChanged = true;
   }
-  if (secretsChanged) writeSecrets(secrets);
+  if (secretsChanged) {
+    secrets.connectionKeys = connectionKeys;
+    writeSecrets(secrets);
+  }
 
-  const next = { ...current, ...patch };
-  if (patch.detector) {
-    next.detector = { ...current.detector, ...patch.detector };
+  // 4) 顶层模型字段变化时同步 refs；显式传 modelRefs 时以显式值为准
+  const refs = { ...(current.modelRefs || {}) };
+  if (patch.models && typeof patch.models === 'object' && !Array.isArray(patch.models)) {
+    for (const [role, model] of Object.entries(patch.models)) {
+      refs[role] = model ? `${activeConnectionId}::${model}` : '';
+    }
   }
-  if (patch.authorProfile) {
-    next.authorProfile = { ...current.authorProfile, ...patch.authorProfile };
+  let defaultModelRef = current.defaultModelRef || '';
+  if (patch.defaultModel !== undefined) {
+    defaultModelRef = patch.defaultModel ? `${activeConnectionId}::${patch.defaultModel}` : '';
   }
+  let fallbackRef = current.fallbackRef || '';
+  if (patch.fallbackModel !== undefined) {
+    fallbackRef = patch.fallbackModel ? `${activeConnectionId}::${patch.fallbackModel}` : '';
+  }
+  let writerBRef = current.writerBRef || '';
+  if (patch.writerB !== undefined) {
+    writerBRef = patch.writerB ? `${activeConnectionId}::${patch.writerB}` : '';
+  }
+
+  // 5) 顶层镜像当前接入，保证旧代码/旧页面仍能读到当前 provider 与模型
+  const mirror = connections.find((c) => c.id === activeConnectionId) || connections[0];
+  const next = {
+    ...current,
+    ...patch,
+    connections: connections.map(({ apiKey, hasKey, ...rest }) => rest),
+    activeConnectionId,
+    provider: mirror.provider,
+    baseUrl: mirror.baseUrl,
+    headers: mirror.headers,
+    modelList: mirror.modelList,
+    models: mirror.models,
+    defaultModel: mirror.defaultModel,
+    fallbackMode: mirror.fallbackMode,
+    fallbackRole: mirror.fallbackRole,
+    fallbackModel: mirror.fallbackModel,
+    writerBMode: mirror.writerBMode,
+    writerBRole: mirror.writerBRole,
+    writerB: mirror.writerB,
+    pricing: mirror.pricing,
+    modelRefs: patch.modelRefs !== undefined ? patch.modelRefs : refs,
+    defaultModelRef: patch.defaultModelRef !== undefined ? patch.defaultModelRef : defaultModelRef,
+    fallbackRef: patch.fallbackRef !== undefined ? patch.fallbackRef : fallbackRef,
+    writerBRef: patch.writerBRef !== undefined ? patch.writerBRef : writerBRef,
+  };
+  if (patch.detector) next.detector = { ...current.detector, ...patch.detector };
+  if (patch.authorProfile) next.authorProfile = { ...current.authorProfile, ...patch.authorProfile };
   // 落库前清空密钥字段；读取时由 getConfig 从 env/secrets 回填
   next.apiKey = '';
   if (next.detector) next.detector = { ...next.detector, apiKey: '' };

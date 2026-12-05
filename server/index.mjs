@@ -246,6 +246,7 @@ async function handle(req, res, url) {
         config: {
           ...cfg,
           apiKey: cfg.apiKey ? '••••' + cfg.apiKey.slice(-4) : '',
+          connections: (cfg.connections || []).map(({ apiKey, ...c }) => c),
           detector: { ...cfg.detector, apiKey: cfg.detector?.apiKey ? '••••' + cfg.detector.apiKey.slice(-4) : '' },
         },
         hasKey: !!cfg.apiKey,
@@ -261,6 +262,7 @@ async function handle(req, res, url) {
         config: {
           ...saved,
           apiKey: saved.apiKey ? '••••' + saved.apiKey.slice(-4) : '',
+          connections: (saved.connections || []).map(({ apiKey, ...c }) => c),
           detector: { ...saved.detector, apiKey: saved.detector?.apiKey ? '••••' + saved.detector.apiKey.slice(-4) : '' },
         },
         hasKey: !!saved.apiKey,
@@ -317,7 +319,8 @@ async function handle(req, res, url) {
       presets: PROVIDER_PRESETS,
       roles: ROLE_LIST,
       models: allKnownModels(cfg.modelList),
-      current: (({ apiKey, ...rest }) => rest)(cfg),
+      current: (({ apiKey, connections, ...rest }) => ({ ...rest, connections: (connections || []).map(({ apiKey: _k, ...c }) => c) }))(cfg),
+      hasKey: !!cfg.apiKey,
       resolved: resolvedModelMap(cfg),
     });
   }

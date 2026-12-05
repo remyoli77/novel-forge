@@ -906,6 +906,19 @@ async function openConfig() {
   const apPovs = S.templates?.povs || [];
   const apTenses = S.templates?.tenses || [];
   const apPlatforms = S.templates?.platforms || [];
+  const fallbackConn = {
+    id: 'conn_default', name: '默认接入', provider: c.provider, baseUrl: c.baseUrl,
+    headers: c.headers || {}, modelList: c.modelList || [], models: c.models || {},
+    defaultModel: c.defaultModel || '', fallbackMode: c.fallbackMode || 'off',
+    fallbackRole: c.fallbackRole || 'writer', fallbackModel: c.fallbackModel || '',
+    writerBMode: c.writerBMode || 'off', writerBRole: c.writerBRole || 'critic',
+    writerB: c.writerB || '', pricing: c.pricing || {}, hasKey: !!cfg.hasKey,
+  };
+  let connections = (Array.isArray(c.connections) && c.connections.length ? c.connections : [fallbackConn])
+    .map((x) => JSON.parse(JSON.stringify(x)));
+  let activeId = c.activeConnectionId || connections[0]?.id || 'conn_default';
+  if (!connections.some((x) => x.id === activeId)) activeId = connections[0]?.id || 'conn_default';
+  const activeConn = () => connections.find((x) => x.id === activeId) || connections[0];
 
   // 只列当前服务商的模型，避免"选了 Qwen 但请求发去 OpenAI"的错配
   const known = () => {
@@ -929,6 +942,21 @@ async function openConfig() {
   openModal(`
     <h2>模型与成本</h2>
     <div class="m-sub">常用模型一键套用；每个角色单独选模型；Mock 模式无需 Key 即可演练。</div>
+
+    <div class="card mb" style="padding:14px">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+        <div>
+          <strong class="serif">模型接入</strong>
+          <div class="tiny muted" style="margin-top:2px">每个接入独立保存接口地址、Key、可用模型与角色分配；切换后整套角色模型跟着切换。</div>
+        </div>
+        <span class="tiny muted" id="cfg-conn-active"></span>
+      </div>
+      <div class="style-chips mt" id="cfg-conn-list"></div>
+      <div class="row mt">
+        <input class="input" id="cfg-conn-name" value="${esc(activeConn()?.name || '')}" placeholder="接入名称，例如 OpenCode Go" />
+        <button class="btn tiny ghost" type="button" id="cfg-conn-del">删除当前接入</button>
+      </div>
+    </div>
 
     <div class="row mb" style="gap:18px">
       <label class="small" style="display:flex;gap:6px;align-items:center">
@@ -1197,6 +1225,136 @@ async function openConfig() {
         selectAll();
       };
 
+      const captureActive = () => {
+        const conn = activeConn();
+        if (!conn) return conn;
+        conn.name = $('#cfg-conn-name', m)?.value.trim() || conn.name;
+        conn.provider = ($('input[name="cfg-prov"]:checked', m) || {}).value || 'mock';
+        conn.baseUrl = $('#cfg-base', m).value.trim();
+        const key = $('#cfg-key', m).value.trim();
+        if (key) { conn.apiKey = key; conn.hasKey = true; }
+        conn.headers = { ...activeHeaders };
+        conn.modelList = modelList.map((x) => ({ ...x }));
+        conn.models = {};
+        $$('[data-role]', m).forEach((sel) => { conn.models[sel.dataset.role] = sel.value; });
+        conn.defaultModel = ($('#cfg-default-model', m).value || currentDefault || '').trim();
+        conn.pricing = {
+          inputPerM: Number($('#cfg-pin', m).value) || 0,
+          outputPerM: Number($('#cfg-pout', m).value) || 0,
+        };
+        conn.fallbackMode = $('#cfg-fallback-mode', m).value;
+        conn.fallbackRole = $('#cfg-fallback-role', m).value;
+        conn.fallbackModel = $('#cfg-fallback', m).value.trim();
+        conn.writerBMode = $('#cfg-writerb-mode', m).value;
+        conn.writerBRole = $('#cfg-writerb-role', m).value;
+        conn.writerB = $('#cfg-writerb', m).value.trim();
+        return conn;
+      };
+      const applyConnToForm = () => {
+        const conn = activeConn();
+        if (!conn) return;
+        $('#cfg-conn-name', m).value = conn.name || '';
+        const prov = conn.provider === 'mock' ? 'mock' : 'openai';
+        $$('input[name="cfg-prov"]', m).forEach((r) => { r.checked = r.value === prov; });
+        $('#cfg-base', m).value = conn.baseUrl || '';
+        $('#cfg-key', m).value = '';
+        $('#cfg-key', m).placeholder = (conn.hasKey || conn.apiKey) ? '已保存，留空不修改' : 'sk-...';
+        modelList = (conn.modelList || []).map((x) => ({ ...x }));
+        activeHeaders = { ...(conn.headers || {}) };
+        $('#cfg-headers-hint', m).textContent = headerText(activeHeaders);
+        activePresetId = (presets.find((p) => p.baseUrl === conn.baseUrl) || {}).id || null;
+        $('#cfg-pin', m).value = conn.pricing?.inputPerM ?? 0;
+        $('#cfg-pout', m).value = conn.pricing?.outputPerM ?? 0;
+        currentDefault = String(conn.defaultModel || conn.models?.writer || '').trim();
+        refreshChips();
+        const defaultSel = $('#cfg-default-model', m);
+        if (defaultSel) {
+          const has = [...defaultSel.options].some((o) => o.value === currentDefault);
+          defaultSel.value = has ? currentDefault : (defaultSel.options[0]?.value || '');
+          currentDefault = defaultSel.value || currentDefault;
+        }
+        $$('[data-role]', m).forEach((sel) => {
+          const value = conn.models?.[sel.dataset.role] || '';
+          sel.innerHTML = modelOptions(value, { follow: true });
+          sel.value = value;
+        });
+        $('#cfg-fallback-mode', m).value = conn.fallbackMode || 'off';
+        $('#cfg-fallback-role', m).value = conn.fallbackRole || 'writer';
+        $('#cfg-fallback', m).value = conn.fallbackModel || '';
+        $('#cfg-writerb-mode', m).value = conn.writerBMode || 'off';
+        $('#cfg-writerb-role', m).value = conn.writerBRole || 'critic';
+        $('#cfg-writerb', m).value = conn.writerB || '';
+        updateAux();
+        renderConnList();
+      };
+      const switchConn = (id) => {
+        if (!id || id === activeId) return;
+        captureActive();
+        activeId = id;
+        applyConnToForm();
+        toast(`已切换到 ${activeConn()?.name || '接入'}，点保存后生效`);
+      };
+      const addConn = () => {
+        if (connections.length >= 2) return toast('最多接入两个平台；先删除一个再新增', 'err');
+        captureActive();
+        const preset = presets.find((x) => x.id === 'openai') || presets[0] || {};
+        const strong = (preset.models?.find((x) => x.recommended) || preset.models?.[0] || {}).id
+          || currentDefault || c.defaultModel || 'gpt-6.1-sol';
+        const cheap = (preset.models?.find((x) => x.cheap) || {}).id
+          || preset.models?.[preset.models.length - 1]?.id || strong;
+        const id = `conn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        connections.push({
+          id,
+          name: `接入 ${connections.length + 1}`,
+          provider: 'openai',
+          baseUrl: preset.baseUrl || c.baseUrl,
+          headers: { ...(preset.headers || {}) },
+          modelList: [],
+          models: {
+            writer: strong, outliner: strong, critic: strong, adversary: strong,
+            chronicler: cheap, utility: cheap, theme: cheap,
+          },
+          defaultModel: strong,
+          fallbackMode: 'off', fallbackRole: 'writer', fallbackModel: '',
+          writerBMode: 'off', writerBRole: 'critic', writerB: '',
+          pricing: { ...(preset.pricing || c.pricing || {}) },
+          hasKey: false,
+        });
+        activeId = id;
+        applyConnToForm();
+        toast('已新增接入，填好接口与 Key 后保存');
+      };
+      const deleteConn = () => {
+        if (connections.length <= 1) return toast('至少保留一个接入', 'err');
+        captureActive();
+        const idx = connections.findIndex((x) => x.id === activeId);
+        if (idx < 0) return;
+        connections.splice(idx, 1);
+        activeId = connections[Math.max(0, idx - 1)].id;
+        applyConnToForm();
+        toast('已移除当前接入，保存后生效');
+      };
+      const renderConnList = () => {
+        const list = $('#cfg-conn-list', m);
+        if (!list) return;
+        const current = activeConn();
+        const label = $('#cfg-conn-active', m);
+        if (label) label.textContent = `当前：${current?.name || '—'}`;
+        list.innerHTML = connections.map((conn) => {
+          const prov = conn.provider === 'mock'
+            ? 'Mock'
+            : ((presets.find((p) => p.baseUrl === conn.baseUrl) || {}).label || '自定义');
+          const key = (conn.hasKey || conn.apiKey) ? ' · 已配 Key' : '';
+          return `<button class="style-chip ${conn.id === activeId ? 'on' : ''}" type="button" data-conn="${esc(conn.id)}">${esc(conn.name || '未命名')}<span class="tiny muted"> · ${esc(prov)}${key}</span></button>`;
+        }).join('') + (connections.length < 2
+          ? '<button class="style-chip" type="button" data-conn-add>＋ 新增接入</button>'
+          : '<span class="chip plain tiny">已达上限 · 最多 2 个接入</span>');
+        $$('[data-conn]', list).forEach((b) => b.addEventListener('click', () => switchConn(b.dataset.conn)));
+        $('[data-conn-add]', list)?.addEventListener('click', addConn);
+      };
+      renderConnList();
+      $('#cfg-conn-del', m)?.addEventListener('click', deleteConn);
+
       $('#cfg-default-model', m)?.addEventListener('change', () => {
         currentDefault = $('#cfg-default-model', m).value || currentDefault;
         selectAll();
@@ -1362,23 +1520,24 @@ async function openConfig() {
       });
 
       $('#cfg-save', m).addEventListener('click', async () => {
-        const models = {};
-        $$('[data-role]', m).forEach((sel) => { models[sel.dataset.role] = sel.value; });
+        const active = captureActive();
+        if (!active) return toast('没有可保存的接入', 'err');
+        const models = active.models;
         const tiers = {};
         $$('[data-tier]', m).forEach((sel) => { tiers[sel.dataset.tier] = sel.value; });
-        const provider = ($( 'input[name="cfg-prov"]:checked', m) || {}).value || 'mock';
-        const baseUrl = $('#cfg-base', m).value.trim();
+        const provider = active.provider;
+        const baseUrl = active.baseUrl;
         if (provider !== 'mock' && !baseUrl) return toast('真实接口需要填写接口地址', 'err');
-        const defaultModel = ($('#cfg-default-model', m).value || models.writer || '').trim();
+        const defaultModel = active.defaultModel;
         if (!defaultModel) return toast('请选择默认模型', 'err');
-        const fallbackMode = $('#cfg-fallback-mode', m).value;
-        const fallbackRole = $('#cfg-fallback-role', m).value;
-        const fallbackModel = $('#cfg-fallback', m).value.trim();
+        const fallbackMode = active.fallbackMode;
+        const fallbackRole = active.fallbackRole;
+        const fallbackModel = active.fallbackModel;
         if (fallbackMode === 'custom' && !fallbackModel) return toast('备用模型选择「独立模型」时，请填写模型 id', 'err');
         if (fallbackMode === 'role' && !fallbackRole) return toast('备用模型选择「跟随角色」时，请选择角色', 'err');
-        const writerBMode = $('#cfg-writerb-mode', m).value;
-        const writerBRole = $('#cfg-writerb-role', m).value;
-        const writerB = $('#cfg-writerb', m).value.trim();
+        const writerBMode = active.writerBMode;
+        const writerBRole = active.writerBRole;
+        const writerB = active.writerB;
         if (writerBMode === 'custom' && !writerB) return toast('B 组执笔选择「独立模型」时，请填写模型 id', 'err');
         if (writerBMode === 'role' && !writerBRole) return toast('B 组执笔选择「跟随角色」时，请选择角色', 'err');
         const patch = {
@@ -1391,14 +1550,16 @@ async function openConfig() {
           models,
           defaultModel,
           tiers,
-          modelList,
-          headers: activeHeaders,
+          modelList: active.modelList,
+          headers: active.headers,
           fallbackMode,
           fallbackRole,
           fallbackModel,
           writerBMode,
           writerBRole,
           writerB,
+          connections: connections.map((c) => ({ ...c })),
+          activeConnectionId: activeId,
           dualReview: $('#cfg-dual', m).checked,
           thirdVote: $('#cfg-third', m).checked,
           thirdVoteDimThreshold: Number($('#cfg-third-dim', m).value) || 1,
@@ -1413,7 +1574,7 @@ async function openConfig() {
             taboos: $('#ap-taboos', m).value.trim(),
             notes: $('#ap-notes', m).value.trim(),
           },
-          pricing: { inputPerM: Number($('#cfg-pin', m).value), outputPerM: Number($('#cfg-pout', m).value) },
+          pricing: active.pricing,
           jsonNoReasoning: $('#cfg-json-noreason', m).checked,
           detector: {
             enabled: $('#cfg-det-enabled', m).checked,

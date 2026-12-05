@@ -1,4 +1,4 @@
-import { getConfig, resolveRoleModel, resolveAuxModel } from './store.mjs';
+import { getConfig, resolveRoleTarget, resolveAuxTarget } from './store.mjs';
 import { estimateTokens, extractJSON } from './util.mjs';
 import { mockProse, mockJSON, streamText } from './mock.mjs';
 
@@ -25,14 +25,36 @@ export async function chat(opts) {
   } = opts;
 
   const config = configOverride || getConfig();
-  let model = modelOverride || resolveRoleModel(config, role);
-  const fallbackCandidate = !modelOverride ? resolveAuxModel(config, 'fallback') : '';
-  const fallbackModel = fallbackCandidate && fallbackCandidate !== model ? fallbackCandidate : '';
+  const connections = Array.isArray(config.connections) ? config.connections : [];
+  const pickConnection = (id) => connections.find((c) => c.id === id)
+    || connections.find((c) => c.id === config.activeConnectionId) || connections[0] || null;
+  const target = modelOverride
+    ? { connectionId: opts.connectionId || '', connection: pickConnection(opts.connectionId), model: modelOverride }
+    : resolveRoleTarget(config, role);
+  const fallbackTarget = !modelOverride ? resolveAuxTarget(config, 'fallback') : null;
+  const sameTarget = fallbackTarget
+    && fallbackTarget.model === target.model
+    && fallbackTarget.connectionId === target.connectionId;
+  const fallback = fallbackTarget && !sameTarget ? fallbackTarget : null;
+  const targetConfig = (t) => {
+    const conn = t?.connection;
+    if (!conn) return config;
+    return {
+      ...config,
+      provider: conn.provider || config.provider,
+      baseUrl: conn.baseUrl || config.baseUrl,
+      apiKey: conn.apiKey ?? config.apiKey,
+      headers: { ...(config.headers || {}), ...(conn.headers || {}) },
+      pricing: conn.pricing || config.pricing,
+    };
+  };
+  let activeConfig = targetConfig(target);
+  let model = target.model;
   const started = Date.now();
   const promptText = messages.map((m) => m.content).join('\n');
   const promptTokens = estimateTokens(promptText);
 
-  if (config.provider === 'mock') {
+  if (activeConfig.provider === 'mock') {
     const out = mockProseOrJSON({ json, task, ctx });
     let text = out;
     if (json) {
@@ -48,29 +70,29 @@ export async function chat(opts) {
       text,
       data: json ? out : null,
       usage: { prompt: promptTokens, completion: completionTokens },
-      cost: costOf(promptTokens, completionTokens, config),
+      cost: costOf(promptTokens, completionTokens, activeConfig),
       model: 'mock-forge-1',
       task,
       elapsedMs: Date.now() - started,
     };
   }
 
-  const base = (config.baseUrl || '').replace(/\/+$/, '');
-  const url = `${base}/chat/completions`;
+  let base = (activeConfig.baseUrl || '').replace(/\/+$/, '');
+  let url = `${base}/chat/completions`;
   const body = {
     model,
     messages,
-    temperature: temperature ?? config.temperature,
-    max_tokens: maxTokens ?? config.maxTokens,
+    temperature: temperature ?? activeConfig.temperature,
+    max_tokens: maxTokens ?? activeConfig.maxTokens,
     stream: !!stream,
   };
   if (json) body.response_format = { type: 'json_object' };
 
   const tier = opts.tier || (config.tiers && config.tiers[role]) || 'auto';
-  if (config.provider !== 'mock') {
+  if (activeConfig.provider !== 'mock') {
     // 推理会吃掉 max_tokens：结构化任务和长篇正文都必须关推理，
     // 否则推理耗尽额度后正文为 0 字，而接口仍返回 200（finish_reason=length）。
-    const structured = json && config.jsonNoReasoning !== false;
+    const structured = json && activeConfig.jsonNoReasoning !== false;
     // 正文类任务：流式输出或长文本生成，推理对文笔没有帮助，只会挤占输出额度
     const proseTask = ['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai', 'judge_drafts'].includes(task);
     let effort = null;
@@ -81,17 +103,20 @@ export async function chat(opts) {
     if (effort) body.reasoning_effort = effort;
     if (!structured && !proseTask && ['high', 'max'].includes(tier)) {
       const mult = tier === 'max' ? 1.8 : 1.4;
-      body.max_tokens = Math.round((maxTokens ?? config.maxTokens) * mult);
+      body.max_tokens = Math.round((maxTokens ?? activeConfig.maxTokens) * mult);
     }
   }
 
   let lastErr;
   let compatFixes = 0;
   const timeoutMs = opts.timeoutMs || (stream ? 300000 : (config.requestTimeoutMs || 120000));
-  for (let round = 0; round < (fallbackModel ? 2 : 1); round++) {
+  for (let round = 0; round < (fallback ? 2 : 1); round++) {
     if (round === 1) {
-      model = fallbackModel;
+      activeConfig = targetConfig(fallback);
+      model = fallback.model;
       body.model = model;
+      base = (activeConfig.baseUrl || '').replace(/\/+$/, '');
+      url = `${base}/chat/completions`;
       compatFixes = 0;
       lastErr = null;
     }
@@ -104,8 +129,8 @@ export async function chat(opts) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(config.headers || {}),
-          ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+          ...(activeConfig.headers || {}),
+          ...(activeConfig.apiKey ? { Authorization: `Bearer ${activeConfig.apiKey}` } : {}),
         },
         body: JSON.stringify(body),
         signal: combinedSignal,
@@ -171,7 +196,7 @@ export async function chat(opts) {
           text,
           data: json ? extractJSON(text) : null,
           usage: { prompt: pt, completion: completionTokens },
-          cost: costOf(pt, completionTokens, config),
+          cost: costOf(pt, completionTokens, activeConfig),
           model,
           task,
           finishReason,
@@ -204,7 +229,7 @@ export async function chat(opts) {
           continue;
         }
       }
-      return { text, data, usage: { prompt: pt, completion: ct }, cost: costOf(pt, ct, config), model, task, finishReason, truncated: finishReason === 'length', elapsedMs: Date.now() - started };
+      return { text, data, usage: { prompt: pt, completion: ct }, cost: costOf(pt, ct, activeConfig), model, task, finishReason, truncated: finishReason === 'length', elapsedMs: Date.now() - started };
     } catch (e) {
       if (e.message === 'aborted' || signal?.aborted) throw e;
       if (e.name === 'TimeoutError' || e.name === 'AbortError') {
@@ -306,20 +331,25 @@ export async function ping(opts = {}) {
     models: { ...saved.models, ...(override.models || {}) },
     apiKey: override.apiKey || saved.apiKey,
   };
-  if (config.provider === 'mock') return { ok: true, model: 'mock-forge-1', provider: 'mock' };
-  if (!config.baseUrl) return { ok: false, error: '未填写接口地址', provider: config.provider };
+  const target = resolveRoleTarget(config, 'utility');
+  const conn = target.connection;
+  const provider = conn?.provider || config.provider;
+  const baseUrl = conn?.baseUrl || config.baseUrl;
+  if (provider === 'mock') return { ok: true, model: 'mock-forge-1', provider: 'mock' };
+  if (!baseUrl) return { ok: false, error: '未填写接口地址', provider };
   try {
     const r = await chat({
       messages: [{ role: 'user', content: '回复一个字：好' }],
       role: 'utility',
-      model: opts.model || resolveRoleModel(config, 'utility'),
+      model: opts.model || target.model,
+      connectionId: opts.model ? '' : target.connectionId,
       config,
       maxTokens: 8,
       temperature: 0,
       retries: 0,
     });
-    return { ok: true, model: r.model, provider: config.provider, sample: r.text.slice(0, 20) };
+    return { ok: true, model: r.model, provider, sample: r.text.slice(0, 20) };
   } catch (e) {
-    return { ok: false, error: e.message, provider: config.provider, baseUrl: config.baseUrl };
+    return { ok: false, error: e.message, provider, baseUrl };
   }
 }
