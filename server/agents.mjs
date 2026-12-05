@@ -1,5 +1,5 @@
 import { chat, chatJSON, addUsage } from './llm.mjs';
-import { getConfig, getChapter, saveChapter, getMemory, saveMemory, getMaterials, settingsFingerprint, getProject, saveProject, addChapterCommit, listThemePool, addThemePoolItems } from './store.mjs';
+import { getConfig, getChapter, saveChapter, getMemory, saveMemory, getMaterials, settingsFingerprint, getProject, saveProject, addChapterCommit, listThemePool, addThemePoolItems, resolveRoleModel, resolveAuxModel } from './store.mjs';
 import { composeTemplate, DIRECTION_ANGLES, GENRE_LIST, PLATFORM_LIST } from './templates.mjs';
 import * as P from './prompts.mjs';
 import { assembleContext, applyChronicle, bibleBlock, volumeBlock, characterCard, outlineBlock, factActiveAt, authorProfileBlock, annotationsBlock } from './memory.mjs';
@@ -1511,8 +1511,8 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     ? mergeReviews(reviews, { third, askDims: disagreement?.askDims || [] })
     : { ...reviews[0] };
   review.dual = reviews.length > 1;
-  review.models = { critic: config.models.critic, adversary: reviews.length > 1 ? config.models.adversary : null };
-  if (third) review.models.third = config.models.critic;
+  review.models = { critic: resolveRoleModel(config, 'critic'), adversary: reviews.length > 1 ? resolveRoleModel(config, 'adversary') : null };
+  if (third) review.models.third = resolveRoleModel(config, 'critic');
   if (disagreement?.disputed) {
     review.thirdVote = {
       disputed: true,
@@ -1521,7 +1521,7 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
       totalSpread: disagreement.totalSpread,
       scores: third?.scores || null,
       verdict: third?.verdict || '',
-      model: third ? config.models.critic : null,
+      model: third ? resolveRoleModel(config, 'critic') : null,
       error: thirdError || '',
     };
   }
@@ -2129,8 +2129,8 @@ export async function blindVoiceTest(project, n = 0) {
 /** 用 B 组执笔模型另写一版（只入版本，不改当前稿），供盲评对比 */
 export async function abWriteDraft(project, n, { modelB = '', extraInstruction = '' } = {}) {
   const config = getConfig();
-  const bModel = String(modelB || config.writerB || '').trim();
-  if (!bModel) throw new Error('先在设置里配置 B 组执笔模型（B组模型输入框）');
+  const bModel = String(modelB || resolveAuxModel(config, 'writerB') || '').trim();
+  if (!bModel) throw new Error('先在设置里启用 B 组执笔模型（设置 → 角色分配 → B 组执笔）');
   const ctx = buildWriteContext(project, n, { extraInstruction });
   const res = await chat({
     messages: ctx.messages,

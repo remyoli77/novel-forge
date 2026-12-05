@@ -7,6 +7,7 @@ import {
   getChapter, saveChapter, getMemory, saveMemory, getMaterials, saveMaterials,
   getEvals, saveEvals, getJobs, chapterStats, deleteChapter, exportBundle, importBundle,
   dbStats, vacuum, backupTo, bibleSettingsStale, settingsFingerprint, chapterSyncStatus, listChapterCommits,
+  resolvedModelMap,
   listThemePool, themePoolCounts, deleteThemePool,
   listChapterTrash, restoreChapterTrash, purgeChapterTrash, reopenPreview,
   listRankings, saveRanking, deleteRanking,
@@ -248,6 +249,7 @@ async function handle(req, res, url) {
           detector: { ...cfg.detector, apiKey: cfg.detector?.apiKey ? '••••' + cfg.detector.apiKey.slice(-4) : '' },
         },
         hasKey: !!cfg.apiKey,
+        resolved: resolvedModelMap(cfg),
       });
     }
     if (method === 'PUT' || method === 'POST') {
@@ -262,6 +264,7 @@ async function handle(req, res, url) {
           detector: { ...saved.detector, apiKey: saved.detector?.apiKey ? '••••' + saved.detector.apiKey.slice(-4) : '' },
         },
         hasKey: !!saved.apiKey,
+        resolved: resolvedModelMap(saved),
       });
     }
   }
@@ -315,6 +318,7 @@ async function handle(req, res, url) {
       roles: ROLE_LIST,
       models: allKnownModels(cfg.modelList),
       current: (({ apiKey, ...rest }) => rest)(cfg),
+      resolved: resolvedModelMap(cfg),
     });
   }
 

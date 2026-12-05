@@ -1,4 +1,4 @@
-import { getConfig } from './store.mjs';
+import { getConfig, resolveRoleModel, resolveAuxModel } from './store.mjs';
 import { estimateTokens, extractJSON } from './util.mjs';
 import { mockProse, mockJSON, streamText } from './mock.mjs';
 
@@ -25,8 +25,9 @@ export async function chat(opts) {
   } = opts;
 
   const config = configOverride || getConfig();
-  let model = modelOverride || config.models[role] || config.models.writer;
-  const fallbackModel = !modelOverride && config.fallbackModel && config.fallbackModel !== model ? config.fallbackModel : '';
+  let model = modelOverride || resolveRoleModel(config, role);
+  const fallbackCandidate = !modelOverride ? resolveAuxModel(config, 'fallback') : '';
+  const fallbackModel = fallbackCandidate && fallbackCandidate !== model ? fallbackCandidate : '';
   const started = Date.now();
   const promptText = messages.map((m) => m.content).join('\n');
   const promptTokens = estimateTokens(promptText);
@@ -311,7 +312,7 @@ export async function ping(opts = {}) {
     const r = await chat({
       messages: [{ role: 'user', content: '回复一个字：好' }],
       role: 'utility',
-      model: opts.model || config.models.utility,
+      model: opts.model || resolveRoleModel(config, 'utility'),
       config,
       maxTokens: 8,
       temperature: 0,

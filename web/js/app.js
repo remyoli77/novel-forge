@@ -915,6 +915,16 @@ async function openConfig() {
     for (const m of modelList) if (m?.id) set.set(m.id, m.label || m.id);
     return [...set.entries()];
   };
+  let currentDefault = c.defaultModel || c.models?.writer || '';
+  const fallbackMode = c.fallbackMode || (c.fallbackModel ? 'custom' : 'off');
+  const writerBMode = c.writerBMode || (c.writerB ? 'custom' : 'off');
+  const roleLabel = (id) => (roles.find((r) => r.id === id) || {}).label || id;
+  const modelOptions = (selected = '', { follow = false } = {}) => {
+    const list = known();
+    if (selected && !list.some(([id]) => id === selected)) list.push([selected, selected]);
+    return `${follow ? `<option value="">跟随默认（${esc(currentDefault || '—')}）</option>` : ''}`
+      + list.map(([id, label]) => `<option value="${esc(id)}" ${selected === id ? 'selected' : ''}>${esc(label)}</option>`).join('');
+  };
 
   openModal(`
     <h2>模型与成本</h2>
@@ -980,17 +990,50 @@ async function openConfig() {
       </div>
       <div class="tiny muted" style="margin-top:4px">只有双审在维度或综合分上分歧超阈值时才加第三票；只复核争议维度，不整章重审。</div>
       <div class="grid-2 mt">
-        <div class="field"><label>备用模型（主模型超时或 5xx 后自动切一次；留空不启用）</label>
-          <input class="input" id="cfg-fallback" value="${esc(c.fallbackModel || '')}" placeholder="例如：gpt-5.4-mini" /></div>
-        <div class="field"><label>B 组执笔模型（真双模型 A/B 用；留空不启用）</label>
-          <input class="input" id="cfg-writerb" value="${esc(c.writerB || '')}" placeholder="例如：另一个厂商的强模型" /></div>
+        <div class="field"><label>默认模型（未单独配置的角色都用它）</label>
+          <select class="select" id="cfg-default-model">${modelOptions(currentDefault)}</select></div>
+        <div class="tiny muted" style="align-self:end;padding-bottom:6px">角色下拉选「跟随默认」即继承这个模型；修改默认模型会同步所有跟随项。</div>
+      </div>
+      <datalist id="cfg-model-options">${known().map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('')}</datalist>
+      <div class="grid-2 mt">
+        <div class="field">
+          <label>备用模型 <span class="tiny muted">主模型超时/5xx 后自动切一次</span></label>
+          <div class="row" style="gap:6px">
+            <select class="select" id="cfg-fallback-mode">
+              <option value="off" ${fallbackMode === 'off' ? 'selected' : ''}>关闭</option>
+              <option value="default" ${fallbackMode === 'default' ? 'selected' : ''}>跟随默认</option>
+              <option value="role" ${fallbackMode === 'role' ? 'selected' : ''}>跟随角色</option>
+              <option value="custom" ${fallbackMode === 'custom' ? 'selected' : ''}>独立模型</option>
+            </select>
+            <select class="select" id="cfg-fallback-role" ${fallbackMode === 'role' ? '' : 'hidden'}>
+              ${roles.map((r) => `<option value="${esc(r.id)}" ${(c.fallbackRole || 'writer') === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+            </select>
+          </div>
+          <input class="input mt" id="cfg-fallback" list="cfg-model-options" value="${esc(c.fallbackModel || '')}" placeholder="独立模型 id，例如 gpt-5.4-mini" ${fallbackMode === 'custom' ? '' : 'hidden'} />
+          <div class="tiny muted" id="cfg-fallback-effective"></div>
+        </div>
+        <div class="field">
+          <label>B 组执笔模型 <span class="tiny muted">真双模型 A/B 用</span></label>
+          <div class="row" style="gap:6px">
+            <select class="select" id="cfg-writerb-mode">
+              <option value="off" ${writerBMode === 'off' ? 'selected' : ''}>关闭</option>
+              <option value="default" ${writerBMode === 'default' ? 'selected' : ''}>跟随默认</option>
+              <option value="role" ${writerBMode === 'role' ? 'selected' : ''}>跟随角色</option>
+              <option value="custom" ${writerBMode === 'custom' ? 'selected' : ''}>独立模型</option>
+            </select>
+            <select class="select" id="cfg-writerb-role" ${writerBMode === 'role' ? '' : 'hidden'}>
+              ${roles.map((r) => `<option value="${esc(r.id)}" ${(c.writerBRole || 'critic') === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+            </select>
+          </div>
+          <input class="input mt" id="cfg-writerb" list="cfg-model-options" value="${esc(c.writerB || '')}" placeholder="独立模型 id，例如另一个强模型" ${writerBMode === 'custom' ? '' : 'hidden'} />
+          <div class="tiny muted" id="cfg-writerb-effective"></div>
+        </div>
       </div>
       <div class="grid-2 mt" id="role-grid">        ${roles.map((r) => `          <div class="field" style="margin-bottom:8px">
             <label>${esc(r.label)} · ${esc(tierLabel(c.tiers?.[r.id] || 'auto'))} <span class="tiny muted">${esc(r.desc || '')}</span></label>
             <div class="row" style="gap:6px">
               <select class="select" data-role="${r.id}" style="flex:2">
-                ${known().map(([id, label]) => `<option value="${esc(id)}" ${c.models?.[r.id] === id ? 'selected' : ''}>${esc(label)}</option>`).join('')}
-                ${known().some(([id]) => id === c.models?.[r.id]) ? '' : `<option value="${esc(c.models?.[r.id] || '')}" selected>${esc(c.models?.[r.id] || '—')}</option>`}
+                ${modelOptions(c.models?.[r.id] || '', { follow: true })}
               </select>
               <select class="select" data-tier="${r.id}" style="flex:1" title="推理档位：越高越慢越贵，适合终稿">
                 ${TIERS.map(([id, label]) => `<option value="${id}" ${(c.tiers?.[r.id] || 'auto') === id ? 'selected' : ''}>${label}</option>`).join('')}
@@ -1097,16 +1140,76 @@ async function openConfig() {
     </div>
   `, {
     onMount(m) {
+      const effectiveDefault = () => ($('#cfg-default-model', m)?.value || currentDefault || '').trim();
+      const roleModel = (role) => {
+        const sel = $(`[data-role="${role}"]`, m);
+        return (sel?.value || effectiveDefault()).trim();
+      };
+      const updateAux = () => {
+        const def = effectiveDefault();
+        const apply = (modeId, roleId, inputId, effId) => {
+          const mode = ($(modeId, m) || {}).value || 'off';
+          const roleSel = $(roleId, m);
+          const input = $(inputId, m);
+          const eff = $(effId, m);
+          if (roleSel) roleSel.hidden = mode !== 'role';
+          if (input) input.hidden = mode !== 'custom';
+          let model = '';
+          let source = '关闭';
+          if (mode === 'default') {
+            model = def;
+            source = '跟随默认';
+          } else if (mode === 'role') {
+            const role = roleSel?.value || (modeId.includes('writerb') ? 'critic' : 'writer');
+            model = roleModel(role);
+            source = `跟随${roleLabel(role)}`;
+          } else if (mode === 'custom') {
+            model = (input?.value || '').trim();
+            source = '独立模型';
+          }
+          if (eff) eff.textContent = model ? `当前生效：${model}（${source}）` : `当前：${source}`;
+        };
+        apply('#cfg-fallback-mode', '#cfg-fallback-role', '#cfg-fallback', '#cfg-fallback-effective');
+        apply('#cfg-writerb-mode', '#cfg-writerb-role', '#cfg-writerb', '#cfg-writerb-effective');
+      };
+      const refreshDefaultOptions = () => {
+        const sel = $('#cfg-default-model', m);
+        if (!sel) return;
+        const cur = sel.value || currentDefault;
+        sel.innerHTML = modelOptions(cur);
+        const has = [...sel.options].some((o) => o.value === cur);
+        sel.value = has ? cur : (sel.options[0]?.value || '');
+        currentDefault = sel.value || currentDefault;
+      };
       const selectAll = () => {
         $$('[data-role]', m).forEach((sel) => {
           const cur = sel.value;
-          sel.innerHTML = known().map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
-          if (known().some(([id]) => id === cur)) sel.value = cur;
+          sel.innerHTML = modelOptions(cur, { follow: true });
+          sel.value = cur;
         });
+        updateAux();
       };
       const refreshChips = () => {
         $('#model-chips', m).innerHTML = known().map(([id, label]) => `<span class="chip plain">${esc(label)}</span>`).join('');
+        const dl = $('#cfg-model-options', m);
+        if (dl) dl.innerHTML = known().map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
+        refreshDefaultOptions();
+        selectAll();
       };
+
+      $('#cfg-default-model', m)?.addEventListener('change', () => {
+        currentDefault = $('#cfg-default-model', m).value || currentDefault;
+        selectAll();
+      });
+      $('#role-grid', m)?.addEventListener('change', updateAux);
+      ['cfg-fallback-mode', 'cfg-fallback-role', 'cfg-fallback', 'cfg-writerb-mode', 'cfg-writerb-role', 'cfg-writerb']
+        .forEach((id) => {
+          const el = $('#' + id, m);
+          if (!el) return;
+          el.addEventListener('change', updateAux);
+          el.addEventListener('input', updateAux);
+        });
+      updateAux();
 
       $$('[data-preset]', m).forEach((b) => b.addEventListener('click', () => {
         const p = presets.find((x) => x.id === b.dataset.preset);
@@ -1120,13 +1223,16 @@ async function openConfig() {
         if (realRadio) realRadio.checked = true;
         $('#cfg-pin', m).value = p.pricing?.inputPerM ?? 0;
         $('#cfg-pout', m).value = p.pricing?.outputPerM ?? 0;
-        refreshChips();
-        selectAll();
         const ids = p.models.map((x) => x.id);
         const strong = (p.models.find((x) => x.recommended) || p.models[0]).id;
         const cheap = (p.models.find((x) => x.cheap) || {}).id || ids[ids.length - 1];
+        const defaultSel = $('#cfg-default-model', m);
+        if (defaultSel) { defaultSel.value = strong; currentDefault = strong; }
+        refreshChips();
+        selectAll();
         const assign = { writer: strong, outliner: strong, critic: strong, adversary: strong, chronicler: cheap, utility: cheap };
         $$('[data-role]', m).forEach((sel) => { if (assign[sel.dataset.role]) sel.value = assign[sel.dataset.role]; });
+        updateAux();
         toast(`已套用 ${p.label} 的接口与模型，可再微调`);
       }));
 
@@ -1243,7 +1349,7 @@ async function openConfig() {
       $('#cfg-test', m).addEventListener('click', async () => {
         toast('正在测试…');
         try {
-          const utility = ($('[data-role="utility"]', m) || {}).value || '';
+          const utility = ($('[data-role="utility"]', m) || {}).value || $('#cfg-default-model', m).value || '';
           const r = await progress.track('测试模型连接', () => api.pingDraft({
             provider: ($( 'input[name="cfg-prov"]:checked', m) || {}).value || 'mock',
             baseUrl: $('#cfg-base', m).value.trim(),
@@ -1263,10 +1369,18 @@ async function openConfig() {
         const provider = ($( 'input[name="cfg-prov"]:checked', m) || {}).value || 'mock';
         const baseUrl = $('#cfg-base', m).value.trim();
         if (provider !== 'mock' && !baseUrl) return toast('真实接口需要填写接口地址', 'err');
-        if (provider !== 'mock') {
-          const missing = roles.filter((r) => !models[r.id]);
-          if (missing.length) return toast(`还有角色未选择模型：${missing.map((r) => r.label).join('、')}`, 'err');
-        }
+        const defaultModel = ($('#cfg-default-model', m).value || models.writer || '').trim();
+        if (!defaultModel) return toast('请选择默认模型', 'err');
+        const fallbackMode = $('#cfg-fallback-mode', m).value;
+        const fallbackRole = $('#cfg-fallback-role', m).value;
+        const fallbackModel = $('#cfg-fallback', m).value.trim();
+        if (fallbackMode === 'custom' && !fallbackModel) return toast('备用模型选择「独立模型」时，请填写模型 id', 'err');
+        if (fallbackMode === 'role' && !fallbackRole) return toast('备用模型选择「跟随角色」时，请选择角色', 'err');
+        const writerBMode = $('#cfg-writerb-mode', m).value;
+        const writerBRole = $('#cfg-writerb-role', m).value;
+        const writerB = $('#cfg-writerb', m).value.trim();
+        if (writerBMode === 'custom' && !writerB) return toast('B 组执笔选择「独立模型」时，请填写模型 id', 'err');
+        if (writerBMode === 'role' && !writerBRole) return toast('B 组执笔选择「跟随角色」时，请选择角色', 'err');
         const patch = {
           provider,
           baseUrl,
@@ -1275,11 +1389,16 @@ async function openConfig() {
           contextWindow: Number($('#cfg-win', m).value),
           contextBudgetRatio: Number($('#cfg-ratio', m).value),
           models,
+          defaultModel,
           tiers,
           modelList,
           headers: activeHeaders,
-          fallbackModel: $('#cfg-fallback', m).value.trim(),
-          writerB: $('#cfg-writerb', m).value.trim(),
+          fallbackMode,
+          fallbackRole,
+          fallbackModel,
+          writerBMode,
+          writerBRole,
+          writerB,
           dualReview: $('#cfg-dual', m).checked,
           thirdVote: $('#cfg-third', m).checked,
           thirdVoteDimThreshold: Number($('#cfg-third-dim', m).value) || 1,

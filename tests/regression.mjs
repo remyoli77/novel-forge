@@ -215,6 +215,28 @@ await test('密钥只进 secrets 文件，不进 DB', async () => {
   assert(store.getConfig().apiKey === '', '清空失败');
 });
 
+await test('模型继承：默认模型 / 角色跟随 / 备用与 B 组', async () => {
+  const base = store.getConfig();
+  store.saveConfig({
+    provider: 'mock',
+    defaultModel: 'gpt-default',
+    models: { ...base.models, writer: '', critic: '' },
+    fallbackMode: 'role', fallbackRole: 'critic', fallbackModel: '',
+    writerBMode: 'custom', writerB: 'gpt-b',
+  });
+  const c = store.getConfig();
+  assert(store.resolveRoleModel(c, 'writer') === 'gpt-default', `空角色未跟随默认：${store.resolveRoleModel(c, 'writer')}`);
+  assert(store.resolveRoleModel(c, 'critic') === 'gpt-default', `空审校未跟随默认：${store.resolveRoleModel(c, 'critic')}`);
+  assert(store.resolveAuxModel(c, 'fallback') === 'gpt-default', `备用模型未跟随审校：${store.resolveAuxModel(c, 'fallback')}`);
+  assert(store.resolveAuxModel(c, 'writerB') === 'gpt-b', `B 组独立模型丢失：${store.resolveAuxModel(c, 'writerB')}`);
+  store.saveConfig({ fallbackMode: 'custom', fallbackModel: 'gpt-fallback', writerBMode: 'role', writerBRole: 'critic' });
+  const d = store.getConfig();
+  assert(store.resolveAuxModel(d, 'fallback') === 'gpt-fallback', '备用模型独立配置未生效');
+  assert(store.resolveAuxModel(d, 'writerB') === 'gpt-default', 'B 组跟随审校未生效');
+  store.saveConfig({ fallbackMode: 'off', writerBMode: 'off', models: base.models });
+  assert(store.resolveAuxModel(store.getConfig(), 'fallback') === '', '备用模型关闭后仍有值');
+});
+
 console.log('\n[5] 写稿与修稿（mock 模型）');
 await test('正文不足自动补写一次', async () => {
   store.saveConfig({ provider: 'mock' });

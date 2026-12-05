@@ -157,6 +157,7 @@ export const DEFAULT_CONFIG = {
     theme: 'gpt-5.4-mini',
   },
   modelList: [],
+  defaultModel: '',
   headers: {},
   tiers: {
     writer: 'high', outliner: 'low', critic: 'medium',
@@ -164,7 +165,11 @@ export const DEFAULT_CONFIG = {
   },
   requestTimeoutMs: 120000,
   fallbackModel: '',
+  fallbackMode: 'off',
+  fallbackRole: 'writer',
   writerB: '',
+  writerBMode: 'off',
+  writerBRole: 'critic',
   jsonNoReasoning: true,
   detector: { enabled: false, url: '', apiKey: '', threshold: 0.5 },
   dualReview: true,
@@ -214,15 +219,30 @@ export function getConfig() {
   }
 
   const models = { ...DEFAULT_CONFIG.models, ...(saved.models || {}) };
-  // 老配置没有 theme 角色时跟随 utility，避免默认落到当前服务商不认识的模型
-  if (!saved.models || !saved.models.theme) models.theme = models.utility || models.writer;
+  // 老配置没有 theme 角色时跟随 utility，避免默认落到当前服务商不认识的模型。
+  // 用户显式把 theme 设为空字符串时表示“跟随默认”，不要覆盖。
+  if (!saved.models || !Object.prototype.hasOwnProperty.call(saved.models, 'theme')) {
+    models.theme = models.utility || models.writer;
+  }
   for (const [role, id] of Object.entries(models)) {
     if (LEGACY_MODELS.has(id)) models[role] = DEFAULT_CONFIG.models[role] || id;
   }
+  const defaultModel = String(saved.defaultModel || models.writer || DEFAULT_CONFIG.models.writer || '').trim();
+  const fallbackMode = ['off', 'default', 'role', 'custom'].includes(saved.fallbackMode)
+    ? saved.fallbackMode
+    : (saved.fallbackModel ? 'custom' : 'off');
+  const writerBMode = ['off', 'default', 'role', 'custom'].includes(saved.writerBMode)
+    ? saved.writerBMode
+    : (saved.writerB ? 'custom' : 'off');
   const cfg = {
     ...DEFAULT_CONFIG,
     ...saved,
     models,
+    defaultModel,
+    fallbackMode,
+    fallbackRole: saved.fallbackRole || 'writer',
+    writerBMode,
+    writerBRole: saved.writerBRole || 'critic',
     pricing: { ...DEFAULT_CONFIG.pricing, ...(saved.pricing || {}) },
     modelList: Array.isArray(saved.modelList) ? saved.modelList : [],
     headers: { ...DEFAULT_CONFIG.headers, ...(saved.headers || {}) },
@@ -239,6 +259,51 @@ export function getConfig() {
   else if (secrets.detectorApiKey) cfg.detector = { ...cfg.detector, apiKey: secrets.detectorApiKey };
   else cfg.detector = { ...cfg.detector, apiKey: '' };
   return cfg;
+}
+
+export const MODEL_ROLES = ['writer', 'outliner', 'critic', 'adversary', 'chronicler', 'utility', 'theme'];
+
+/**
+ * 角色实际使用的模型：
+ * - 角色显式配置优先
+ * - 否则跟随 defaultModel
+ * - defaultModel 为空时跟随 writer
+ * - 最后回落到内置默认，保证真实接口不会拿到空模型名
+ */
+export function resolveRoleModel(config = {}, role = 'writer') {
+  const direct = String(config.models?.[role] || '').trim();
+  if (direct) return direct;
+  const def = String(config.defaultModel || '').trim();
+  if (def) return def;
+  const writer = String(config.models?.writer || '').trim();
+  if (writer) return writer;
+  return DEFAULT_CONFIG.models[role] || DEFAULT_CONFIG.models.writer || '';
+}
+
+/** 备用模型 / B 组执笔：off | default | role | custom */
+export function resolveAuxModel(config = {}, key = 'fallback') {
+  const isB = key === 'writerB';
+  const modeKey = isB ? 'writerBMode' : 'fallbackMode';
+  const roleKey = isB ? 'writerBRole' : 'fallbackRole';
+  const modelKey = isB ? 'writerB' : 'fallbackModel';
+  const legacy = String(config[modelKey] || '').trim();
+  const mode = String(config[modeKey] || (legacy ? 'custom' : 'off'));
+  if (mode === 'off') return '';
+  if (mode === 'default') return resolveRoleModel(config, 'writer');
+  if (mode === 'role') return resolveRoleModel(config, config[roleKey] || (isB ? 'critic' : 'writer'));
+  if (mode === 'custom') return legacy;
+  return '';
+}
+
+export function resolvedModelMap(config = {}) {
+  const models = {};
+  for (const role of MODEL_ROLES) models[role] = resolveRoleModel(config, role);
+  return {
+    defaultModel: String(config.defaultModel || resolveRoleModel(config, 'writer') || '').trim(),
+    models,
+    fallback: resolveAuxModel(config, 'fallback'),
+    writerB: resolveAuxModel(config, 'writerB'),
+  };
 }
 
 export function saveConfig(patch = {}) {
