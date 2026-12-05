@@ -18,14 +18,14 @@ export function toast(msg, type = '') {
 }
 
 let modalDismissible = false;
-let modalEscClose = true;
+let modalEscClose = false;
 
 /**
  * 打开通用弹框。
- * 默认必须点弹框内的关闭/取消按钮才关闭：点遮罩不关闭，避免表单内容误触丢失。
- * dismissible=true 仅用于确实可以点外关闭的轻量弹框。
+ * 默认必须点弹框内的关闭/取消按钮才关闭：点遮罩、按 Esc 都不关闭，避免表单内容误触丢失。
+ * dismissible=true / escapeClose=true 仅用于确实可以快捷关闭的轻量弹框。
  */
-export function openModal(html, { onMount, wide = false, dismissible = false, escapeClose = true } = {}) {
+export function openModal(html, { onMount, wide = false, dismissible = false, escapeClose = false } = {}) {
   const mask = $('#modal-mask');
   const modal = $('#modal');
   modal.style.width = wide ? 'min(980px, 96vw)' : '';
@@ -49,7 +49,7 @@ export function closeModal() {
   $('#modal').innerHTML = '';
   document.removeEventListener('keydown', escClose);
   modalDismissible = false;
-  modalEscClose = true;
+  modalEscClose = false;
 }
 
 export function confirmDialog(title, desc, { okText = '确定', danger = false } = {}) {
