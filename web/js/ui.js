@@ -17,7 +17,15 @@ export function toast(msg, type = '') {
   toastTimer = setTimeout(() => { el.className = 'toast'; }, type === 'err' ? 4200 : 2400);
 }
 
-export function openModal(html, { onMount, wide = false } = {}) {
+let modalDismissible = false;
+let modalEscClose = true;
+
+/**
+ * 打开通用弹框。
+ * 默认必须点弹框内的关闭/取消按钮才关闭：点遮罩不关闭，避免表单内容误触丢失。
+ * dismissible=true 仅用于确实可以点外关闭的轻量弹框。
+ */
+export function openModal(html, { onMount, wide = false, dismissible = false, escapeClose = true } = {}) {
   const mask = $('#modal-mask');
   const modal = $('#modal');
   modal.style.width = wide ? 'min(980px, 96vw)' : '';
@@ -25,18 +33,23 @@ export function openModal(html, { onMount, wide = false } = {}) {
   mask.classList.remove('hidden');
   const close = () => closeModal();
   $$('[data-close]', modal).forEach((b) => b.addEventListener('click', close));
-  mask.onclick = (e) => { if (e.target === mask) close(); };
+  modalDismissible = dismissible;
+  modalEscClose = escapeClose;
+  mask.onclick = (e) => { if (modalDismissible && e.target === mask) close(); };
+  document.removeEventListener('keydown', escClose);
   document.addEventListener('keydown', escClose);
   if (onMount) onMount(modal);
   return modal;
 }
 
-function escClose(e) { if (e.key === 'Escape') closeModal(); }
+function escClose(e) { if (e.key === 'Escape' && modalEscClose) closeModal(); }
 
 export function closeModal() {
   $('#modal-mask').classList.add('hidden');
   $('#modal').innerHTML = '';
   document.removeEventListener('keydown', escClose);
+  modalDismissible = false;
+  modalEscClose = true;
 }
 
 export function confirmDialog(title, desc, { okText = '确定', danger = false } = {}) {

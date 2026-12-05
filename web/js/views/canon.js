@@ -445,7 +445,8 @@ function openImpactDialog() {
 async function runImpact(term, container) {
   if (!term) return toast('请输入关键词', 'err');
   const body = container || (() => {
-    openModal(`<h2>影响面分析</h2><div class="m-sub">「${esc(term)}」</div><div id="imp-body"></div>`, {
+    openModal(`<h2>影响面分析</h2><div class="m-sub">「${esc(term)}」</div><div id="imp-body"></div>
+      <div class="modal-foot"><button class="btn ghost" data-close>关闭</button></div>`, {
       onMount(m) { runImpact(term, $('#imp-body', m)); },
     });
     return null;

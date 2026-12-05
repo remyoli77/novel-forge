@@ -308,6 +308,7 @@ async function openLibrary() {
     <div class="row" style="justify-content:space-between;align-items:flex-start">
       <div><h2>项目库</h2><div class="m-sub">选择一部作品，或从一句话开始新的长篇。</div></div>
       <div class="btn-row">
+        <button class="btn ghost" data-close>关闭</button>
         <button class="btn" id="import-proj">导入</button>
         <button class="btn primary" id="new-proj">新建长篇</button>
       </div>
@@ -453,6 +454,8 @@ function openNewProject() {
     </div>
   `, {
     wide: true,
+    dismissible: false,
+    escapeClose: false,
     onMount(m) {
       let genre = 'xuanhuan';
       const stylesSel = new Set(['cold']);
