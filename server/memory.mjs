@@ -161,12 +161,28 @@ export function outlineBlock(chapter, rulebook = null) {
       const word = core.length > 2 ? core.slice(-2) : core;
       return `· ${label}（${d.key}）${d.change}${d.reason ? `：${d.reason}` : ''}。正文必须出现「${word}」或「${label}」，并用一个具体画面落地（信用页/行业后台/掌柜终端/他人转告），不要用系统弹窗直接报答案。`;
     });
+  const prior = o.ruleAudit?.prior;
+  const next = o.ruleAudit?.next;
+  const stateLabel = (key) => (rulebook?.state || []).find((s) => s.key === key)?.label || key;
+  const fmtState = (obj) => Object.entries(obj || {})
+    .filter(([, v]) => v !== '' && v != null)
+    .map(([k, v]) => `${stateLabel(k)}=${v}`).join('，');
+  const hardFacts = (prior || next)
+    ? [
+        '【本章硬事实（最高优先级）】',
+        prior ? `写前：${fmtState(prior)}` : '',
+        next ? `写后：${fmtState(next)}` : '',
+        '正文里的层数、次数、金额、人数只能使用上面这组数字；beat、ruleOps.target、旧 state 文字若与它冲突，以本块为准，必要时改写动作或对白，不能照抄旧数字。',
+      ].filter(Boolean)
+    : [];
   return [
+    ...hardFacts,
     `【本章】第${chapter.n}章 ${o.title || chapter.title || ''}`,
     `作用：${o.purpose || ''}`,
     o.newEvent ? `新推进：${o.newEvent}${o.volumeStep ? `（卷阶梯 ${o.volumeStep}）` : ''}` : '',
     themeLine,
-    ops.length ? `规则操作（正文必须真实发生）：${ops.map((x) => `${x.op}${x.target ? `→${x.target}` : ''}（代价：${x.cost || '—'}；状态：${x.state || '—'}）`).join('；')}` : '',
+    ops.length ? `规则操作（正文必须真实发生）：${ops.map((x) => `${x.op}${x.target ? `→${x.target}` : ''}（代价：${x.cost || '—'}）`).join('；')}
+状态数字只以上方【规则数值账本】和下方【状态变化】为准；ruleOps 里的旧状态文字可能过期，若与本账本冲突，以账本为准，不要照抄旧数字。` : '',
     costLines.length ? `状态变化（写后硬校验，正文必须出现对应词）：\n${costLines.join('\n')}` : '',
     `分镜：`,
     ...beats,

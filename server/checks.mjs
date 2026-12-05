@@ -247,10 +247,23 @@ export function runChecks({ project, chapter, text, memory }) {
 
   // 9.8 正则 must 契约：大纲声明、写后确定性校验
   const mustRegex = Array.isArray(chapter.outline?.mustRegex) ? chapter.outline.mustRegex : [];
+  const RE_META = new Set([92, 94, 36, 46, 42, 43, 63, 40, 41, 91, 93, 123, 125, 124]);
+  const hasReMeta = (v) => [...String(v)].some((ch) => RE_META.has(ch.charCodeAt(0)));
+  const escapeRe = (v) => [...String(v)]
+    .map((ch) => (RE_META.has(ch.charCodeAt(0)) ? String.fromCharCode(92) + ch : ch)).join('');
+  const mustHit = (pattern) => {
+    if (new RegExp(pattern).test(text)) return true;
+    // 纯中文字面契约允许两句之间插入“他说/她问”等动作标签，但不允许改词或跳句。
+    if (hasReMeta(pattern)) return false;
+    const clauses = pattern.split(/[。！？]/).map((x) => x.trim()).filter(Boolean);
+    if (clauses.length < 2) return false;
+    const tolerant = clauses.map(escapeRe).join('.{0,24}?');
+    try { return new RegExp(tolerant, 's').test(text); } catch { return false; }
+  };
   for (const pattern of mustRegex) {
     if (!pattern || typeof pattern !== 'string') continue;
     try {
-      const ok = new RegExp(pattern).test(text);
+      const ok = mustHit(pattern);
       if (!ok) {
         flags.push({
           type: 'must_regex', severity: 'high',

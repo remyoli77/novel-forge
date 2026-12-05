@@ -544,6 +544,7 @@ ${project?.bible?.rulebook ? `8. 本章大纲若含 ruleOps，必须按声明的
 9. 规则系统里的公理优先于任何临时解释；不得为了本章爽点临时新增规则或让代价凭空消失。` : ''}
 ${project?.craftCards?.length ? `10. 上下文若提供参考技法卡，只借鉴结构、节奏和观点，禁止照搬原句或连续复用同一桥段。` : ''}
 ${project?.bible?.themeCard ? `11. 本章必须按 themeMove 执行：让主角在选择和代价里测试“谎言”，不要用角色台词直接讲主题；母题要出现并发生变化。` : ''}
+${outlineBlock && outlineBlock.includes('必须命中') ? `12. 大纲里的「必须命中（正则硬契约）」必须原样连续出现一次：不能在两句话之间插入动作、标点或换行；动作只能放在完整台词前后。写完后逐字核对一遍。` : ''}
 ${styleBlock ? `${styleBlock}
 ` : ''}${antiAiBlock ? `${antiAiBlock}
 ` : ''}
@@ -612,6 +613,7 @@ ${JSON.stringify(chapter.outline || {}, null, 2)}
 
 【确定性检查已发现】
 ${deterministic.length ? deterministic.map((d) => `- [${d.type}] ${d.detail}`).join('\n') : '（无）'}
+- 若这里没有 must_regex 告警，说明大纲的 mustRegex 已由程序判定命中；不要再因为台词中间插入“他说/她问”等动作标签而报 instruction issue。
 ${previousIssues.length ? `
 【上一轮已修问题（只报仍未解决或新出现的）】
 ${previousIssues.slice(0, 12).map((it, i) => `${i + 1}. [${it.type || ''}/${it.severity || ''}]「${it.quote || ''}」问题：${it.why || ''} 改法：${it.fix || ''}`).join('\n')}
