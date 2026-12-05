@@ -514,6 +514,106 @@ export function validateOutlineRuleMath(project, chapter, { memory, prior: prior
   };
 }
 
+
+/* ---------------- 大纲叙事数字审计：beat/ruleOps 里的旧数字不能和账本打架 ---------------- */
+
+const NA_NUM = '0-9零〇一二三四五六七八九十百千万两半';
+const NA_RE = new RegExp(`[${NA_NUM}]+`);
+
+function naTexts(outline) {
+  const out = [];
+  const push = (where, text) => {
+    if (typeof text === 'string' && text.trim()) out.push({ where, text });
+  };
+  push('outline.purpose', outline.purpose);
+  push('outline.newEvent', outline.newEvent);
+  (outline.beats || []).forEach((b, i) => {
+    ['goal', 'obstacle', 'turn', 'exit_hook', 'valueBefore', 'valueAfter'].forEach((k) => push(`outline.beats[${i}].${k}`, b?.[k]));
+  });
+  const tm = outline.themeMove || {};
+  ['beliefTested', 'choice', 'cost', 'motif', 'question'].forEach((k) => push(`outline.themeMove.${k}`, tm[k]));
+  (outline.ruleOps || []).forEach((op, i) => {
+    push(`outline.ruleOps[${i}].target`, op?.target);
+    push(`outline.ruleOps[${i}].state`, op?.state);
+  });
+  (outline.mustInclude || []).forEach((x, i) => push(`outline.mustInclude[${i}]`, x));
+  return out;
+}
+
+/** 检查 beat / themeMove / ruleOps 里的状态数字是否与写前/写后账本一致。 */
+export function validateOutlineNarrative(project, chapter, { prior: priorOverride, next: nextOverride } = {}) {
+  const model = buildRuleModel(project);
+  if (!model) return { ok: true, issues: [], prior: null, next: null };
+  const outline = chapter?.outline || {};
+  const prior = priorOverride || outline.ruleAudit?.prior || null;
+  const next = nextOverride || outline.ruleAudit?.next || null;
+  if (!prior && !next) return { ok: true, issues: [], prior, next };
+  const numStates = model.states.filter((s) => s.kind === 'number');
+  const unitCount = new Map();
+  for (const st of numStates) if (st.unit) unitCount.set(st.unit, (unitCount.get(st.unit) || 0) + 1);
+  const issues = [];
+  const add = (where, key, message) => {
+    if (!issues.some((x) => x.where === where && x.key === key && x.message === message)) {
+      issues.push(issue('error', 'outline.narrative', message, { where, key }));
+    }
+  };
+  const texts = naTexts(outline);
+
+  for (const st of numStates) {
+    const aliases = [...new Set([
+      st.key,
+      st.label,
+      String(st.label || '').replace(/^.*?(?=(剩余|数量|总数|层数|段数|标记数|积分|倒计时))/, ''),
+      String(st.label || '').replace(/(剩余|层数|数量|标记数|段数|积分|倒计时)$/g, ''),
+    ].filter((x) => x && String(x).length >= 2))];
+    for (const { where, text } of texts) {
+      let hit = false;
+      for (const alias of aliases) {
+        const idx = text.indexOf(alias);
+        if (idx < 0) continue;
+        const win = text.slice(Math.max(0, idx - 40), idx + alias.length + 90);
+        const arrow = win.match(new RegExp(`([${NA_NUM}]+)\s*(?:→|->|变成|变为|降到|升到|剩到|到)\s*([${NA_NUM}]+)`));
+        if (arrow) {
+          hit = true;
+          const before = parseCnNumber(arrow[1]);
+          const after = parseCnNumber(arrow[2]);
+          if (before != null && prior?.[st.key] != null && before !== Number(prior[st.key])) {
+            add(where, st.key, `叙事数字「${arrow[1]}→${arrow[2]}」与写前账本「${st.label}=${prior[st.key]}」不一致`);
+          }
+          if (after != null && next?.[st.key] != null && after !== Number(next[st.key])) {
+            add(where, st.key, `叙事数字「${arrow[1]}→${arrow[2]}」与写后账本「${st.label}=${next[st.key]}」不一致`);
+          }
+        }
+        const rem = win.match(/(?:还剩|只剩|还有|余下|剩下?)\s*(?:这|那)?\s*([0-9零〇一二三四五六七八九十百千万两半]+)/);
+        if (rem) {
+          hit = true;
+          const val = parseCnNumber(rem[1]);
+          if (val != null && next?.[st.key] != null && val !== Number(next[st.key])) {
+            add(where, st.key, `叙事写「还剩${rem[1]}」，但写后账本「${st.label}=${next[st.key]}」`);
+          }
+        }
+        break;
+      }
+      const safeUnits = ['层', '级', '岁', '年'];
+      if (hit || !st.unit || !safeUnits.includes(st.unit) || unitCount.get(st.unit) !== 1) continue;
+      const unit = st.unit;
+      const unitRe = new RegExp(`(?:从)?([${NA_NUM}]+)${unit}(?:剩到|降到|变成|变到|到)([${NA_NUM}]+)${unit}`);
+      const remRe = new RegExp(`(?:还剩|只剩|还有|余下|剩下?)(${NA_NUM}${'{1,6}'})${unit}`);
+      const layers = text.match(unitRe) || text.match(remRe);
+      if (!layers) continue;
+      const before = parseCnNumber(layers[1]);
+      const after = layers[2] ? parseCnNumber(layers[2]) : null;
+      if (before != null && prior?.[st.key] != null && before !== Number(prior[st.key])) {
+        add(where, st.key, `叙事数字「${layers[0]}」与写前账本「${st.label}=${prior[st.key]}」不一致`);
+      }
+      if (after != null && next?.[st.key] != null && after !== Number(next[st.key])) {
+        add(where, st.key, `叙事数字「${layers[0]}」与写后账本「${st.label}=${next[st.key]}」不一致`);
+      }
+    }
+  }
+  return { ok: !issues.length, issues, prior, next };
+}
+
 export function commitRuleState(project, n) {
   const model = buildRuleModel(project);
   if (!model || !model.states.some((s) => s.kind === 'number')) return null;

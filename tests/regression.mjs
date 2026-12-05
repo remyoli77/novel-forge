@@ -101,6 +101,22 @@ await test('破 + 保：一章只扣一次', async () => {
   assert(!v6.ok && v6.issues.some((x) => /低于下限/.test(x.message)), '第6章应被下限拦截');
 });
 
+await test('写前叙事数字审计：beat 旧数字与账本冲突', async () => {
+  const p = makeProject('叙事数字审计');
+  store.saveChapter(p.id, {
+    n: 1, title: '第1章', status: 'planned', text: '', versions: [], flags: [],
+    outline: {
+      title: '第1章', purpose: '测试', newEvent: '测试',
+      beats: [{ pov: '林砚', place: '当铺', time: '夜', goal: '摸货', obstacle: '对方不肯', turn: '行业信用从五级降到四级', exit_hook: '门外有人' }],
+      ruleOps: [], stateDelta: [],
+      ruleAudit: { prior: { credit: 3, privacy: 3, years: 47 }, next: { credit: 2, privacy: 3, years: 47 } },
+    },
+  });
+  const r = rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
+  assert(!r.ok, '叙事数字冲突未被发现');
+  assert(r.issues.some((x) => /行业信用|信用/.test(x.message)), `问题描述不对：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
 await test('0 变化不要求 ruleOps 来源', async () => {
   const p = makeProject('零变化测试');
   p.chapters = [{ n: 1, title: '第1章', hasOutline: true }];
@@ -266,6 +282,30 @@ await test('多接入：保存 / 切换 / Key 隔离', async () => {
   assert(b.apiKey === '', `B 接入不应复用 A 的 Key：${b.apiKey}`);
   store.saveConfig({ activeConnectionId: 'conn_a' });
   assert(store.getConfig().apiKey === 'sk-a', '切回 A 后 Key 丢失');
+  store.saveConfig({
+    activeConnectionId: 'conn_default',
+    connections: [{ id: 'conn_default', name: '默认接入', provider: 'mock', baseUrl: 'https://api.openai.com/v1', models: base.models }],
+  });
+});
+
+await test('模型目录与勾选持久化', async () => {
+  const base = store.getConfig();
+  store.saveConfig({
+    activeConnectionId: 'conn_catalog',
+    connections: [{
+      id: 'conn_catalog', name: '目录测试', provider: 'mock', baseUrl: 'https://catalog.example/v1',
+      models: base.models,
+      modelCatalog: [
+        { id: 'm1', label: '模型一', contextLength: 1000000 },
+        { id: 'm2', label: '模型二' },
+      ],
+      enabledModels: ['m1'],
+    }],
+  });
+  const c = store.getConfig();
+  const conn = c.connections.find((x) => x.id === 'conn_catalog');
+  assert(conn?.modelCatalog?.length === 2, `目录条数=${conn?.modelCatalog?.length}`);
+  assert(conn?.enabledModels?.length === 1 && conn.enabledModels[0] === 'm1', `勾选=${JSON.stringify(conn?.enabledModels)}`);
   store.saveConfig({
     activeConnectionId: 'conn_default',
     connections: [{ id: 'conn_default', name: '默认接入', provider: 'mock', baseUrl: 'https://api.openai.com/v1', models: base.models }],

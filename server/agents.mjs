@@ -7,7 +7,7 @@ import { techniqueBlock } from './techniques.mjs';
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
 import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
 import { mergeCharacters } from './importer.mjs';
-import { validateOutlineRules, validateOutlineRuleMath, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues } from './rulebook.mjs';
+import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues } from './rulebook.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 import { outlineFingerprint, volumeFingerprint } from './chain.mjs';
 import { stylePromptBlock, antiAiBlock, analyzeText, compareStyle, findAiParagraphs, styleVarianceReport } from './style.mjs';
@@ -979,6 +979,85 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
   const meta = project.chapters.find((c) => c.n === n);
   if (meta) meta.title = originalMetaTitle || meta.title;
   return { fixed: false, attempts, outline: original, issues, usage, cost, bestErrorCount: best?.errorCount };
+}
+
+
+/** 写前叙事数字校正：beat/themeMove/ruleOps 里的旧数字与账本冲突时，只改数字相关句子。 */
+export async function repairOutlineNarrative(project, n, { maxAttempts = 2 } = {}) {
+  const chapter0 = getChapter(project.id, n);
+  if (!chapter0?.outline) throw new Error('本章还没有大纲，无法校正叙事数字');
+  const original = JSON.parse(JSON.stringify(chapter0.outline));
+  const originalTitle = chapter0.title;
+  const meta0 = project.chapters.find((c) => c.n === n);
+  const originalMetaTitle = meta0?.title;
+  const memory = getMemory(project.id);
+  const check = () => validateOutlineNarrative(project, getChapter(project.id, n));
+  let issues = check().issues || [];
+  if (!issues.length) return { fixed: true, attempts: 0, outline: original, issues: [], usage: { prompt: 0, completion: 0 }, cost: 0 };
+  const attempts = Math.max(1, Math.min(3, Number(maxAttempts) || 2));
+  let usage = { prompt: 0, completion: 0 };
+  let cost = 0;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const ch = getChapter(project.id, n);
+    if (ch) { ch.outline = JSON.parse(JSON.stringify(original)); saveChapter(project.id, ch); }
+    const prior = priorRuleState(project, n, memory);
+    const labels = new Map((project.bible?.rulebook?.state || []).map((s) => [s.key, s.label || s.key]));
+    const fmt = (obj) => Object.entries(obj || {}).filter(([, v]) => v !== '' && v != null)
+      .map(([k, v]) => `${labels.get(k) || k}=${v}`).join('，');
+    const issueText = issues.map((x, i) => `${i + 1}. [${x.where}] ${x.message}`).join('\n');
+    const repairBlock = `【叙事数字校正（不是重写剧情，最高优先级）】
+写前账本：${fmt(prior.state) || '见规则卡'}
+写后账本：${fmt(original.ruleAudit?.next) || '见规则卡'}
+冲突：
+${issueText}
+
+现有大纲 JSON：
+${JSON.stringify(original, null, 2).slice(0, 9000)}
+
+要求：
+- 保留原大纲的 beat 数量、事件顺序、转折、钩子、mustInclude/mustAvoid 和人物关系；
+- 只改与规则状态数字冲突的句子（purpose / beats / themeMove / ruleOps.target / ruleOps.state）以及必要的 ruleOps/stateDelta；
+- 正文叙事中的层数、次数、金额必须和上面的写前/写后账本一致；
+- 如果剧情需要增加层数/资源，先补一条合法操作（如「补」「审」「兑」「留」）并登记，不得直接假设或重置账本；
+- 不得新增规则、人物、事件；不得删除原有 ruleOps/stateDelta；
+- 输出完整大纲 JSON，不要解释。`;
+    const prep = prepareOutline(project, n, { ruleRepairBlock: repairBlock });
+    const res = await chatJSON({
+      messages: prep.messages,
+      role: 'outliner', task: 'outline_narrative_repair',
+      ctx: { project, chapter: { n }, cast: castNames(project), extra: { attempt } },
+      temperature: 0.2,
+    });
+    account(project, res);
+    usage = addUsage(usage, res.usage);
+    cost += res.cost || 0;
+    const { outline } = applyOutline(project, n, res.data, prep.existingTitles);
+    const ruleErrors = outlineRuleErrors(project, n);
+    const narr = check();
+    if (!ruleErrors.length && narr.ok) {
+      const ch2 = getChapter(project.id, n);
+      ch2.outline.narrativeAudit = {
+        ok: true, issues: [], prior: narr.prior, next: narr.next,
+        at: nowISO(), source: '叙事数字校正',
+      };
+      saveChapter(project.id, ch2);
+      return { fixed: true, attempts: attempt, outline, issues: [], usage, cost };
+    }
+    issues = [...ruleErrors, ...(narr.issues || [])];
+  }
+
+  const ch = getChapter(project.id, n);
+  ch.outline = original;
+  ch.title = originalTitle || ch.title;
+  ch.outline.narrativeAudit = {
+    ok: false, issues, prior: priorRuleState(project, n, memory).state,
+    next: original.ruleAudit?.next || null, at: nowISO(), source: '恢复原大纲',
+  };
+  saveChapter(project.id, ch);
+  const meta = project.chapters.find((c) => c.n === n);
+  if (meta) meta.title = originalMetaTitle || meta.title;
+  return { fixed: false, attempts, outline: original, issues, usage, cost };
 }
 
 /** 把预取的大纲落到当前 project 对象；标题查重与 ruleAudit 仍走 applyOutline */

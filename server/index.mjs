@@ -25,7 +25,7 @@ import { JobRunner, buildBootstrapSteps, buildChapterSteps, buildBatchWriteSteps
 import { assembleContext, search as searchMemory, impactAnalysis, applyChronicle } from './memory.mjs';
 import { addCase, listCases, removeCase, runRegression, costReport, evaluateLocally, qualityReport } from './eval.mjs';
 import { ping } from './llm.mjs';
-import { PROVIDER_PRESETS, ROLE_LIST, allKnownModels } from './models.mjs';
+import { PROVIDER_PRESETS, ROLE_LIST, allKnownModels, fetchProviderModels } from './models.mjs';
 import { splitChapters, guessTitle, guessPremise } from './importer.mjs';
 import { buildEpub, buildDocx, buildMarkdown, buildPlain, buildPlatformPackage } from './export.mjs';
 import { PLATFORM_PROFILES, getPlatformProfile, checkPlatformExport, complianceReport, DEFAULT_SENSITIVE_WORDS } from './platforms.mjs';
@@ -311,6 +311,34 @@ async function handle(req, res, url) {
         wordsPerChapter: medianWords,
       },
     });
+  }
+
+  if (a === 'models' && b === 'fetch' && method === 'POST') {
+    const input = await body(req);
+    const cfg = getConfig();
+    const conn = (cfg.connections || []).find((c) => c.id === input.connectionId)
+      || (cfg.connections || []).find((c) => c.id === cfg.activeConnectionId)
+      || (cfg.connections || [])[0];
+    const baseUrl = input.baseUrl || conn?.baseUrl || cfg.baseUrl;
+    const provider = input.provider || conn?.provider || cfg.provider;
+    const apiKey = input.apiKey || conn?.apiKey || cfg.apiKey;
+    const headers = { ...(conn?.headers || {}), ...(input.headers || {}) };
+    if (provider === 'mock') {
+      return ok(res, { models: [{ id: 'mock-forge-1', label: 'Mock 演练模型' }], source: 'mock', baseUrl });
+    }
+    try {
+      const fetched = await fetchProviderModels({ baseUrl, apiKey, headers });
+      return ok(res, { ...fetched, baseUrl });
+    } catch (e) {
+      const preset = PROVIDER_PRESETS.find((p) => p.baseUrl === baseUrl)
+        || PROVIDER_PRESETS.find((p) => p.id === provider);
+      return ok(res, {
+        models: (preset?.models || []).map((m) => ({ id: m.id, label: m.label || m.id })),
+        source: 'preset',
+        baseUrl,
+        warning: `拉取失败，已用内置清单：${e.message}`,
+      });
+    }
   }
 
   if (a === 'models' && method === 'GET') {

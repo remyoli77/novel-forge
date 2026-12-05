@@ -920,13 +920,21 @@ async function openConfig() {
   if (!connections.some((x) => x.id === activeId)) activeId = connections[0]?.id || 'conn_default';
   const activeConn = () => connections.find((x) => x.id === activeId) || connections[0];
 
-  // 只列当前服务商的模型，避免"选了 Qwen 但请求发去 OpenAI"的错配
-  const known = () => {
+  // 只列当前接入的模型；若用户勾选过，只返回勾选项
+  const catalogFor = (conn = activeConn()) => {
     const set = new Map();
-    const p = presets.find((x) => x.id === activePresetId);
+    const p = presets.find((x) => x.baseUrl === conn?.baseUrl)
+      || presets.find((x) => x.id === activePresetId);
     if (p) for (const m of p.models) set.set(m.id, m.label || m.id);
+    for (const m of (conn?.modelCatalog || [])) if (m?.id) set.set(m.id, m.label || m.id);
     for (const m of modelList) if (m?.id) set.set(m.id, m.label || m.id);
+    for (const id of Object.values(conn?.models || {})) if (id) set.set(id, set.get(id) || id);
     return [...set.entries()];
+  };
+  const known = () => {
+    const conn = activeConn();
+    const enabled = Array.isArray(conn?.enabledModels) ? new Set(conn.enabledModels) : null;
+    return catalogFor(conn).filter(([id]) => !enabled || enabled.has(id));
   };
   let currentDefault = c.defaultModel || c.models?.writer || '';
   const fallbackMode = c.fallbackMode || (c.fallbackModel ? 'custom' : 'off');
@@ -985,9 +993,15 @@ async function openConfig() {
     </div>
 
     <div class="card mb" style="padding:14px">
-      <div class="row" style="justify-content:space-between">
-        <strong class="serif">可用模型</strong>
-        <span class="tiny muted">角色下拉从这里取；自定义模型会追加</span>
+      <div class="row" style="justify-content:space-between;gap:10px;align-items:flex-start">
+        <div>
+          <strong class="serif">可用模型</strong>
+          <div class="tiny muted" style="margin-top:2px">角色下拉只显示勾选的模型；没勾选过则使用平台内置清单。</div>
+        </div>
+        <div class="row" style="gap:6px;align-items:center">
+          <span class="tiny muted" id="cfg-model-count"></span>
+          <button class="btn sm" type="button" id="cfg-fetch-models">拉取该平台全部模型</button>
+        </div>
       </div>
       <div class="style-chips mt" id="model-chips">
         ${known().map(([id, label]) => `<span class="chip plain">${esc(label)}</span>`).join('')}
@@ -995,6 +1009,18 @@ async function openConfig() {
       <div class="row mt">
         <input class="input" id="cfg-custom" placeholder="自定义模型 id，例如 gpt-6.1-sol" />
         <button class="btn" id="cfg-add-model">添加</button>
+      </div>
+      <div id="cfg-model-catalog" class="hidden" style="margin-top:10px;border-top:1px dashed var(--line);padding-top:10px">
+        <div class="row" style="gap:6px">
+          <input class="input" id="cfg-model-filter" placeholder="筛选模型名或 id…" />
+          <button class="btn tiny" type="button" data-model-all>全选</button>
+          <button class="btn tiny ghost" type="button" data-model-none>清空</button>
+        </div>
+        <div class="col" id="cfg-model-checks" style="max-height:240px;overflow:auto;gap:4px;margin-top:8px"></div>
+        <div class="row mt" style="gap:8px;align-items:center">
+          <button class="btn sm primary" type="button" id="cfg-model-apply">应用勾选</button>
+          <span class="tiny muted" id="cfg-model-hint"></span>
+        </div>
       </div>
     </div>
 
@@ -1223,6 +1249,111 @@ async function openConfig() {
         if (dl) dl.innerHTML = known().map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
         refreshDefaultOptions();
         selectAll();
+        renderModelCatalog();
+      };
+
+      const modelMetaOf = (conn, id) => (conn.modelCatalog || []).find((x) => x.id === id) || {};
+      const updateModelCheckCount = () => {
+        const checks = $$('#cfg-model-checks input[type="checkbox"]', m);
+        const checked = checks.filter((x) => x.checked).length;
+        const countEl = $('#cfg-model-count', m);
+        if (countEl) countEl.textContent = `已勾选 ${checked}/${checks.length}`;
+        const hint = $('#cfg-model-hint', m);
+        if (hint) hint.textContent = `共 ${checks.length} 个；勾选后点「应用勾选」，再保存`;
+      };
+      const renderModelCatalog = () => {
+        const panel = $('#cfg-model-catalog', m);
+        if (!panel) return;
+        const conn = activeConn();
+        const catalog = catalogFor(conn);
+        const enabled = Array.isArray(conn.enabledModels) ? new Set(conn.enabledModels) : null;
+        const count = enabled ? [...enabled].filter((id) => catalog.some(([x]) => x === id)).length : catalog.length;
+        const countEl = $('#cfg-model-count', m);
+        if (countEl) countEl.textContent = `已勾选 ${count}/${catalog.length}`;
+        if (!(Array.isArray(conn.modelCatalog) && conn.modelCatalog.length) && !Array.isArray(conn.enabledModels)) {
+          panel.classList.add('hidden');
+          return;
+        }
+        panel.classList.remove('hidden');
+        const q = String($('#cfg-model-filter', m)?.value || '').trim().toLowerCase();
+        const checks = $('#cfg-model-checks', m);
+        if (!checks) return;
+        checks.innerHTML = catalog.map(([id, label]) => {
+          const meta = modelMetaOf(conn, id);
+          const hit = !q || id.toLowerCase().includes(q) || String(label).toLowerCase().includes(q);
+          const checked = !enabled || enabled.has(id);
+          return `<label class="row" data-model-row style="display:${hit ? 'flex' : 'none'};gap:6px;align-items:flex-start;padding:4px 2px;border-radius:6px">
+            <input type="checkbox" data-model-id="${esc(id)}" ${checked ? 'checked' : ''} style="margin-top:3px" />
+            <span style="min-width:0;line-height:1.45"><span style="font-weight:600">${esc(label)}</span>
+              <span class="tiny muted">${esc(id)}${meta.contextLength ? ` · ${fmt(meta.contextLength)} ctx` : ''}${meta.ownedBy ? ` · ${esc(meta.ownedBy)}` : ''}</span>
+            </span>
+          </label>`;
+        }).join('') || '<div class="tiny muted">没有模型；先点右上角拉取，或手动添加模型 id。</div>';
+        const hint = $('#cfg-model-hint', m);
+        if (hint) hint.textContent = q ? `筛选 ${catalog.filter(([id, label]) => id.toLowerCase().includes(q) || String(label).toLowerCase().includes(q)).length}/${catalog.length}` : `共 ${catalog.length} 个；勾选后点「应用勾选」，再保存`;
+        updateModelCheckCount();
+      };
+      const applyModelSelection = () => {
+        const conn = activeConn();
+        const ids = $$('#cfg-model-checks input[type="checkbox"]', m).filter((x) => x.checked).map((x) => x.dataset.modelId).filter(Boolean);
+        if (!ids.length) return toast('至少勾选一个模型', 'err');
+        conn.enabledModels = ids;
+        const first = ids[0];
+        if (!ids.includes(conn.defaultModel)) conn.defaultModel = first;
+        conn.models = conn.models || {};
+        for (const role of roles.map((r) => r.id)) {
+          if (conn.models[role] && !ids.includes(conn.models[role])) conn.models[role] = '';
+        }
+        currentDefault = conn.defaultModel || first;
+        const key = $('#cfg-key', m).value;
+        applyConnToForm();
+        $('#cfg-key', m).value = key;
+        renderModelCatalog();
+        toast(`已启用 ${ids.length} 个模型`);
+      };
+      const fetchModels = async () => {
+        const btn = $('#cfg-fetch-models', m);
+        const old = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '拉取中…';
+        try {
+          captureActive();
+          const conn = activeConn();
+          const key = $('#cfg-key', m).value.trim();
+          const r = await api.fetchModels({
+            connectionId: conn.id,
+            provider: conn.provider,
+            baseUrl: conn.baseUrl,
+            headers: conn.headers,
+            apiKey: key || undefined,
+          });
+          const models = (r.models || []).map((x) => ({
+            id: String(x.id || ''), label: String(x.label || x.id || ''),
+            ...(x.contextLength ? { contextLength: x.contextLength } : {}),
+            ...(x.ownedBy ? { ownedBy: x.ownedBy } : {}),
+          })).filter((x) => x.id);
+          if (!models.length) throw new Error('没有拉取到模型');
+          conn.modelCatalog = models;
+          const existing = Array.isArray(conn.enabledModels)
+            ? conn.enabledModels.filter((id) => models.some((x) => x.id === id)) : [];
+          conn.enabledModels = existing.length ? existing : models.map((x) => x.id);
+          if (!conn.enabledModels.includes(conn.defaultModel)) conn.defaultModel = conn.enabledModels[0];
+          conn.models = conn.models || {};
+          for (const role of roles.map((r) => r.id)) {
+            if (conn.models[role] && !conn.enabledModels.includes(conn.models[role])) conn.models[role] = '';
+          }
+          currentDefault = conn.defaultModel || conn.enabledModels[0];
+          const keyValue = $('#cfg-key', m).value;
+          applyConnToForm();
+          $('#cfg-key', m).value = keyValue;
+          renderModelCatalog();
+          toast(r.warning || `已拉取 ${models.length} 个模型；取消勾选不需要的，再点应用`, r.warning ? 'err' : '');
+        } catch (e) {
+          toast(e.message, 'err');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = old;
+        }
       };
 
       const captureActive = () => {
@@ -1286,6 +1417,7 @@ async function openConfig() {
         $('#cfg-writerb', m).value = conn.writerB || '';
         updateAux();
         renderConnList();
+        renderModelCatalog();
       };
       const switchConn = (id) => {
         if (!id || id === activeId) return;
@@ -1353,7 +1485,20 @@ async function openConfig() {
         $('[data-conn-add]', list)?.addEventListener('click', addConn);
       };
       renderConnList();
+      renderModelCatalog();
       $('#cfg-conn-del', m)?.addEventListener('click', deleteConn);
+      $('#cfg-fetch-models', m)?.addEventListener('click', fetchModels);
+      $('#cfg-model-filter', m)?.addEventListener('input', renderModelCatalog);
+      $('[data-model-all]', m)?.addEventListener('click', () => {
+        $$('#cfg-model-checks input[type="checkbox"]', m).forEach((x) => { x.checked = true; });
+        updateModelCheckCount();
+      });
+      $('[data-model-none]', m)?.addEventListener('click', () => {
+        $$('#cfg-model-checks input[type="checkbox"]', m).forEach((x) => { x.checked = false; });
+        updateModelCheckCount();
+      });
+      $('#cfg-model-apply', m)?.addEventListener('click', applyModelSelection);
+      $('#cfg-model-checks', m)?.addEventListener('change', updateModelCheckCount);
 
       $('#cfg-default-model', m)?.addEventListener('change', () => {
         currentDefault = $('#cfg-default-model', m).value || currentDefault;
@@ -1384,6 +1529,8 @@ async function openConfig() {
         const ids = p.models.map((x) => x.id);
         const strong = (p.models.find((x) => x.recommended) || p.models[0]).id;
         const cheap = (p.models.find((x) => x.cheap) || {}).id || ids[ids.length - 1];
+        const connNow = activeConn();
+        if (connNow) { connNow.modelCatalog = []; connNow.enabledModels = null; }
         const defaultSel = $('#cfg-default-model', m);
         if (defaultSel) { defaultSel.value = strong; currentDefault = strong; }
         refreshChips();
@@ -1404,6 +1551,8 @@ async function openConfig() {
         const id = $('#cfg-custom', m).value.trim();
         if (!id) return;
         if (!modelList.find((x) => x.id === id)) modelList.push({ id, label: id });
+        const connAdd = activeConn();
+        if (connAdd && Array.isArray(connAdd.enabledModels) && !connAdd.enabledModels.includes(id)) connAdd.enabledModels.push(id);
         $('#cfg-custom', m).value = '';
         refreshChips();
         selectAll();

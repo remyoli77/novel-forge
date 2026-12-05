@@ -3,7 +3,7 @@ import * as A from './agents.mjs';
 import { nowISO, uid, countWords, truncate } from './util.mjs';
 import { runChecks, compositeScore } from './checks.mjs';
 import { analyzeText, buildProfile } from './style.mjs';
-import { validateOutlineRules, validateOutlineRuleMath, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
+import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 
 class PauseSignal extends Error { constructor() { super('__paused__'); } }
@@ -500,6 +500,29 @@ export class JobRunner {
             this.emit('job_log', {
               projectId, jobId, level: 'warn',
               message: `第${n}章规则提示：${warnings.slice(0, 2).map((x) => x.message).join('；')}`,
+            });
+          }
+        }
+        if (project.bible?.rulebook) {
+          const narrative = validateOutlineNarrative(project, getChapter(projectId, n));
+          if (!narrative.ok) {
+            this.emit('job_log', {
+              projectId, jobId, level: 'warn',
+              message: `第${n}章发现 ${narrative.issues.length} 处叙事数字与规则账本冲突，正在先校正大纲`,
+            });
+            const repairedNarr = await A.repairOutlineNarrative(project, n, { maxAttempts: 2 });
+            outlineRepairUsage = {
+              prompt: outlineRepairUsage.prompt + (repairedNarr.usage?.prompt || 0),
+              completion: outlineRepairUsage.completion + (repairedNarr.usage?.completion || 0),
+            };
+            outlineRepairCost += repairedNarr.cost || 0;
+            saveProject(project);
+            if (!repairedNarr.fixed) {
+              throw new Error(`大纲叙事数字与账本冲突，已自动校正 ${repairedNarr.attempts} 次仍未通过：${formatRuleIssues(repairedNarr.issues || narrative.issues)}。请先到大纲页修正。`);
+            }
+            this.emit('job_log', {
+              projectId, jobId, level: 'info',
+              message: `第${n}章大纲叙事数字已按账本校正（第 ${repairedNarr.attempts} 次尝试）`,
             });
           }
         }

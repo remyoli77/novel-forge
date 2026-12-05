@@ -36,6 +36,7 @@ export const api = {
   namingPool: () => request('/naming/pool'),
   platforms: () => request('/platforms'),
   models: () => request('/models'),
+  fetchModels: (b) => request('/models/fetch', { method: 'POST', body: b }),
   systemStats: () => request('/system/stats'),
   vacuum: () => request('/system/vacuum', { method: 'POST' }),
   backup: (file) => request('/system/backup', { method: 'POST', body: { file } }),

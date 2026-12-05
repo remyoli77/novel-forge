@@ -220,11 +220,20 @@ function normalizeConnection(raw = {}, index = 0) {
   const defaultModel = String(raw.defaultModel || models.writer || DEFAULT_CONFIG.models.writer || '').trim();
   const fallbackMode = CONNECTION_MODES.has(raw.fallbackMode) ? raw.fallbackMode : (raw.fallbackModel ? 'custom' : 'off');
   const writerBMode = CONNECTION_MODES.has(raw.writerBMode) ? raw.writerBMode : (raw.writerB ? 'custom' : 'off');
-  const modelList = (Array.isArray(raw.modelList) ? raw.modelList : [])
+  const normalizeModels = (list, max = 300) => (Array.isArray(list) ? list : [])
     .map((x) => (typeof x === 'string'
       ? { id: x, label: x }
-      : { id: String(x?.id || ''), label: String(x?.label || x?.id || '') }))
-    .filter((x) => x.id).slice(0, 100);
+      : {
+          id: String(x?.id || ''), label: String(x?.label || x?.id || ''),
+          ...(x?.contextLength ? { contextLength: Number(x.contextLength) } : {}),
+          ...(x?.ownedBy ? { ownedBy: String(x.ownedBy) } : {}),
+        }))
+    .filter((x) => x.id).slice(0, max);
+  const modelList = normalizeModels(raw.modelList, 100);
+  const modelCatalog = normalizeModels(raw.modelCatalog, 300);
+  const enabledModels = Array.isArray(raw.enabledModels)
+    ? [...new Set(raw.enabledModels.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 300)
+    : null;
   let id = String(raw.id || `conn_${index + 1}`).replace(/[^\w-]/g, '').slice(0, 64);
   if (!id) id = `conn_${index + 1}`;
   return {
@@ -234,6 +243,8 @@ function normalizeConnection(raw = {}, index = 0) {
     baseUrl: String(raw.baseUrl || DEFAULT_CONFIG.baseUrl).slice(0, 300),
     headers: raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers) ? raw.headers : {},
     modelList,
+    modelCatalog,
+    enabledModels,
     models,
     defaultModel,
     fallbackMode,

@@ -140,3 +140,49 @@ export function allKnownModels(modelList = []) {
   }
   return [...seen.values()];
 }
+
+/**
+ * 拉取 OpenAI 兼容平台的 GET /models。
+ * 只返回模型元数据，不返回/记录 Key；调用方负责在失败时回退到内置清单。
+ */
+export async function fetchProviderModels({ baseUrl = '', apiKey = '', headers = {}, timeoutMs = 20000 } = {}) {
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('缺少接口地址');
+  let url;
+  try { url = new URL(`${base}/models`); } catch { throw new Error('接口地址格式不正确'); }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('接口地址必须是 http/https');
+  const auth = apiKey && !String(apiKey).startsWith('••••') ? { Authorization: `Bearer ${apiKey}` } : {};
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...(headers || {}), ...auth },
+    signal: AbortSignal.timeout(Math.max(3000, Number(timeoutMs) || 20000)),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`HTTP ${res.status}：${text.slice(0, 180)}`);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('接口返回的不是 JSON'); }
+  const raw = Array.isArray(data?.data) ? data.data
+    : Array.isArray(data?.models) ? data.models
+      : Array.isArray(data) ? data : [];
+  const seen = new Map();
+  for (const item of raw) {
+    if (!item) continue;
+    if (typeof item === 'string') {
+      if (item.trim()) seen.set(item.trim(), { id: item.trim(), label: item.trim() });
+      continue;
+    }
+    const id = String(item.id || item.model || item.name || '').trim();
+    if (!id) continue;
+    const contextLength = Number(item.context_length || item.limit?.context || item.context_window || 0) || null;
+    seen.set(id, {
+      id,
+      label: String(item.name || item.display_name || id),
+      ...(item.owned_by ? { ownedBy: String(item.owned_by) } : {}),
+      ...(contextLength ? { contextLength } : {}),
+      ...(item.description ? { description: String(item.description).slice(0, 160) } : {}),
+    });
+  }
+  const models = [...seen.values()];
+  if (!models.length) throw new Error('接口返回空模型列表');
+  return { models, count: models.length, source: 'remote' };
+}

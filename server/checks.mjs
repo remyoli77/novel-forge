@@ -1,7 +1,7 @@
 import { countWords, sentences, paragraphs, grams, minhash } from './util.mjs';
 import { composeTemplate } from './templates.mjs';
 import { analyzeText, compareStyle, rhythmFlags } from './style.mjs';
-import { validateOutlineRules, validateOutlineRuleMath } from './rulebook.mjs';
+import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative } from './rulebook.mjs';
 
 /** 确定性检查：不消耗 token，先跑这一层 */
 export function runChecks({ project, chapter, text, memory }) {
@@ -226,6 +226,15 @@ export function runChecks({ project, chapter, text, memory }) {
       type: 'rule', severity: r.level === 'error' ? 'high' : 'low',
       detail: `${r.where}：${r.message}`,
     });
+  }
+  if (chapter.outline?.ruleAudit?.prior || chapter.outline?.ruleAudit?.next) {
+    const narr = validateOutlineNarrative(project, {
+      n: chapter.n,
+      outline: { beats: [{ turn: text }], ruleAudit: chapter.outline.ruleAudit },
+    });
+    for (const r of narr.issues || []) {
+      flags.push({ type: 'narrative', severity: 'high', detail: r.message });
+    }
   }
 
   // 9.6 承诺账本：到期未兑现
