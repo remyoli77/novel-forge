@@ -407,6 +407,25 @@ export class JobRunner {
         }
         const r = await A.generateOutline(project, n);
         saveProject(project);
+        if (project.bible?.rulebook) {
+          const check = getProject(projectId);
+          const errors = [
+            ...validateOutlineRules(check, getChapter(projectId, n)).issues,
+            ...validateOutlineRuleMath(check, getChapter(projectId, n), { memory: getMemory(projectId) }).issues,
+          ].filter((x) => x.level === 'error');
+          if (errors.length) {
+            const repaired = await A.regenerateOutlineForRuleConflict(check, n, { maxAttempts: 2 });
+            if (!repaired.fixed) {
+              throw new Error(`第${n}章大纲规则冲突，已自动重建 ${repaired.attempts} 次仍未通过：${formatRuleIssues(repaired.issues || errors)}。请到大纲页点「一键按规则重建大纲」或手工修正。`);
+            }
+            r.outline = repaired.outline;
+            r.cost = (r.cost || 0) + (repaired.cost || 0);
+            r.usage = {
+              prompt: (r.usage?.prompt || 0) + (repaired.usage?.prompt || 0),
+              completion: (r.usage?.completion || 0) + (repaired.usage?.completion || 0),
+            };
+          }
+        }
         return { ...r, summary: `第${n}章大纲：${r.outline.title}`, public: { n, outline: r.outline } };
       }
       case 'outline_batch': {

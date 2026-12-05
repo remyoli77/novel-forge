@@ -7,7 +7,7 @@ import { techniqueBlock } from './techniques.mjs';
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
 import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
 import { mergeCharacters } from './importer.mjs';
-import { validateOutlineRules, validateOutlineRuleMath, priorRuleState, commitRuleState, buildRuleModel } from './rulebook.mjs';
+import { validateOutlineRules, validateOutlineRuleMath, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues } from './rulebook.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 import { outlineFingerprint, volumeFingerprint } from './chain.mjs';
 import { stylePromptBlock, antiAiBlock, analyzeText, compareStyle, findAiParagraphs, styleVarianceReport } from './style.mjs';
@@ -929,7 +929,11 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
 - 如果只是 stateDelta 数值写错，改成正确的累计值；
 - 如果 ruleOps 的操作/代价与规则卡不符，替换成规则卡允许的操作与代价；
 - 如果剧情动作本身违反公理，改成本章能合法成立的动作，保留转折、冲突与钩子；
-- 不得新增规则、例外，不得让代价凭空消失，不得重置累计状态；
+- 如果 stateDelta 有「回声审查倒计时」非零变化：必须补一条 op="审" 的 ruleOps；
+- 如果 stateDelta 有「留痕标记数」非零变化：必须补一条 op="留" 的 ruleOps；
+- 如果 stateDelta 有「队伍积分」非零变化：必须补一条 op="兑" 的 ruleOps；
+- 如果「目标刻痕剩余层数」会被扣到 0 以下：先补一条 op="补" 的 ruleOps（补刻/重刻，把层数补到足够），再执行读/擦；stateDelta 写本章净变化，不能为负；不要删除原 ruleOps 或 stateDelta；
+- 不得新增规则卡里没有的操作，不得让代价凭空消失，不得把累计状态直接重置为初值；
 - 输出完整大纲 JSON，不要解释。`;
     const prep = prepareOutline(project, n, { ruleRepairBlock: repairBlock });
     const res = await chatJSON({
@@ -1004,6 +1008,16 @@ async function mapPool(items, limit, fn) {
 }
 
 /** 批量生成大纲：有规则账本时逐章生成（后一章依赖前一章账本），否则并行 */
+
+function outlineRuleErrors(project, n) {
+  const ch = getChapter(project.id, n);
+  if (!ch?.outline) return [];
+  return [
+    ...validateOutlineRules(project, ch).issues,
+    ...validateOutlineRuleMath(project, ch, { memory: getMemory(project.id) }).issues,
+  ].filter((x) => x.level === 'error');
+}
+
 export async function generateOutlineBatch(projectId, chapters, { concurrency = 3 } = {}) {
   let project = getProject(projectId);
   if (!project) throw new Error('项目不存在');
@@ -1038,6 +1052,24 @@ export async function generateOutlineBatch(projectId, chapters, { concurrency = 
         if (applied.outline?.title) used.add(applied.outline.title);
         saveProject(project);
         project = getProject(projectId);
+        let ruleErrors = outlineRuleErrors(project, n);
+        if (ruleErrors.length) {
+          const repaired = await regenerateOutlineForRuleConflict(project, n, { maxAttempts: 2 });
+          cost += repaired.cost || 0;
+          usage = addUsage(usage, repaired.usage);
+          project = getProject(projectId);
+          if (!repaired.fixed) {
+            failed.push(`第${n}章：规则冲突 ${formatRuleIssues(repaired.issues || ruleErrors)}`);
+            continue;
+          }
+          const fixedCh = getChapter(projectId, n);
+          if (fixedCh?.title) used.add(fixedCh.title);
+          ruleErrors = outlineRuleErrors(project, n);
+        }
+        if (ruleErrors.length) {
+          failed.push(`第${n}章：规则校验未通过 ${formatRuleIssues(ruleErrors)}`);
+          continue;
+        }
         done.push(n);
       } catch (e) {
         failed.push(`第${n}章：${e.message || '失败'}`);
