@@ -487,7 +487,12 @@ function openNewProject() {
         const title = String(c?.title || '').trim();
         if (!title) return;
         const list = readRecent().filter((x) => x.title !== title);
-        list.unshift({ id: c.seedId || '', title, premise: String(c.premise || '').slice(0, 100) });
+        list.unshift({
+          id: c.seedId || '',
+          theme: String(c.theme || '').slice(0, 100),
+          title,
+          premise: String(c.premise || '').slice(0, 100),
+        });
         try { localStorage.setItem(recentKey, JSON.stringify(list.slice(0, 20))); } catch {}
       };
       const setReason = (c, extra = '') => {
@@ -534,7 +539,8 @@ function openNewProject() {
             <div class="row wrap mt" style="gap:4px">${(c.tags || []).map((t) => `<span class="chip tiny">${esc(t)}</span>`).join('')}</div>
           </button>`).join('');
         panel.style.display = '';
-        libEl.textContent = `命名库 ${r.library?.total ?? '—'}/${r.library?.max ?? 500} · ${r.fallback ? '本地兜底' : 'AI 合成'}`;
+        const themes = r.library?.themes || {};
+        libEl.textContent = `碎片 ${r.library?.total ?? '—'}/${r.library?.max ?? 500} · 主题池 ${themes.total ?? 0}（未用 ${themes.fresh ?? 0}） · ${r.fallback ? '本地兜底' : (r.fromPool ? '主题池抽取' : '碎片组合')}`;
         $$('[data-np-cand]', cardsEl).forEach((el) => el.addEventListener('click', () => applyCandidate(Number(el.dataset.npCand))));
       };
       const applyCandidate = (idx) => {
@@ -596,10 +602,14 @@ function openNewProject() {
             },
             recent: readRecent(),
           });
+          if (r.hardError) {
+            toast(r.warning || '抽题失败：没有生成可用主题卡', 'err');
+            return;
+          }
           if (!r.candidates?.length) throw new Error(r.warning || '没有生成可用候选');
           renderCards(r, mode);
           if (mode === 'full') applyCandidate(0);
-          toast(mode === 'full' ? `已抽到 ${r.candidates.length} 个候选` : (mode === 'title' ? '已生成书名候选' : '已生成设定候选'));
+          toast(r.warning || (mode === 'full' ? `已抽到 ${r.candidates.length} 个候选` : (mode === 'title' ? '已生成书名候选' : '已生成设定候选')), r.warning ? 'err' : '');
         } catch (e) {
           if (mode === 'full') {
             try {

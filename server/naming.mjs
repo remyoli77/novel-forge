@@ -1,8 +1,9 @@
 /**
- * 命名基因库（P0/P1）
- * - 活跃库上限 500 张卡；不按题材/平台做死桶，用多标签亲和度加权。
- * - 卡里存"命名骨架/意象/冲突引擎/语气/示例"，抽题时由模型语义合成，不做字符串拼接。
- * - 趋势包只提取模式，不落源书名；生成候选做相似度门禁，避免照抄。
+ * 命名基因库 / 抽题池
+ * - 基因卡只当碎片用：命名骨架、意象、语气、标签；不把卡里的旧主题句直接喂给模型。
+ * - 抽题时先按题材/平台/命名档采样碎片，再按配方跨卡组合成完整主题卡。
+ * - 主题卡先写入 naming_themes 池，再从池里随机抽；主题级去重持久化，避免只换书名/换同义词。
+ * - 活跃碎片库上限 500；主题池上限 240、已用主题 120 天过期；趋势包只提取模式，不落源书名。
  */
 import { db } from './store.mjs';
 import { uid, nowISO, shortHash } from './util.mjs';
@@ -240,6 +241,7 @@ export function namingStats() {
     total: items.length,
     max: NAMING_MAX,
     counts: namingCounts(),
+    themes: namingThemeStats(),
     updatedAt,
   };
 }
@@ -328,11 +330,10 @@ export function sampleNamingCards({ genre = '', platform = '', count = 3, recent
 function safeSeeds(cards) {
   return cards.map((c) => ({
     id: c.id,
-    theme: c.theme || '',
     shape: c.shape || '',
     motifs: c.motifs || [],
-    conflict: c.conflict || '',
     tone: c.tone || '',
+    tags: c.tags || [],
     kind: c.kind || 'gene',
   }));
 }
@@ -422,170 +423,474 @@ function fallbackCandidates(seeds, count, { mode, current, genre, platform, titl
 
 function normalizeRecent(recent = []) {
   return (Array.isArray(recent) ? recent : []).map((r) => {
-    if (typeof r === 'string') return { id: '', title: clean(r, 30), premise: '' };
+    if (typeof r === 'string') return { id: '', title: clean(r, 30), theme: '', premise: '' };
     return {
       id: clean(r?.id, 40),
+      theme: clean(r?.theme, 100),
       title: clean(r?.title, 30),
       premise: clean(r?.premise, 100),
     };
-  }).filter((r) => r.id || r.title || r.premise);
+  }).filter((r) => r.id || r.theme || r.title || r.premise);
 }
 
-/** 新建长篇：抽 3 个候选；mode=full/title/premise。 */
+/* ---------------- 主题卡池：碎片组合后的成品先入库，再随机抽 ---------------- */
+
+const THEME_POOL_MAX = 240;
+const THEME_TTL_DAYS = 120;
+
+function parseThemeRow(row) {
+  try { return { ...JSON.parse(row.data), id: row.id }; } catch { return null; }
+}
+
+export function listThemeCards() {
+  return db.prepare('SELECT id, data FROM naming_themes ORDER BY created_at DESC')
+    .all().map(parseThemeRow).filter(Boolean);
+}
+
+export function namingThemeStats() {
+  const rows = db.prepare("SELECT status, COUNT(*) AS c FROM naming_themes GROUP BY status").all();
+  const out = { total: 0, fresh: 0, used: 0 };
+  for (const r of rows) {
+    const c = Number(r.c) || 0;
+    out.total += c;
+    if (r.status === 'fresh') out.fresh += c;
+    else if (r.status === 'used') out.used += c;
+  }
+  return out;
+}
+
+export function purgeExpiredThemes() {
+  const cutoff = new Date(Date.now() - THEME_TTL_DAYS * 86400000).toISOString();
+  const r = db.prepare("DELETE FROM naming_themes WHERE COALESCE(last_used_at, '') != '' AND last_used_at < ?").run(cutoff);
+  return Number(r.changes) || 0;
+}
+
+export function trimThemePool(max = THEME_POOL_MAX) {
+  purgeExpiredThemes();
+  const rows = db.prepare(`
+    SELECT id FROM naming_themes
+    ORDER BY CASE WHEN COALESCE(last_used_at, '') = '' THEN 1 ELSE 0 END,
+             COALESCE(last_used_at, created_at) ASC
+  `).all();
+  let total = rows.length;
+  let removed = 0;
+  for (const row of rows) {
+    if (total <= max) break;
+    db.prepare('DELETE FROM naming_themes WHERE id = ?').run(row.id);
+    total--;
+    removed++;
+  }
+  return { total, removed };
+}
+
+function normalizeThemeCard(raw, { genre = '', platform = '', titleStyle = 'hybrid', seedIds = [] } = {}) {
+  const cand = normalizeCandidate(raw, { mode: 'full', current: {}, genre, platform, titleStyle });
+  if (!cand) return null;
+  const theme = clean(cand.theme, 120);
+  if (theme.length < 6) return null;
+  const now = nowISO();
+  const ids = uniq([...(Array.isArray(raw.usedSeedIds) ? raw.usedSeedIds : []), ...seedIds, raw.seedId]
+    .map((x) => clean(x, 40)).filter(Boolean)).slice(0, 8);
+  return {
+    ...cand,
+    id: clean(raw.id, 40) || uid('nt'),
+    theme,
+    genre,
+    platform,
+    titleStyle,
+    seedIds: ids,
+    recipe: Array.isArray(raw.recipe) ? raw.recipe.slice(0, 8) : [],
+    fingerprint: shortHash(normText(theme)),
+    status: 'fresh',
+    score: Math.max(0.4, Math.min(0.95, Number(raw.score) || 0.66)),
+    createdAt: now,
+    updatedAt: now,
+    lastUsedAt: '',
+    usage: 0,
+  };
+}
+
+function addThemeCards(cards = []) {
+  const existing = listThemeCards();
+  const usedThemes = existing.map((x) => x.theme).filter(Boolean);
+  const usedTitles = existing.map((x) => x.title).filter(Boolean);
+  const usedPremises = existing.map((x) => x.premise).filter(Boolean);
+  const added = [];
+  let skipped = 0;
+  for (const card of cards) {
+    if (!card) { skipped++; continue; }
+    if (tooClose(card.theme, usedThemes, 0.74)) { skipped++; continue; }
+    if (tooClose(card.title, usedTitles, 0.7)) { skipped++; continue; }
+    if (tooClose(card.premise, usedPremises, 0.58)) { skipped++; continue; }
+    db.prepare(`
+      INSERT INTO naming_themes (id, genre, platform, title_style, status, score, created_at, last_used_at, data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(card.id, card.genre || '', card.platform || '', card.titleStyle || '', card.status || 'fresh',
+      card.score, card.createdAt, card.lastUsedAt || '', JSON.stringify(card));
+    usedThemes.push(card.theme);
+    usedTitles.push(card.title);
+    usedPremises.push(card.premise);
+    added.push(card);
+  }
+  trimThemePool();
+  return { added, skipped };
+}
+
+function weightedTheme(list) {
+  const weight = (c) => Math.max(0.05, 0.35 + (Number(c.score) || 0.5) + (c.lastUsedAt ? 0 : 0.9));
+  const total = list.reduce((s, c) => s + weight(c), 0);
+  let r = Math.random() * total;
+  for (const c of list) {
+    r -= weight(c);
+    if (r <= 0) return c;
+  }
+  return list[list.length - 1];
+}
+
+/** 只读抽取；选中后由 markThemeCardsUsed 落使用记录。 */
+export function pickThemeCards({ count = 3, genre = '', platform = '', titleStyle = 'hybrid', recent = [] } = {}) {
+  purgeExpiredThemes();
+  trimThemePool();
+  const recentThemes = recent.map((r) => r.theme).filter(Boolean);
+  const recentTitles = recent.map((r) => r.title).filter(Boolean);
+  const recentPremises = recent.map((r) => r.premise).filter(Boolean);
+  const all = listThemeCards().filter((c) => {
+    if (genre && c.genre && c.genre !== genre) return false;
+    if (platform && c.platform && c.platform !== platform) return false;
+    if (titleStyle && c.titleStyle && c.titleStyle !== titleStyle) return false;
+    if (tooClose(c.theme, recentThemes, 0.74)) return false;
+    if (tooClose(c.title, recentTitles, 0.7)) return false;
+    if (tooClose(c.premise, recentPremises, 0.6)) return false;
+    return true;
+  });
+  const fresh = all.filter((c) => !c.lastUsedAt);
+  const used = all.filter((c) => c.lastUsedAt).sort((a, b) => String(a.lastUsedAt).localeCompare(String(b.lastUsedAt)));
+  const ordered = [...fresh, ...used];
+  const wishes = titleStyle === 'hybrid'
+    ? Array.from({ length: count }, (_, i) => (i % 3 === 2 ? 'short' : 'long'))
+    : [];
+  const picked = [];
+  const fits = (c) => !picked.some((p) =>
+    tooClose(c.theme, [p.theme], 0.74)
+    || tooClose(c.title, [p.title], 0.7)
+    || tooClose(c.premise, [p.premise], 0.6));
+  let available = ordered.filter(fits);
+  while (available.length && picked.length < count) {
+    const want = wishes[picked.length];
+    const typed = want
+      ? available.filter((c) => (want === 'long' ? c.title.length >= 10 : c.title.length <= 9))
+      : [];
+    const c = weightedTheme(typed.length ? typed : available);
+    picked.push(c);
+    available = available.filter((x) => x.id !== c.id && fits(x));
+  }
+  return picked;
+}
+
+export function markThemeCardsUsed(ids = []) {
+  const now = nowISO();
+  for (const id of [...new Set(ids)].filter(Boolean)) {
+    const row = db.prepare('SELECT data FROM naming_themes WHERE id = ?').get(id);
+    if (!row) continue;
+    const card = JSON.parse(row.data);
+    card.status = 'used';
+    card.lastUsedAt = now;
+    card.updatedAt = now;
+    card.usage = (Number(card.usage) || 0) + 1;
+    db.prepare('UPDATE naming_themes SET status = ?, last_used_at = ?, data = ? WHERE id = ?')
+      .run('used', now, JSON.stringify(card), id);
+  }
+}
+
+function buildRecipes(seeds, count) {
+  if (seeds.length < 3) return [];
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const a = seeds[i % seeds.length];
+    const b = seeds[(i + 1) % seeds.length];
+    const c = seeds[(i + 2) % seeds.length];
+    out.push({
+      index: i + 1,
+      seedIds: uniq([a.id, b.id, c.id]),
+      parts: [
+        { seedId: a.id, use: '意象', values: (a.motifs || []).slice(0, 2) },
+        { seedId: b.id, use: '命名骨架', values: [b.shape].filter(Boolean) },
+        { seedId: c.id, use: '语气', values: [c.tone].filter(Boolean) },
+      ],
+    });
+  }
+  return out;
+}
+
+function authError(e) {
+  return /401|403|API key|api key|authentication|unauthorized|未配置|鉴权/i.test(String(e?.message || ''));
+}
+
+
+/** 新建长篇：mode=full 走“碎片组合 → 主题卡池 → 随机抽”；title/premise 只改单个字段。 */
 export async function generateNamingCandidates({
   genre = '', platform = '', pov = '', style = [], count = 3, mode = 'full',
   current = {}, recent = [], titleStyle = 'hybrid',
 } = {}) {
   const namingStyle = titleStyleOf(titleStyle);
   const n = Math.max(1, Math.min(5, Number(count) || 3));
-  const askCount = Math.min(8, n + 4);
   const recentList = normalizeRecent(recent);
-  const seeds = sampleNamingCards({
-    genre, platform, count: Math.min(6, askCount),
-    recentIds: recentList.map((r) => r.id),
-    recentTitles: recentList.map((r) => r.title).filter(Boolean),
-  });
-  if (!seeds.length) throw new Error('命名基因库为空，请先运行种子迁移');
+  if (mode === 'full') {
+    return generateFullThemeCandidates({ n, namingStyle, genre, platform, pov, style, recentList });
+  }
+  return generateFieldCandidates({ n, namingStyle, genre, platform, pov, style, mode, current, recentList });
+}
 
+async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, style, mode, current, recentList }) {
   const existing = listNamingItems();
   const existingTitles = existing.flatMap((c) => (c.examples || []).map((e) => e.title)).filter(Boolean);
   const existingPremises = existing.flatMap((c) => (c.examples || []).map((e) => e.premise)).filter(Boolean);
-  const recentTitles = recentList.map((r) => r.title).filter(Boolean);
-  const recentPremises = recentList.map((r) => r.premise).filter(Boolean);
-  const seedThemes = seeds.map((s) => s.theme).filter(Boolean);
-
-  let res;
-  let usage = null;
-  let cost = 0;
-  try {
-    res = await chatJSON({
-      messages: namingInstantMessages({
-        genre, platform, pov, style,
-        seeds: safeSeeds(seeds),
-        recent: recentList.slice(0, 12),
-        mode,
-        current,
-        count: askCount,
-        titleStyle: namingStyle,
-      }),
-      role: 'theme', task: 'naming_instant',
-      temperature: mode === 'full' ? 0.95 : 0.82,
-      ctx: {
-        genre, platform, pov, mode, seeds: seeds.length, count: askCount, current,
-        titleStyle: namingStyle,
-        usedTitles: [...existingTitles, ...recentTitles].slice(-30),
-        extra: { seed: Date.now() },
-      },
-    });
-    usage = res.usage;
-    cost = res.cost || 0;
-  } catch (e) {
-    const fallback = fallbackCandidates(seeds, n, { mode, current, genre, platform, titleStyle: namingStyle });
-    if (fallback.length) {
-      touchNaming(seeds.map((s) => s.id));
-      return {
-        candidates: fallback, seeds: safeSeeds(seeds), fallback: true, titleStyle: namingStyle,
-        warning: `模型调用失败，已用本地基因卡兜底：${e.message}`,
-        usage: null, cost: 0, library: namingStats(),
-      };
-    }
-    throw e;
-  }
-
+  const usedTitles = [...existingTitles, ...recentList.map((r) => r.title).filter(Boolean)];
+  const usedPremises = [...existingPremises, ...recentList.map((r) => r.premise).filter(Boolean)];
   const accepted = [];
-  const usedTitles = [...existingTitles, ...recentTitles];
-  const usedPremises = [...existingPremises, ...recentPremises];
   const accept = (item) => {
     const cand = normalizeCandidate(item, { mode, current, genre, platform, titleStyle: namingStyle });
     if (!cand) return;
     if (mode !== 'premise' && tooClose(cand.title, usedTitles, 0.7)) return;
     if (mode !== 'title' && tooClose(cand.premise, usedPremises, 0.56)) return;
-    if (mode === 'full' && cand.theme && tooClose(cand.theme, seedThemes, 0.9)) return;
     if (accepted.some((x) => (mode !== 'premise' && tooClose(x.title, [cand.title], 0.72))
       || (mode !== 'title' && tooClose(x.premise, [cand.premise], 0.6)))) return;
     accepted.push(cand);
     usedTitles.push(cand.title);
     usedPremises.push(cand.premise);
   };
-  const firstRaw = Array.isArray(res.data?.candidates) ? res.data.candidates
-    : (Array.isArray(res.data?.items) ? res.data.items : []);
-  for (const item of firstRaw) {
-    accept(item);
-    if (accepted.length >= n) break;
-  }
 
-  let retryWarning = '';
-  if (accepted.length < n) {
-    const missing = n - accepted.length;
-    try {
-      const retry = await chatJSON({
-        messages: namingInstantMessages({
-          genre, platform, pov, style,
-          seeds: safeSeeds(seeds),
-          recent: recentList.slice(0, 12),
-          mode,
-          current,
-          count: Math.min(8, missing + 3),
-          titleStyle: namingStyle,
-          repair: `上一版只有 ${accepted.length} 个候选通过去重，还需要 ${missing} 个。已拒绝/已用书名：${usedTitles.slice(-12).join('、') || '（无）'}。`,
-        }),
-        role: 'theme', task: 'naming_instant',
-        temperature: mode === 'full' ? 0.95 : 0.82,
-        ctx: {
-          genre, platform, pov, mode, seeds: seeds.length, count: missing + 3, current,
-          titleStyle: namingStyle,
-          usedTitles: usedTitles.slice(-30),
-          extra: { seed: Date.now() + 1 },
-        },
-      });
-      usage = {
-        prompt: (usage?.prompt || 0) + (retry.usage?.prompt || 0),
-        completion: (usage?.completion || 0) + (retry.usage?.completion || 0),
-      };
-      cost += retry.cost || 0;
-      const retryRaw = Array.isArray(retry.data?.candidates) ? retry.data.candidates
-        : (Array.isArray(retry.data?.items) ? retry.data.items : []);
-      for (const item of retryRaw) {
-        accept(item);
-        if (accepted.length >= n) break;
-      }
-    } catch (e) {
-      retryWarning = `二次补候选失败：${e.message}`;
+  let usage = null;
+  let cost = 0;
+  let warning = '';
+  const askCount = Math.min(8, n + 3);
+  const call = async (count = askCount, repair = '') => {
+    const res = await chatJSON({
+      messages: namingInstantMessages({
+        genre, platform, pov, style, seeds: [],
+        recent: recentList.slice(0, 12),
+        mode, current, count, titleStyle: namingStyle, repair,
+      }),
+      role: 'theme', task: 'naming_instant',
+      temperature: 0.82,
+      ctx: {
+        genre, platform, pov, mode, seeds: 0, count, current,
+        titleStyle: namingStyle,
+        usedTitles: usedTitles.slice(-30),
+        extra: { seed: Date.now() },
+      },
+    });
+    usage = {
+      prompt: (usage?.prompt || 0) + (res.usage?.prompt || 0),
+      completion: (usage?.completion || 0) + (res.usage?.completion || 0),
+    };
+    cost += res.cost || 0;
+    return Array.isArray(res.data?.candidates) ? res.data.candidates
+      : (Array.isArray(res.data?.items) ? res.data.items : []);
+  };
+
+  try {
+    for (const item of await call()) {
+      accept(item);
+      if (accepted.length >= n) break;
     }
+    if (accepted.length < n) {
+      const missing = n - accepted.length;
+      try {
+        for (const item of await call(Math.min(8, missing + 3),
+          `上一版只有 ${accepted.length} 个候选通过去重，还需要 ${missing} 个。已用书名：${usedTitles.slice(-12).join('、') || '（无）'}。`)) {
+          accept(item);
+          if (accepted.length >= n) break;
+        }
+      } catch (e) { warning = `二次补候选失败：${e.message}`; }
+    }
+  } catch (e) {
+    if (authError(e)) {
+      return {
+        candidates: [], seeds: [], fallback: true, hardError: true, needsKey: true,
+        titleStyle: namingStyle,
+        warning: '未配置可用的模型 API Key，无法进行 AI 起名。请在「模型设置」填写 Key，或切换到 Mock 演练模式。',
+        usage: null, cost: 0, library: namingStats(),
+      };
+    }
+    const fallback = fallbackCandidates([], n, { mode, current, genre, platform, titleStyle: namingStyle });
+    return {
+      candidates: fallback, seeds: [], fallback: true, titleStyle: namingStyle,
+      warning: `模型调用失败，已用本地书名兜底：${e.message}`,
+      usage: null, cost: 0, library: namingStats(),
+    };
   }
 
   if (!accepted.length) {
-    const fallback = fallbackCandidates(seeds, n, { mode, current, genre, platform, titleStyle: namingStyle });
-    touchNaming(seeds.map((s) => s.id));
+    const fallback = fallbackCandidates([], n, { mode, current, genre, platform, titleStyle: namingStyle });
     return {
-      candidates: fallback, seeds: safeSeeds(seeds), fallback: true, titleStyle: namingStyle,
-      warning: '模型返回的候选都与已有库/最近使用过近，已用本地基因卡兜底',
+      candidates: fallback, seeds: [], fallback: true, titleStyle: namingStyle,
+      warning: '模型返回的候选都与已有库/最近使用过近，已用本地书名兜底',
       usage, cost, library: namingStats(),
     };
   }
 
-  // 每次调用可把候选里的抽象基因写回候选库；只收前两张，后台淘汰兜底。
-  // 只有完整候选才写回抽象基因；只换书名/设定不重复写库。
-  const genes = mode === 'full' ? accepted.map((c) => c.gene).filter(Boolean).slice(0, 2) : [];
-  if (genes.length) {
-    addNamingItems(genes, { skipTrim: true });
-    trimNamingPool();
-  }
-  touchNaming(seeds.map((s) => s.id));
-
-  const hasLong = accepted.some((c) => c.title.length >= 10);
-  const hasShort = accepted.some((c) => c.title.length <= 9);
-  const hybridMix = namingStyle !== 'hybrid' || mode !== 'full' || accepted.length < 2 || (hasLong && hasShort);
-
   return {
     candidates: accepted,
-    seeds: safeSeeds(seeds),
+    seeds: [],
     fallback: false,
     titleStyle: namingStyle,
     warning: [
       accepted.length < n ? `只筛出 ${accepted.length} 个合格候选，可再换一批` : '',
+      warning,
+    ].filter(Boolean).join('；'),
+    usage,
+    cost,
+    library: namingStats(),
+  };
+}
+
+async function generateFullThemeCandidates({ n, namingStyle, genre, platform, pov, style, recentList }) {
+  const existing = listNamingItems();
+  const existingThemes = listThemeCards().map((c) => c.theme).filter(Boolean);
+  const existingTitles = [
+    ...existing.flatMap((c) => (c.examples || []).map((e) => e.title)),
+    ...listThemeCards().map((c) => c.title),
+  ].filter(Boolean);
+  const existingPremises = listThemeCards().map((c) => c.premise).filter(Boolean);
+  const usedThemes = [...existingThemes, ...recentList.map((r) => r.theme).filter(Boolean)];
+  const usedTitles = [...existingTitles, ...recentList.map((r) => r.title).filter(Boolean)];
+  const usedPremises = [...existingPremises, ...recentList.map((r) => r.premise).filter(Boolean)];
+
+  const poolArgs = { count: n, genre, platform, titleStyle: namingStyle, recent: recentList };
+  let picked = pickThemeCards(poolArgs);
+  let freshPicked = picked.filter((c) => !c.lastUsedAt).length;
+  if (freshPicked >= n) {
+    markThemeCardsUsed(picked.map((c) => c.id));
+    return fullResult(picked, { n, namingStyle, usage: null, cost: 0, fromPool: true, warning: '' });
+  }
+
+  let usage = null;
+  let cost = 0;
+  let warning = '';
+  let lastError = null;
+  let generated = 0;
+  const allSeeds = [];
+  for (let attempt = 0; attempt < 2 && freshPicked < n; attempt++) {
+    const seeds = sampleNamingCards({
+      genre, platform, count: Math.min(8, Math.max(6, n + 3)),
+      recentIds: recentList.map((r) => r.id),
+      recentTitles: recentList.map((r) => r.title).filter(Boolean),
+    });
+    if (!seeds.length) throw new Error('命名基因库为空，请先运行种子迁移');
+    allSeeds.push(...seeds);
+    const askCount = Math.min(10, Math.max(8, n + 4));
+    const recipes = buildRecipes(seeds, askCount);
+    try {
+      const res = await chatJSON({
+        messages: namingInstantMessages({
+          genre, platform, pov, style,
+          seeds: safeSeeds(seeds),
+          recipes,
+          recent: recentList.slice(0, 12),
+          mode: 'full',
+          count: askCount,
+          titleStyle: namingStyle,
+          repair: warning
+            ? `上一轮只有 ${picked.length} 张主题卡可用。${warning} 这次必须换新的碎片组合，不要复用被筛掉的主题、书名或设定。`
+            : '',
+        }),
+        role: 'theme', task: 'naming_instant',
+        temperature: 0.95,
+        ctx: {
+          genre, platform, pov, mode: 'full', seeds: seeds.length, count: askCount,
+          current: {}, titleStyle: namingStyle, recipes,
+          usedTitles: usedTitles.slice(-30),
+          extra: { seed: Date.now() + attempt },
+        },
+      });
+      usage = {
+        prompt: (usage?.prompt || 0) + (res.usage?.prompt || 0),
+        completion: (usage?.completion || 0) + (res.usage?.completion || 0),
+      };
+      cost += res.cost || 0;
+      const raw = Array.isArray(res.data?.candidates) ? res.data.candidates
+        : (Array.isArray(res.data?.items) ? res.data.items : []);
+      const batch = [];
+      for (let i = 0; i < raw.length; i++) {
+        const card = normalizeThemeCard(raw[i], {
+          genre, platform, titleStyle: namingStyle,
+          seedIds: recipes[i]?.seedIds || [],
+        });
+        if (!card) continue;
+        if (tooClose(card.theme, usedThemes, 0.74)) continue;
+        if (tooClose(card.title, usedTitles, 0.7)) continue;
+        if (tooClose(card.premise, usedPremises, 0.58)) continue;
+        if (batch.some((x) => tooClose(card.theme, [x.theme], 0.74)
+          || tooClose(card.title, [x.title], 0.7)
+          || tooClose(card.premise, [x.premise], 0.6))) continue;
+        batch.push(card);
+        usedThemes.push(card.theme);
+        usedTitles.push(card.title);
+        usedPremises.push(card.premise);
+      }
+      if (batch.length) {
+        const added = addThemeCards(batch);
+        generated += added.added.length;
+        if (!added.added.length) warning = '模型候选与主题池过近，已全部丢弃';
+      } else {
+        warning = '模型候选都因风格、长度或去重被筛掉';
+      }
+    } catch (e) {
+      lastError = e;
+      warning = `第 ${attempt + 1} 次生成失败：${e.message}`;
+      if (authError(e)) break;
+    }
+    picked = pickThemeCards(poolArgs);
+    freshPicked = picked.filter((c) => !c.lastUsedAt).length;
+  }
+
+  picked = pickThemeCards(poolArgs);
+  if (picked.length) {
+    markThemeCardsUsed(picked.map((c) => c.id));
+    const genes = picked.map((c) => c.gene).filter(Boolean).slice(0, 2);
+    if (genes.length) {
+      addNamingItems(genes, { skipTrim: true });
+      trimNamingPool();
+    }
+    const seedIds = uniq([...picked.flatMap((c) => c.seedIds || []), ...allSeeds.map((s) => s.id)]);
+    touchNaming(seedIds);
+    return fullResult(picked, {
+      n, namingStyle, usage, cost, fromPool: true,
+      warning: [
+        picked.length < n ? `主题池只抽出 ${picked.length} 张，可再换一批` : '',
+        generated ? '' : '本次没有新增主题卡，返回的是池中未用过的卡',
+        warning,
+      ].filter(Boolean).join('；'),
+    });
+  }
+
+  return {
+    candidates: [], seeds: safeSeeds(allSeeds), fallback: true, hardError: true,
+    needsKey: authError(lastError), titleStyle: namingStyle,
+    warning: authError(lastError)
+      ? '未配置可用的模型 API Key，无法生成主题卡。请在「模型设置」填写 Key，或切换到 Mock 演练模式；本次没有用本地旧主题冒充。'
+      : `没有生成可用主题卡：${warning || lastError?.message || '模型没有返回合格候选'}`,
+    usage, cost, library: namingStats(),
+  };
+}
+
+function fullResult(candidates, { n, namingStyle, usage, cost, fromPool = false, warning = '' }) {
+  const hasLong = candidates.some((c) => c.title.length >= 10);
+  const hasShort = candidates.some((c) => c.title.length <= 9);
+  const hybridMix = namingStyle !== 'hybrid' || candidates.length < 2 || (hasLong && hasShort);
+  const reused = candidates.filter((c) => c.lastUsedAt).length;
+  return {
+    candidates,
+    seeds: [],
+    fallback: false,
+    fromPool,
+    titleStyle: namingStyle,
+    warning: [
+      candidates.length < n ? `只抽出 ${candidates.length} 个合格候选，可再换一批` : '',
+      reused ? `主题池新卡不足，其中 ${reused} 张为复用旧主题` : '',
       !hybridMix ? '混合档没凑齐「短剧长名 + 古典短名」的搭配，可再换一批' : '',
-      retryWarning,
+      warning,
     ].filter(Boolean).join('；'),
     usage,
     cost,

@@ -103,6 +103,19 @@ CREATE TABLE IF NOT EXISTS naming_patterns (
 );
 CREATE INDEX IF NOT EXISTS idx_naming_source ON naming_patterns(source, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_naming_score ON naming_patterns(score DESC, last_used_at ASC);
+CREATE TABLE IF NOT EXISTS naming_themes (
+  id TEXT PRIMARY KEY,
+  genre TEXT,
+  platform TEXT,
+  title_style TEXT,
+  status TEXT DEFAULT 'fresh',
+  score REAL DEFAULT 0.6,
+  created_at TEXT,
+  last_used_at TEXT,
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_naming_theme_pick ON naming_themes(genre, title_style, last_used_at, created_at);
+CREATE INDEX IF NOT EXISTS idx_naming_theme_used ON naming_themes(last_used_at);
 CREATE TABLE IF NOT EXISTS chapter_commits (
   project_id TEXT NOT NULL,
   id TEXT NOT NULL,

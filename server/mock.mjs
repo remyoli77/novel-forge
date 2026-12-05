@@ -805,6 +805,8 @@ export function mockJSON(task, ctx = {}) {
       const x = pick(bank, i);
       return {
         seedId: `mock_${i}`,
+        usedSeedIds: ctx.recipes?.[i]?.seedIds || [`mock_${i}`],
+        recipe: ctx.recipes?.[i]?.parts || [],
         theme: mode === 'title' ? (current.theme || x.theme) : x.theme,
         title: mode === 'premise' ? (current.title || x.title) : x.title,
         premise: mode === 'title' ? (current.premise || x.premise) : x.premise,

@@ -61,55 +61,61 @@ function titleStyleRule(titleStyle, count) {
 }
 
 export function namingInstantMessages({
-  genre = '', platform = '', pov = '', style = [], seeds = [], recent = [],
+  genre = '', platform = '', pov = '', style = [], seeds = [], recipes = [], recent = [],
   mode = 'full', current = {}, count = 5, repair = '', titleStyle = 'hybrid',
 } = {}) {
   const seedBlock = seeds.map((s, i) => `${i + 1}. seedId=${s.id}
-   主题种子：${s.theme || '—'}
    命名骨架：${s.shape || '—'}
-   意象：${(s.motifs || []).join('、') || '—'}
-   冲突引擎：${s.conflict || '—'}
-   语气：${s.tone || '—'}`).join('\n');
+   意象碎片：${(s.motifs || []).join('、') || '—'}
+   语气：${s.tone || '—'}
+   标签：${(s.tags || []).join('、') || '—'}`).join('\n');
+  const recipeBlock = recipes.length
+    ? recipes.map((r) => `候选${r.index}：${(r.parts || []).map((p) => `${p.use}=${p.seedId}`).join(' + ')}`).join('\n')
+    : '';
   const recentBlock = recent.length
-    ? recent.map((r, i) => `${i + 1}. 书名：${r.title || '—'}｜设定：${r.premise || '—'}`).join('\n')
+    ? recent.map((r, i) => `${i + 1}. 主题：${r.theme || '—'}｜书名：${r.title || '—'}｜设定：${r.premise || '—'}`).join('\n')
     : '（无）';
   const modeBlock = mode === 'title'
     ? `本轮只换书名：当前主题「${current.theme || '—'}」和当前一句话设定「${current.premise || '—'}」锁定不变。给 ${count} 个方向明显不同的书名；premise 必须原样返回当前设定。`
     : mode === 'premise'
       ? `本轮只换一句话设定：当前书名「${current.title || '—'}」和当前主题「${current.theme || '—'}」锁定不变。给 ${count} 个不同方向的设定；title 必须原样返回当前书名。`
-      : `本轮生成 ${count} 个完整候选；每个候选必须使用不同的 seedId，且核心冲突引擎不能相同。`;
+      : `本轮生成 ${count} 张完整主题卡；每张必须使用不同的碎片组合，核心冲突引擎不能相同。`;
 
   return [
-    { role: 'system', content: sys('命名基因策划') },
+    { role: 'system', content: sys('命名碎片组合师') },
     {
       role: 'user',
-      content: `你在使用一个"命名基因库"生成新书名/一句话设定，不是照抄库里的成品。
+      content: `你在做“碎片组合”，不是改写旧主题，也不是直接抽主题。
+命名库里只有命名骨架、意象碎片、语气；这里不会给你旧主题句，禁止猜旧主题，禁止复用示例书名/设定。
 
 本次约束：题材=${genre || '不限'}；平台=${platform || '不限'}；视角=${pov || '不限'}；文风=${style.join('、') || '不限'}
 ${modeBlock}
 
-命名基因（只取结构、意象、冲突、语气；不要照抄其中的主题句）：
-${seedBlock || '（没有可用基因卡）'}
-
-最近已经用过的书名/设定（禁止重复或近似，换完全不同的意象和冲突）：
+命名碎片（只是零件，不是主题；不要把它们直接拼成一句话）：
+${seedBlock || '（没有可用碎片卡）'}
+${recipeBlock ? `\n本批组合配方（每个候选必须按配方跨卡取碎片；人物、地点、时代、核心物件必须换新，不能整卡照搬）：\n${recipeBlock}\n` : ''}
+最近已经用过的主题/书名/设定（禁止重复或近似，换完全不同的意象和冲突）：
 ${recentBlock}
 
 硬性要求：
 ${mode === 'premise' ? '- 本轮 title 锁定，书名风格要求只用于理解现有书名，不要改书名。\n' : `${titleStyleRule(titleStyle, count)}\n`}- 一句话设定 20–60 字。
-- 书名和设定必须符合本次题材、平台腔调、视角与文风；种子卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
+${mode === 'full' ? `- 每个候选必须至少使用 3 张不同卡的碎片，并在 usedSeedIds 中列出；不能只改一张卡的词，也不能只替换同义词。
+- theme 是新组合出来的完整主题句：要写清“谁 + 在什么处境 + 被什么规则/关系卡住 + 付出什么代价”，不是把碎片直接拼接。
+- 候选之间 theme 的冲突引擎必须明显不同；不能三个都是同一件事换人物名。
+` : ''}- 书名和设定必须符合本次题材、平台腔调、视角与文风；碎片卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
 - 视角要落到设定里：第一人称必须能由“我”亲历；第三人称限知不能写成全知；双视角要能说清两个视角各看到什么。
 - 书名必须落在一个具体意象、物件、动作或反转上；不要用"命运/救赎/秘密/重生/逆袭/宿命/真相"这类空词。
-- 不要照抄种子卡里的主题句、示例书名或示例设定；也不要只替换同义词。
+- 不要照抄最近用过的主题/书名/设定；也不要只替换同义词。
 - 候选之间、候选与最近已用之间，核心意象和冲突引擎必须明显不同；不要三个都用同一种句式开头。
 - premise 必须写清：主角处境 + 核心冲突 + 代价/钩子；必须和书名是同一个故事。
 - reason 要说明这个名字为什么符合本次命名风格（短剧档说清钩子类型，古典档说清意象），不要泛泛夸好。
 - 如果是"只换书名"，premise 原样返回当前设定；如果是"只换一句话设定"，title 原样返回当前书名。
 - gene 是抽出来的抽象模式，不是成品：shape 写命名骨架（短剧档要能看出关系错位/身份反差/数字钩子），motifs 写可替换意象，conflict 写冲突引擎，tone 写语气；不得包含具体书名、人名、地名或专有设定。
 - 不要输出解释、不要 markdown、不要书名号。
-${repair ? `\n【上一版筛选不足】${repair}\n这次必须换新的意象、物件和冲突，不要重复被拒绝的书名或设定。\n` : ''}
+${repair ? `\n【上一版筛选不足】${repair}\n这次必须换新的碎片组合、意象和冲突，不要重复被拒绝的主题、书名或设定。\n` : ''}
 
 只输出 JSON：
-{"candidates":[{"seedId":"","theme":"新的主题句","title":"书名","premise":"一句话设定","reason":"为什么这个名字和设定咬合（1–2句）","tags":["标签"],"gene":{"shape":"命名骨架","motifs":["意象1","意象2"],"conflict":"冲突引擎","tone":"语气"}}]}`,
+{"candidates":[{"seedId":"","usedSeedIds":["seedId1","seedId2","seedId3"],"recipe":[{"seedId":"","use":"意象"}],"theme":"新组合出的完整主题句","title":"书名","premise":"一句话设定","reason":"为什么这个名字和设定咬合（1–2句）","tags":["标签"],"gene":{"shape":"命名骨架","motifs":["意象1","意象2"],"conflict":"冲突引擎","tone":"语气"}}]}`,
     },
   ];
 }

@@ -310,6 +310,26 @@ await test('短剧档提示词带长书名与钩子约束', async () => {
   assert(content.includes('我都X了，你跟我说Y'), '短剧档缺句式骨架');
 });
 
+await test('抽题提示词只给碎片和组合配方，不给完整旧主题', async () => {
+  const content = P.namingInstantMessages({
+    genre: 'xuanhuan', platform: 'fanqie', pov: 'first', style: ['fast'],
+    titleStyle: 'shortdrama', mode: 'full', count: 3,
+    seeds: [
+      { id: 's1', shape: '身份反差', motifs: ['掌门', '退婚书'], tone: '短剧' },
+      { id: 's2', shape: '数字钩子', motifs: ['三百年', '剑冢'], tone: '反讽' },
+      { id: 's3', shape: '关系错位', motifs: ['魔尊', '崽'], tone: '甜爽' },
+    ],
+    recipes: [{
+      index: 1,
+      parts: [{ seedId: 's1', use: '意象' }, { seedId: 's2', use: '命名骨架' }, { seedId: 's3', use: '语气' }],
+    }],
+  })[1].content;
+  assert(content.includes('碎片组合'), '提示词没有声明碎片组合');
+  assert(!content.includes('主题种子'), '提示词仍在传完整主题种子');
+  assert(content.includes('候选1：意象=s1 + 命名骨架=s2 + 语气=s3'), '提示词缺组合配方');
+  assert(content.includes('至少使用 3 张不同卡'), '提示词缺跨卡组合约束');
+});
+
 
 await test('近重复候选被拦住', async () => {
   const before = N.namingStats().total;
@@ -350,6 +370,23 @@ await test('混合档同时给出长短书名', async () => {
   const lens = r.candidates.map((c) => c.title.length);
   assert(lens.some((n) => n >= 10), `混合档缺长书名：${lens.join('/')}`);
   assert(lens.some((n) => n <= 9), `混合档缺古典短书名：${lens.join('/')}`);
+});
+
+await test('主题池：生成后入库，下一批优先抽未用主题且不重复', async () => {
+  store.saveConfig({ provider: 'mock' });
+  store.db.prepare('DELETE FROM naming_themes').run();
+  store.db.prepare("DELETE FROM naming_patterns WHERE source = 'llm'").run();
+  const first = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'fanqie', count: 3, titleStyle: 'shortdrama' });
+  assert(first.candidates.length === 3, `首批候选数=${first.candidates.length}`);
+  assert((first.library?.themes?.total || 0) >= 6, `首批生成后主题池=${first.library?.themes?.total}`);
+  const recent = first.candidates.map((c) => ({ theme: c.theme, title: c.title, premise: c.premise }));
+  const second = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'fanqie', count: 3, titleStyle: 'shortdrama', recent });
+  assert(second.candidates.length === 3, `第二批候选数=${second.candidates.length}`);
+  const firstTitles = new Set(first.candidates.map((c) => c.title));
+  const firstThemes = new Set(first.candidates.map((c) => c.theme));
+  assert(second.candidates.every((c) => !firstTitles.has(c.title)), '第二批复用了第一批书名');
+  assert(second.candidates.every((c) => !firstThemes.has(c.theme)), '第二批复用了第一批主题');
+  assert(second.candidates.every((c) => c.title.length >= 10 && c.title.length <= 24), '第二批短剧书名越界');
 });
 
 
