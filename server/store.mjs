@@ -221,13 +221,28 @@ function normalizeConnection(raw = {}, index = 0) {
   const fallbackMode = CONNECTION_MODES.has(raw.fallbackMode) ? raw.fallbackMode : (raw.fallbackModel ? 'custom' : 'off');
   const writerBMode = CONNECTION_MODES.has(raw.writerBMode) ? raw.writerBMode : (raw.writerB ? 'custom' : 'off');
   const normalizeModels = (list, max = 300) => (Array.isArray(list) ? list : [])
-    .map((x) => (typeof x === 'string'
-      ? { id: x, label: x }
-      : {
-          id: String(x?.id || ''), label: String(x?.label || x?.id || ''),
-          ...(x?.contextLength ? { contextLength: Number(x.contextLength) } : {}),
-          ...(x?.ownedBy ? { ownedBy: String(x.ownedBy) } : {}),
-        }))
+    .map((x) => {
+      if (typeof x === 'string') return { id: x, label: x };
+      const pin = Number(x?.pricing?.inputPerM);
+      const pout = Number(x?.pricing?.outputPerM);
+      return {
+        id: String(x?.id || ''), label: String(x?.label || x?.id || ''),
+        ...(x?.contextLength ? { contextLength: Number(x.contextLength) } : {}),
+        ...(x?.ownedBy ? { ownedBy: String(x.ownedBy) } : {}),
+        ...(x?.description ? { description: String(x.description).slice(0, 160) } : {}),
+        ...(Number.isFinite(pin) || Number.isFinite(pout)
+          ? {
+              pricing: {
+                ...(Number.isFinite(pin) ? { inputPerM: pin } : {}),
+                ...(Number.isFinite(pout) ? { outputPerM: pout } : {}),
+                currency: String(x?.pricing?.currency || 'USD'),
+              },
+            }
+          : {}),
+        ...(x?.free === true ? { free: true } : {}),
+        ...(x?.freeSource ? { freeSource: String(x.freeSource).slice(0, 16) } : {}),
+      };
+    })
     .filter((x) => x.id).slice(0, max);
   const modelList = normalizeModels(raw.modelList, 100);
   const modelCatalog = normalizeModels(raw.modelCatalog, 300);

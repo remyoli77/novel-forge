@@ -45,7 +45,7 @@ export const PROVIDER_PRESETS = [
       { id: 'GLM-5.3-Flash', label: 'GLM-5.3 Flash', note: '原生多模态、快速' },
       { id: 'GLM-5.2', label: 'GLM-5.2' },
       { id: 'GLM-4.5-Air', label: 'GLM-4.5 Air', note: '轻量' },
-      { id: 'GLM-4.7-Flash', label: 'GLM-4.7 Flash', note: '免费档', cheap: true },
+      { id: 'GLM-4.7-Flash', label: 'GLM-4.7 Flash', note: '免费档', cheap: true, free: true },
     ],
   },
   {
@@ -107,10 +107,10 @@ export const PROVIDER_PRESETS = [
     pricing: { inputPerM: 0, outputPerM: 0 },
     note: '本地模型不产生 API 费用；首次需 ollama pull',
     models: [
-      { id: 'qwen3.5:27b', label: 'Qwen3.5 27B', note: '本地写作推荐', recommended: true },
-      { id: 'qwen3.5:9b', label: 'Qwen3.5 9B', note: '轻量', cheap: true },
-      { id: 'gemma4:12b', label: 'Gemma4 12B' },
-      { id: 'gpt-oss:20b', label: 'GPT-OSS 20B' },
+      { id: 'qwen3.5:27b', label: 'Qwen3.5 27B', note: '本地写作推荐', recommended: true, free: true },
+      { id: 'qwen3.5:9b', label: 'Qwen3.5 9B', note: '轻量 · 本地', cheap: true, free: true },
+      { id: 'gemma4:12b', label: 'Gemma4 12B', note: '本地', free: true },
+      { id: 'gpt-oss:20b', label: 'GPT-OSS 20B', note: '本地', free: true },
     ],
   },
 ];
@@ -141,6 +141,62 @@ export function allKnownModels(modelList = []) {
   return [...seen.values()];
 }
 
+const toNumber = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** 统一成“每百万 token 美元”；部分平台（OpenRouter 等）返回的是每 token 单价。 */
+const roundPrice = (n) => Math.round(n * 1e6) / 1e6;
+const toPerMillion = (v, perToken = false) => {
+  if (v === null) return null;
+  if (v === 0) return 0;
+  if (perToken || (v > 0 && v < 0.01)) return roundPrice(v * 1e6);
+  return roundPrice(v);
+};
+
+/**
+ * 从常见 /models 返回结构中提取单价：
+ * - OpenCode：cost.text.input.price / cost.text.output.price（每百万）
+ * - OpenRouter：pricing.prompt / pricing.completion（每 token）
+ * - 其他兼容层：pricing.input(PerM) / input_price 等
+ */
+function readModelPricing(item = {}) {
+  const textCost = item?.cost?.text;
+  if (textCost) {
+    const inputPerM = toPerMillion(toNumber(textCost?.input?.price));
+    const outputPerM = toPerMillion(toNumber(textCost?.output?.price));
+    if (inputPerM !== null || outputPerM !== null) {
+      return { inputPerM, outputPerM, currency: 'USD' };
+    }
+  }
+  const p = item?.pricing;
+  if (p && typeof p === 'object') {
+    const inputPerM = p.prompt !== undefined
+      ? toPerMillion(toNumber(p.prompt), true)
+      : toPerMillion(toNumber(p.inputPerM ?? p.input_per_m ?? p.input));
+    const outputPerM = p.completion !== undefined
+      ? toPerMillion(toNumber(p.completion), true)
+      : toPerMillion(toNumber(p.outputPerM ?? p.output_per_m ?? p.output));
+    if (inputPerM !== null || outputPerM !== null) {
+      return { inputPerM, outputPerM, currency: String(p.currency || 'USD') };
+    }
+  }
+  const inputPerM = toPerMillion(toNumber(item?.inputPerM ?? item?.input_per_m ?? item?.input_price));
+  const outputPerM = toPerMillion(toNumber(item?.outputPerM ?? item?.output_per_m ?? item?.output_price));
+  if (inputPerM !== null || outputPerM !== null) return { inputPerM, outputPerM, currency: 'USD' };
+  return null;
+}
+
+function modelFreeFlag(item = {}, id = '', label = '') {
+  if (item?.free === true || item?.is_free === true || item?.isFree === true
+    || String(item?.tier || '').toLowerCase() === 'free'
+    || String(item?.access || '').toLowerCase() === 'free') return 'flag';
+  if (/\bfree\b/i.test(`${id} ${label}`) || /免费/.test(`${id} ${label}`)) return 'name';
+  return '';
+}
+
 /**
  * 拉取 OpenAI 兼容平台的 GET /models。
  * 只返回模型元数据，不返回/记录 Key；调用方负责在失败时回退到内置清单。
@@ -168,18 +224,27 @@ export async function fetchProviderModels({ baseUrl = '', apiKey = '', headers =
   for (const item of raw) {
     if (!item) continue;
     if (typeof item === 'string') {
-      if (item.trim()) seen.set(item.trim(), { id: item.trim(), label: item.trim() });
+      const id = item.trim();
+      if (!id) continue;
+      const freeSource = modelFreeFlag({}, id, id);
+      seen.set(id, { id, label: id, ...(freeSource ? { free: true, freeSource } : {}) });
       continue;
     }
     const id = String(item.id || item.model || item.name || '').trim();
     if (!id) continue;
+    const label = String(item.name || item.display_name || id);
     const contextLength = Number(item.context_length || item.limit?.context || item.context_window || 0) || null;
+    const pricing = readModelPricing(item);
+    const freeSource = modelFreeFlag(item, id, label)
+      || (pricing && pricing.inputPerM === 0 && pricing.outputPerM === 0 ? 'price' : '');
     seen.set(id, {
       id,
-      label: String(item.name || item.display_name || id),
+      label,
       ...(item.owned_by ? { ownedBy: String(item.owned_by) } : {}),
       ...(contextLength ? { contextLength } : {}),
       ...(item.description ? { description: String(item.description).slice(0, 160) } : {}),
+      ...(pricing ? { pricing } : {}),
+      ...(freeSource ? { free: true, freeSource } : {}),
     });
   }
   const models = [...seen.values()];

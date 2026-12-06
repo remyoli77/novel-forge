@@ -5,6 +5,7 @@
  * 运行：npm test
  */
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,6 +26,7 @@ const { runChecks } = await importFile('server/checks.mjs');
 const { validateOutlineContinuity } = await importFile('server/continuity.mjs');
 const N = await importFile('server/naming.mjs');
 const M = await importFile('server/memory.mjs');
+const ModelMod = await importFile('server/models.mjs');
 
 let passed = 0;
 let failed = 0;
@@ -508,6 +510,59 @@ await test('主题池：生成后入库，下一批优先抽未用主题且不�
   assert(second.candidates.every((c) => c.title.length >= 10 && c.title.length <= 24), '第二批短剧书名越界');
 });
 
+
+await test('平台模型拉取：识别免费、参考价与每 token 换算', async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      data: [
+        { id: 'zero-model', name: 'Zero Model', cost: { text: { input: { price: 0 }, output: { price: 0 } } }, limit: { context: 128000 } },
+        { id: 'paid-model', name: 'Paid Model', cost: { text: { input: { price: 0.15 }, output: { price: 0.6 } } } },
+        { id: 'openrouter/paid', name: 'OpenRouter Paid', pricing: { prompt: '0.000002', completion: '0.000008' } },
+        { id: 'stealth/glyph-cluster:free', name: 'Glyph Cluster' },
+        { id: 'flag-free', name: 'Flag Free', free: true },
+      ],
+    }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const r = await ModelMod.fetchProviderModels({ baseUrl: `http://127.0.0.1:${port}/v1` });
+    const byId = Object.fromEntries(r.models.map((m) => [m.id, m]));
+    assert(r.count === 5, `模型数=${r.count}`);
+    assert(byId['zero-model'].free === true && byId['zero-model'].freeSource === 'price', '零价模型未标免费');
+    assert(byId['zero-model'].contextLength === 128000, '上下文长度丢失');
+    assert(byId['paid-model'].free !== true, '收费模型被误标免费');
+    assert(byId['paid-model'].pricing.inputPerM === 0.15 && byId['paid-model'].pricing.outputPerM === 0.6, '每百万价格解析错误');
+    assert(byId['openrouter/paid'].pricing.inputPerM === 2 && byId['openrouter/paid'].pricing.outputPerM === 8, `每 token 换算错误：${JSON.stringify(byId['openrouter/paid'].pricing)}`);
+    assert(byId['stealth/glyph-cluster:free'].free === true && byId['stealth/glyph-cluster:free'].freeSource === 'name', ':free 模型未识别');
+    assert(byId['flag-free'].free === true && byId['flag-free'].freeSource === 'flag', 'free 标志未识别');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+await test('模型目录持久化保留免费标记与价格', async () => {
+  store.saveConfig({
+    provider: 'mock',
+    connections: [{
+      id: 'conn_free_test', name: '免费测试接入', provider: 'mock', baseUrl: 'http://127.0.0.1:9999/v1',
+      modelCatalog: [
+        { id: 'zero-model', label: 'Zero Model', free: true, freeSource: 'price', pricing: { inputPerM: 0, outputPerM: 0, currency: 'USD' } },
+        { id: 'paid-model', label: 'Paid Model', pricing: { inputPerM: 0.15, outputPerM: 0.6, currency: 'USD' } },
+      ],
+      enabledModels: ['zero-model', 'paid-model'],
+    }],
+    activeConnectionId: 'conn_free_test',
+  });
+  const conn = (store.getConfig().connections || []).find((c) => c.id === 'conn_free_test');
+  assert(conn, '接入未保存');
+  const zero = conn.modelCatalog.find((m) => m.id === 'zero-model');
+  const paid = conn.modelCatalog.find((m) => m.id === 'paid-model');
+  assert(zero?.free === true && zero?.freeSource === 'price', '免费标记未持久化');
+  assert(zero?.pricing?.inputPerM === 0 && zero?.pricing?.outputPerM === 0, '零价未持久化');
+  assert(paid?.pricing?.inputPerM === 0.15 && paid?.pricing?.outputPerM === 0.6, '价格未持久化');
+});
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

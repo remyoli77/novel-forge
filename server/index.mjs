@@ -333,7 +333,11 @@ async function handle(req, res, url) {
       const preset = PROVIDER_PRESETS.find((p) => p.baseUrl === baseUrl)
         || PROVIDER_PRESETS.find((p) => p.id === provider);
       return ok(res, {
-        models: (preset?.models || []).map((m) => ({ id: m.id, label: m.label || m.id })),
+        models: (preset?.models || []).map((m) => ({
+          id: m.id, label: m.label || m.id,
+          ...(m.note ? { description: m.note } : {}),
+          ...(m.free ? { free: true, freeSource: 'preset' } : {}),
+        })),
         source: 'preset',
         baseUrl,
         warning: `拉取失败，已用内置清单：${e.message}`,
