@@ -10,6 +10,7 @@ const TABS = [
   ['foreshadows', '伏笔'],
   ['promises', '承诺账本'],
   ['facts', '事实账本'],
+  ['relations', '关系图谱'],
 ];
 
 export function render(root) {
@@ -43,6 +44,7 @@ function bodyHtml(m) {
   if (S.canonTab === 'locations') return locationsHtml(m);
   if (S.canonTab === 'promises') return promisesHtml(m);
   if (S.canonTab === 'facts') return factsHtml(m);
+  if (S.canonTab === 'relations') return relationsHtml(m);
   return foreshadowHtml(m);
 }
 
@@ -134,6 +136,26 @@ function factsHtml(m) {
     <div class="section-head" style="margin-top:8px"><h2 style="font-size:14px">生效中（${active.length}）</h2></div>
     <div class="canon-list">${active.length ? active.map(row).join('') : '<div class="small muted">暂无</div>'}</div>
     <div class="section-head" style="margin-top:18px"><h2 style="font-size:14px">已失效（${retired.length}）</h2></div>
+    <div class="canon-list">${retired.length ? retired.map(row).join('') : '<div class="small muted">暂无</div>'}</div>`;
+}
+
+
+function relationsHtml(m) {
+  const list = m.relations || [];
+  const active = list.filter((r) => !r.retiredChapter || r.status === 'active');
+  const retired = list.filter((r) => r.retiredChapter || r.status === 'retired');
+  const row = (r) => `<div class="canon-item">
+    <div class="ci-head">
+      <span class="ci-title">${esc(r.from)} → ${esc(r.to)}</span>
+      <span class="chip plain tiny">${esc(r.type || '关系')}</span>
+      <span class="tiny muted" style="margin-left:auto">第${r.chapter || '?'}章${r.retiredChapter ? ` · 第${r.retiredChapter}章结束` : ''}</span>
+    </div>
+    ${r.note ? `<div class="ci-body">${esc(r.note)}</div>` : ''}
+  </div>`;
+  return `<div class="small muted mb">关系由编年史官在定稿后抽取；只记录正文明确发生的关系变化，生成正文时会按“已发生关系”注入。</div>
+    <div class="section-head" style="margin-top:8px"><h2 style="font-size:14px">生效中（${active.length}）</h2></div>
+    <div class="canon-list">${active.length ? active.map(row).join('') : '<div class="small muted">暂无</div>'}</div>
+    <div class="section-head" style="margin-top:18px"><h2 style="font-size:14px">已结束（${retired.length}）</h2></div>
     <div class="canon-list">${retired.length ? retired.map(row).join('') : '<div class="small muted">暂无</div>'}</div>`;
 }
 

@@ -202,7 +202,20 @@ export function characterStateAt(character, memory, n) {
   const name = character?.name;
   if (!name) return { state: character?.state || {}, via: 'latest', asOf: n };
   const all = (memory?.facts || []).filter((f) => f.subject === name);
-  if (!all.length) return { state: character?.state || {}, via: 'latest', asOf: n };
+  const rels = (memory?.relations || []).filter((r) =>
+    (r.from === name || r.to === name)
+    && Number(r.chapter || 0) <= n
+    && (!r.retiredChapter || Number(r.retiredChapter) > n));
+  const relState = rels.map((r) => {
+    const other = r.from === name ? r.to : r.from;
+    const dir = r.from === name ? '→' : '←';
+    return `${dir}${other} ${r.type || '关系'}${r.note ? `（${r.note}）` : ''}`;
+  });
+  if (!all.length) {
+    const base = { ...(character?.state || {}) };
+    if (relState.length) base.relations = relState;
+    return { state: base, via: relState.length ? 'relations' : 'latest', asOf: n };
+  }
   const facts = all.filter((f) => factActiveAt(f, n)).sort((a, b) => Number(a.chapter) - Number(b.chapter));
   const future = all.some((f) => Number(f.chapter) >= n);
   const out = {};
@@ -224,6 +237,7 @@ export function characterStateAt(character, memory, n) {
   if (holding.length) out.holding = [...new Set(holding)].join('、');
   if (relationships.length) out.relationships = [...new Set(relationships)];
   if (knows.length) out.knows = [...new Set(knows)];
+  if (relState.length) out.relations = relState;
   return { state: out, via: Object.keys(out).length ? 'facts' : (future ? 'none' : 'latest'), asOf: n };
 }
 
@@ -238,6 +252,7 @@ export function characterCard(c, { compact = false, memory = null, asOf = 0 } = 
     st.condition ? `状态:${st.condition}` : '',
     st.holding ? `持有:${st.holding}` : '',
     st.knows?.length ? `已知:${st.knows.slice(-4).join('、')}` : '',
+    st.relations?.length ? `关系图:${st.relations.slice(-4).join('；')}` : '',
   ].filter(Boolean).join('；');
   if (compact) {
     return `· ${c.name}（${c.role || '角色'}）：想要${c.desire || '—'}；缺陷${c.flaw || '—'}；口吻${c.voice || '—'}${stateBits ? `；${stateBits}` : ''}`;
@@ -403,6 +418,38 @@ export function compactMemoryBlock(project, memory, chapter, castNames = new Set
   return parts.join('\n');
 }
 
+
+/** 三层知识边界：作者真相 / 读者已知 / 角色已知，防止角色未卜先知。 */
+export function knowledgeBoundaryBlock(project, memory, chapter, castNames = new Set()) {
+  const n = Number(chapter?.n) || 1;
+  const bible = project?.bible || {};
+  const secrets = [];
+  if (bible.protagonist?.secret) secrets.push({ who: bible.protagonist.name || '主角', text: bible.protagonist.secret });
+  for (const c of bible.cast || []) if (c?.secret) secrets.push({ who: c.name || '配角', text: c.secret });
+  for (const s of bible.secrets || []) if (s) secrets.push({ who: '设定', text: String(s) });
+  const allFacts = (memory?.facts || []).filter((f) => f.status === 'active');
+  const futureFacts = allFacts.filter((f) => Number(f.chapter || 0) > n);
+  const readerFacts = allFacts.filter((f) => Number(f.chapter || 0) < n && factActiveAt(f, n));
+  const chars = (memory?.characters || []).filter((c) => castNames.has(c.name));
+  const lines = ['【知识边界（硬约束）】'];
+  lines.push(`作者真相（只有你知道；不能直接让角色知道，也不能借旁白提前说破）：${secrets.length ? secrets.slice(0, 4).map((s) => `【${s.who}】${truncate(s.text, 40, true)}`).join('；') : '无额外秘密'}${futureFacts.length ? `；另有 ${futureFacts.length} 条未来事实未发生，禁止提前使用` : ''}`);
+  lines.push(`读者已知（截至第${n - 1}章，正文可以引用）：${readerFacts.length ? readerFacts.slice(-10).map((f) => `${f.subject}${f.predicate}=${truncate(f.object, 24, true)}`).join('；') : '（暂无已揭示事实）'}`);
+  for (const c of chars.slice(0, 6)) {
+    const st = characterStateAt(c, memory, n).state;
+    const knows = st.knows?.length ? st.knows.slice(-6).join('、') : '（未登记已知信息）';
+    lines.push(`角色【${c.name}】已知：${knows}`);
+  }
+  const rels = (memory?.relations || []).filter((r) =>
+    (castNames.has(r.from) || castNames.has(r.to))
+    && Number(r.chapter || 0) < n
+    && (!r.retiredChapter || Number(r.retiredChapter) > n));
+  if (rels.length) lines.push(`已发生关系：${rels.slice(-8).map((r) => `${r.from}→${r.to} ${r.type || '关系'}${r.note ? `（${truncate(r.note, 20, true)}）` : ''}`).join('；')}`);
+  const events = (memory?.timeline || []).filter((e) => Number(e.chapter || 0) < n).slice(-6);
+  if (events.length) lines.push(`已发生事件：${events.map((e) => `第${e.chapter}章 ${truncate(e.event || '', 26, true)}${e.effect ? `→${truncate(e.effect, 20, true)}` : ''}`).join('；')}`);
+  lines.push('写作纪律：角色只能依据自己的「已知」行动和说话；作者真相、未来事实、其他角色的秘密，未在本章之前揭示的，不得由角色直接说出，也不能用旁白替读者提前揭晓。');
+  return lines.join('\n');
+}
+
 export function assembleContext({ project, memory, chapter, materials = [], config, extraInstruction }) {
   const tpl = composeTemplate(project);
   const blocks = [];
@@ -456,6 +503,8 @@ export function assembleContext({ project, memory, chapter, materials = [], conf
 
   // 在场人物：大纲里出现的角色
   const castNames = new Set([...(chapter.outline?.cast || []), ...(chapter.outline?.beats || []).map((b) => b.pov)].filter(Boolean));
+  const kb = knowledgeBoundaryBlock(project, memory, chapter, castNames);
+  if (kb) blocks.push(block('知识边界（作者真相 / 读者已知 / 角色已知）', kb, 95));
   if (compact) {
     const cm = compactMemoryBlock(project, memory, chapter, castNames);
     if (cm) blocks.push(block('压缩记忆（长书模式，约 800–1200 token）', cm, 92));
@@ -714,6 +763,38 @@ export function applyChronicle(memory, data, chapter) {
       mem.facts.push({
         id: uid('fct'), subject, predicate, object, chapter,
         status: 'active', retiredChapter: null, createdAt: nowISO(),
+      });
+    }
+  }
+
+  // 关系图谱：本章新建立/改变/结束的关系
+  mem.relations = (mem.relations || []).filter((r) => !(r.chapter === n && r.source === 'chronicle'));
+  for (const r of data.relationsRetire || []) {
+    if (!r?.from || !r?.to) continue;
+    for (const rel of mem.relations) {
+      if (rel.status !== 'active') continue;
+      if (rel.from !== r.from || rel.to !== r.to) continue;
+      if (r.type && rel.type !== r.type) continue;
+      rel.status = 'retired';
+      rel.retiredChapter = n;
+    }
+  }
+  for (const r of data.relationsAdd || []) {
+    if (!r?.from || !r?.to) continue;
+    const from = String(r.from).trim();
+    const to = String(r.to).trim();
+    if (!from || !to || from === to) continue;
+    const type = String(r.type || '关系').trim().slice(0, 20) || '关系';
+    const note = String(r.note || '').trim().slice(0, 120);
+    const exists = mem.relations.find((x) => x.status === 'active' && x.from === from && x.to === to && x.type === type);
+    if (exists) {
+      exists.note = note || exists.note;
+      exists.chapter = n;
+      exists.updatedAt = nowISO();
+    } else {
+      mem.relations.push({
+        id: uid('rel'), from, to, type, note, chapter: n,
+        status: 'active', retiredChapter: null, source: 'chronicle', createdAt: nowISO(),
       });
     }
   }

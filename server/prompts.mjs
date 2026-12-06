@@ -588,7 +588,7 @@ ${lastText}
 
 /* ---------------- 6. 审校 ---------------- */
 
-export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
+export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
   return [
     { role: 'system', content: sys('审校（主审 + 挑刺）') },
     {
@@ -602,6 +602,9 @@ ${characterBlock}
 ${factBlock ? `【事实账本（硬约束）】
 ${factBlock}
 ` : ''}
+${knowledgeBlock ? `【知识边界】
+${knowledgeBlock}
+` : ''}
 ${styleBlock ? `${styleBlock}
 ` : ''}
 ${authorBlock ? `${authorBlock}
@@ -610,6 +613,8 @@ ${templateBlock}
 
 【本章大纲】
 ${JSON.stringify(chapter.outline || {}, null, 2)}
+
+知识边界是硬约束：角色不能未卜先知，不能说出自己不知道的秘密；重点挑这类硬伤。
 
 【确定性检查已发现】
 ${deterministic.length ? deterministic.map((d) => `- [${d.type}] ${d.detail}`).join('\n') : '（无）'}
@@ -634,6 +639,7 @@ theme 主题落地（是否通过选择/代价/母题推进，而不是角色说
 
 issues 只列真正需要改的，每条必须给出原文引用 quote（必须是正文里连续出现的一段，10–60 字）、问题 why、修法 fix（具体到怎么改，不要"加强描写"）。
 逐个 beat 检查是否真的写进正文：漏写、替写、顺序错乱都要作为 instruction issue 报出来。
+知识边界检查：角色只能使用自己的「已知」；如果角色说出/利用了其已知之外的信息（作者真相、未来事实、其他角色秘密），报 character 或 coherence high；旁白提前揭晓读者未知的真相，同样报 issue。
 检查 AI 腔：仿佛/犹如/一丝/微微/轻轻/淡淡/似乎/不由得/不禁、"不是X而是Y"、"那一刻意识到"、直接写情绪；命中时按 style issue 报出并给出具体改法。
 ${project?.bible?.themeCard ? `
 【主题检查】
@@ -775,6 +781,8 @@ ${text}
 - canonAdd：本章新确立的、之前没有的设定（地点/物品/组织/规则/术语），没有就返回空数组。
 - foreshadowAdd：本章新埋的伏笔（clue 具体到可回收的物件或话）。
 - timelineAdd：本章发生的、有明确时间关系的事件。
+- relationsAdd：本章明确建立或改变的人物关系，from/to 用正文角色名，type 用师徒/敌对/合作/亲属/上下级/暧昧/债务等短词，note 写这次关系变化的具体依据；没有就留空数组。
+- relationsRetire：本章明确破裂、结束或失效的旧关系，写 from/to/type；没有就留空数组。
 - factsAdd：本章明确改变/确立的"事实"，用于后续一致性审计。subject 用正文里的角色/物品/组织名；predicate 只能用 生死/位置/持有/关系/身份/知情/状态/年龄/职业/阵营/职位；object 写短结论（如"死亡""在城西旧宅""持有旧印""知道掌柜身份"）。
 - factsRetire：本章明确失效的旧事实（丢失物品、离开某地、死亡、秘密公开等），写 subject + predicate + object。
 - promises：本章产生的承诺/欠账，以及本章兑现或违背的旧承诺。
@@ -792,6 +800,8 @@ ${text}
  "foreshadowAdd":[{"clue":"","plantedCh":1,"dueCh":9}],
  "promises":[{"action":"open|pay|break","kind":"goal|relationship|debt|foreshadow","text":"","dueCh":9,"cost":""}],
  "timelineAdd":[{"storyTime":"第三日夜","event":"","cause":"","effect":""}],
+ "relationsAdd":[{"from":"林砚","to":"沈岚","type":"合作","note":"共同查账后暂时结盟"}],
+ "relationsRetire":[{"from":"林砚","to":"老周","type":"师徒"}],
  "factsAdd":[{"subject":"林砚","predicate":"位置","object":"城西旧宅"}],
  "factsRetire":[{"subject":"林砚","predicate":"持有","object":"旧印"}]}
 只输出 JSON。`,
@@ -823,7 +833,7 @@ export function driftMessages({ project, volumeGoal, mainline, summary }) {
 
 /* ---------------- 10. 对抗审（专门挑刺） ---------------- */
 
-export function adversaryMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', templateBlock, deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
+export function adversaryMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
   return [
     { role: 'system', content: sys('对抗审稿人。你的唯一目标是找出会让读者弃书的问题，不要礼貌，不要凑数。') },
     {
@@ -836,6 +846,9 @@ ${characterBlock}
 
 ${factBlock ? `【事实账本（硬约束）】
 ${factBlock}
+` : ''}
+${knowledgeBlock ? `【知识边界】
+${knowledgeBlock}
 ` : ''}
 ${authorBlock ? `${authorBlock}
 ` : ''}

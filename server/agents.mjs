@@ -2,7 +2,7 @@ import { chat, chatJSON, addUsage } from './llm.mjs';
 import { getConfig, getChapter, saveChapter, getMemory, saveMemory, getMaterials, settingsFingerprint, getProject, saveProject, addChapterCommit, listThemePool, addThemePoolItems, resolveRoleModel, resolveAuxTarget } from './store.mjs';
 import { composeTemplate, DIRECTION_ANGLES, GENRE_LIST, PLATFORM_LIST } from './templates.mjs';
 import * as P from './prompts.mjs';
-import { assembleContext, applyChronicle, bibleBlock, volumeBlock, characterCard, outlineBlock, factActiveAt, authorProfileBlock, annotationsBlock } from './memory.mjs';
+import { assembleContext, applyChronicle, bibleBlock, volumeBlock, characterCard, outlineBlock, factActiveAt, authorProfileBlock, annotationsBlock, knowledgeBoundaryBlock } from './memory.mjs';
 import { techniqueBlock } from './techniques.mjs';
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
 import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
@@ -1547,6 +1547,8 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     .slice(-20)
     .map((f) => `· ${f.subject}｜${f.predicate}：${f.object}（第${f.chapter}章）`)
     .join('\n');
+  const castSet = new Set([...(chapter.outline?.cast || []), ...(chapter.outline?.beats || []).map((b) => b.pov)].filter(Boolean));
+  const knowledgeBlock = knowledgeBoundaryBlock(project, memory, chapter, castSet);
   const shared = {
     project,
     chapter,
@@ -1554,6 +1556,7 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     bibleBlock: bibleBlock(project),
     characterBlock: charBlock,
     factBlock,
+    knowledgeBlock,
     templateBlock: tpl.block,
     styleBlock: stylePromptBlock(project.styleProfile),
     deterministic: flags,

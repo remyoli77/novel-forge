@@ -24,6 +24,7 @@ const rb = await importFile('server/rulebook.mjs');
 const { runChecks } = await importFile('server/checks.mjs');
 const { validateOutlineContinuity } = await importFile('server/continuity.mjs');
 const N = await importFile('server/naming.mjs');
+const M = await importFile('server/memory.mjs');
 
 let passed = 0;
 let failed = 0;
@@ -219,6 +220,27 @@ await test('事实冲突：同一年龄多条有效记录', async () => {
 });
 
 console.log('\n[4] 密钥隔离');
+await test('关系图谱与三层知识边界：登记 / 按章可见 / 结束', async () => {
+  const p = makeProject('关系测试');
+  const mem = store.getMemory(p.id);
+  mem.characters = [{ name: '林砚' }, { name: '沈岚' }, { name: '老周' }];
+  const first = M.applyChronicle(mem, {
+    summary: '林砚和沈岚共同查账。',
+    relationsAdd: [{ from: '林砚', to: '沈岚', type: '合作', note: '共同查账后暂时结盟' }],
+  }, { n: 1, text: '林砚和沈岚在账房对账。' });
+  assert(first.relations?.some((r) => r.from === '林砚' && r.to === '沈岚' && r.status === 'active'), '关系未登记');
+  const st1 = M.characterStateAt({ name: '林砚' }, first, 1);
+  assert(st1.state.relations?.some((x) => x.includes('沈岚')), `第1章关系不可见：${JSON.stringify(st1.state)}`);
+  const second = M.applyChronicle(first, {
+    summary: '合作破裂。',
+    relationsRetire: [{ from: '林砚', to: '沈岚', type: '合作' }],
+  }, { n: 2, text: '两人翻脸。' });
+  const st2 = M.characterStateAt({ name: '林砚' }, second, 2);
+  assert(!st2.state.relations?.some((x) => x.includes('沈岚')), '关系结束后仍可见');
+  const kb = M.knowledgeBoundaryBlock(p, second, { n: 3, outline: { cast: ['林砚', '沈岚'] } }, new Set(['林砚', '沈岚']));
+  assert(kb.includes('知识边界') && kb.includes('角色【林砚】已知'), '知识边界块缺角色已知');
+});
+
 await test('密钥只进 secrets 文件，不进 DB', async () => {
   store.saveConfig({ provider: 'mock', apiKey: 'sk-test-1234567890' });
   assert(store.getConfig().apiKey === 'sk-test-1234567890', 'getConfig 应回填');

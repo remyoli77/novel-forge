@@ -619,6 +619,7 @@ export function emptyMemory() {
     locations: [],
     timeline: [],
     facts: [],
+    relations: [],
     fingerprints: {},
     foreshadows: [],
     promises: [],
