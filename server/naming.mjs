@@ -13,6 +13,11 @@ import { chatJSON } from './llm.mjs';
 import { namingInstantMessages, namingTrendMessages } from './prompts.mjs';
 
 export const NAMING_MAX = 500;
+// 起名单次最多等 90 秒；单次模型调用 55 秒，超预算直接回主题池/本地兜底。
+export const NAMING_BUDGET_MS = Math.max(30000, Number(process.env.NOVEL_NAMING_BUDGET_MS) || 90000);
+const NAMING_CALL_TIMEOUT_MS = Math.max(15000, Math.min(55000, NAMING_BUDGET_MS));
+const NAMING_FULL_TOKENS = 3600;
+const NAMING_FIELD_TOKENS = 3000;
 const CLASSIC_MIN = 100;
 const SOURCES = new Set(['classic', 'llm', 'trend', 'material', 'import']);
 const KINDS = new Set(['theme', 'gene', 'hybrid']);
@@ -663,7 +668,8 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
   let usage = null;
   let cost = 0;
   let warning = '';
-  const askCount = Math.min(8, n + 3);
+  const deadline = Date.now() + NAMING_BUDGET_MS;
+  const askCount = Math.min(6, Math.max(5, n + 2));
   const call = async (count = askCount, repair = '') => {
     const res = await chatJSON({
       messages: namingInstantMessages({
@@ -673,6 +679,10 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
       }),
       role: 'theme', task: 'naming_instant',
       temperature: 0.82,
+      maxTokens: NAMING_FIELD_TOKENS,
+      timeoutMs: NAMING_CALL_TIMEOUT_MS,
+      retries: 1,
+      deadline,
       ctx: {
         genre, platform, pov, mode, seeds: 0, count, current,
         titleStyle: namingStyle,
@@ -697,7 +707,7 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
     if (accepted.length < n) {
       const missing = n - accepted.length;
       try {
-        for (const item of await call(Math.min(8, missing + 3),
+        for (const item of await call(Math.min(6, missing + 2),
           `上一版只有 ${accepted.length} 个候选通过去重，还需要 ${missing} 个。已用书名：${usedTitles.slice(-12).join('、') || '（无）'}。`)) {
           accept(item);
           if (accepted.length >= n) break;
@@ -771,15 +781,20 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
   let lastError = null;
   let generated = 0;
   const allSeeds = [];
+  const deadline = Date.now() + NAMING_BUDGET_MS;
   for (let attempt = 0; attempt < 2 && freshPicked < n; attempt++) {
+    if (Date.now() >= deadline) {
+      warning = '本次生成超过总等待预算，已停止重试';
+      break;
+    }
     const seeds = sampleNamingCards({
-      genre, platform, count: Math.min(8, Math.max(6, n + 3)),
+      genre, platform, count: Math.min(6, Math.max(5, n + 2)),
       recentIds: recentList.map((r) => r.id),
       recentTitles: recentList.map((r) => r.title).filter(Boolean),
     });
     if (!seeds.length) throw new Error('命名基因库为空，请先运行种子迁移');
     allSeeds.push(...seeds);
-    const askCount = Math.min(10, Math.max(8, n + 4));
+    const askCount = Math.min(6, Math.max(5, n + 2));
     const recipes = buildRecipes(seeds, askCount);
     try {
       const res = await chatJSON({
@@ -797,6 +812,10 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
         }),
         role: 'theme', task: 'naming_instant',
         temperature: 0.95,
+        maxTokens: NAMING_FULL_TOKENS,
+        timeoutMs: NAMING_CALL_TIMEOUT_MS,
+        retries: 1,
+        deadline,
         ctx: {
           genre, platform, pov, mode: 'full', seeds: seeds.length, count: askCount,
           current: {}, titleStyle: namingStyle, recipes,
@@ -840,6 +859,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
       lastError = e;
       warning = `第 ${attempt + 1} 次生成失败：${e.message}`;
       if (authError(e)) break;
+      if (e.budgetExceeded || Date.now() >= deadline) break;
     }
     picked = pickThemeCards(poolArgs);
     freshPicked = picked.filter((c) => !c.lastUsedAt).length;

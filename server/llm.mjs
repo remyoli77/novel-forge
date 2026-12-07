@@ -296,12 +296,26 @@ function costOf(prompt, completion, config) {
   return Math.round(c * 1e6) / 1e6;
 }
 
-/** JSON 任务：失败时带一次"只输出 JSON"的重试 */
+/** JSON 任务：失败时带一次"只输出 JSON"的重试；支持 deadline 总预算，预算用尽不再重试 */
 export async function chatJSON(opts) {
-  const first = await chat({ ...opts, json: true });
+  const deadline = Number(opts.deadline) || 0;
+  const left = () => (deadline ? deadline - Date.now() : Infinity);
+  const budgetExceeded = () => {
+    const err = new Error('本次生成超过总等待预算，已停止重试');
+    err.budgetExceeded = true;
+    return err;
+  };
+  const withBudget = (extra = {}) => {
+    const merged = { ...opts, ...extra };
+    if (!deadline) return merged;
+    const ms = Math.min(Number(opts.timeoutMs) || 120000, left());
+    if (ms <= 0) throw budgetExceeded();
+    return { ...merged, timeoutMs: ms };
+  };
+  const first = await chat(withBudget({ json: true }));
   if (first.data) return first;
-  const retry = await chat({
-    ...opts,
+  if (deadline && left() < 2000) throw budgetExceeded();
+  const retry = await chat(withBudget({
     json: true,
     messages: [
       ...opts.messages,
@@ -309,7 +323,7 @@ export async function chatJSON(opts) {
       { role: 'user', content: '你上一条输出不是合法 JSON。现在只输出一个合法 JSON 对象，不要任何解释、不要 markdown 代码块。' },
     ],
     temperature: 0,
-  });
+  }));
   if (!retry.data) {
     const err = new Error('模型未能返回可解析的 JSON');
     err.raw = retry.text;

@@ -499,7 +499,7 @@ await test('主题池：生成后入库，下一批优先抽未用主题且不�
   store.db.prepare("DELETE FROM naming_patterns WHERE source = 'llm'").run();
   const first = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'fanqie', count: 3, titleStyle: 'shortdrama' });
   assert(first.candidates.length === 3, `首批候选数=${first.candidates.length}`);
-  assert((first.library?.themes?.total || 0) >= 6, `首批生成后主题池=${first.library?.themes?.total}`);
+  assert((first.library?.themes?.total || 0) >= 5, `首批生成后主题池=${first.library?.themes?.total}`);
   const recent = first.candidates.map((c) => ({ theme: c.theme, title: c.title, premise: c.premise }));
   const second = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'fanqie', count: 3, titleStyle: 'shortdrama', recent });
   assert(second.candidates.length === 3, `第二批候选数=${second.candidates.length}`);

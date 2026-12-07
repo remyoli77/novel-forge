@@ -420,7 +420,7 @@ function openNewProject() {
       </div>
       <div class="row wrap mt" style="gap:8px;align-items:center">
         <button class="btn primary" type="button" id="np-theme">AI 抽 3 个主题</button>
-        <span class="tiny muted">每张卡包含主题句、书名和一句话设定；也可以跳过抽题，直接手写。</span>
+        <span class="tiny muted">每张卡包含主题句、书名和一句话设定；通常 10–40 秒，超过 100 秒会自动停止等待。</span>
       </div>
     </div>
     <div class="card flat" style="padding:12px">
@@ -585,8 +585,17 @@ function openNewProject() {
         if (mode === 'title' && !premiseEl.value.trim()) return toast('先有一句话设定，再只换书名', 'err');
         if (mode === 'premise' && !titleEl.value.trim()) return toast('先有书名，再只换设定', 'err');
         btn.disabled = true;
-        btn.textContent = mode === 'full' ? 'AI 抽题中…' : '生成候选中…';
+        const startedAt = Date.now();
+        const busyLabel = mode === 'full' ? 'AI 抽题中' : '生成候选中';
+        btn.textContent = `${busyLabel}…`;
+        const tick = setInterval(() => {
+          if (!btn.isConnected) return;
+          btn.textContent = `${busyLabel}… ${Math.round((Date.now() - startedAt) / 1000)}s`;
+        }, 500);
+        const ctl = new AbortController();
+        let abortTimer = null;
         try {
+          abortTimer = setTimeout(() => ctl.abort(), 100000);
           const r = await api.namingInstant({
             genre,
             platform: platformEl.value,
@@ -601,7 +610,7 @@ function openNewProject() {
               premise: premiseEl.value.trim(),
             },
             recent: readRecent(),
-          });
+          }, { signal: ctl.signal });
           if (r.hardError) {
             toast(r.warning || '抽题失败：没有生成可用主题卡', 'err');
             return;
@@ -611,6 +620,12 @@ function openNewProject() {
           if (mode === 'full') applyCandidate(0);
           toast(r.warning || (mode === 'full' ? `已抽到 ${r.candidates.length} 个候选` : (mode === 'title' ? '已生成书名候选' : '已生成设定候选')), r.warning ? 'err' : '');
         } catch (e) {
+          const timedOut = e?.name === 'AbortError' || e?.budgetExceeded
+            || /超过总等待预算|停止等待|超时/.test(String(e?.message || ''));
+          if (timedOut) {
+            toast('等待超过 100 秒，已停止等待。主题池可能已生成部分卡片，可以再点一次，或在模型设置里换一个更快的起名模型。', 'err');
+            return;
+          }
           if (mode === 'full') {
             try {
               await legacyFallback(e);
@@ -620,6 +635,8 @@ function openNewProject() {
             toast(e.message, 'err');
           }
         } finally {
+          clearInterval(tick);
+          clearTimeout(abortTimer);
           btn.disabled = false;
           btn.textContent = oldText;
         }
@@ -1171,10 +1188,11 @@ async function openConfig() {
       <summary class="serif" style="cursor:pointer">高级参数与存储</summary>
       <div class="grid-4 mt">
         <div class="field"><label>温度</label><input class="input" id="cfg-temp" type="number" step="0.05" value="${c.temperature}" /></div>
-        <div class="field"><label>单次最大 tokens</label><input class="input" id="cfg-max" type="number" value="${c.maxTokens}" /></div>
+        <div class="field"><label>单次最大 tokens（圣经自动 6000+）</label><input class="input" id="cfg-max" type="number" value="${c.maxTokens}" /></div>
         <div class="field"><label>上下文窗口</label><input class="input" id="cfg-win" type="number" value="${c.contextWindow}" /></div>
         <div class="field"><label>上下文占比</label><input class="input" id="cfg-ratio" type="number" step="0.05" value="${c.contextBudgetRatio}" /></div>
       </div>
+      <div class="tiny muted" style="margin-top:4px">这里是通用预算；圣经生成会自动取 6000 起，起名/审校/正文各自还有独立的最低预算，不会被这里的 2200 卡住。</div>
       <div class="grid-2 mt">
         <div class="field"><label>输入价 / 百万 tokens</label><input class="input" id="cfg-pin" type="number" step="0.01" value="${c.pricing?.inputPerM ?? 0}" /></div>
         <div class="field"><label>输出价 / 百万 tokens</label><input class="input" id="cfg-pout" type="number" step="0.01" value="${c.pricing?.outputPerM ?? 0}" /></div>
