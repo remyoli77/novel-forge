@@ -682,6 +682,7 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
       maxTokens: NAMING_FIELD_TOKENS,
       timeoutMs: NAMING_CALL_TIMEOUT_MS,
       retries: 1,
+      noFallback: true,
       deadline,
       ctx: {
         genre, platform, pov, mode, seeds: 0, count, current,
@@ -815,6 +816,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
         maxTokens: NAMING_FULL_TOKENS,
         timeoutMs: NAMING_CALL_TIMEOUT_MS,
         retries: 1,
+        noFallback: true,
         deadline,
         ctx: {
           genre, platform, pov, mode: 'full', seeds: seeds.length, count: askCount,

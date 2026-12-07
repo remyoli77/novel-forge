@@ -20,6 +20,7 @@ export async function chat(opts) {
     temperature,
     maxTokens,
     retries = 2,
+    noFallback = false,
     config: configOverride,
     model: modelOverride,
   } = opts;
@@ -35,7 +36,7 @@ export async function chat(opts) {
   const sameTarget = fallbackTarget
     && fallbackTarget.model === target.model
     && fallbackTarget.connectionId === target.connectionId;
-  const fallback = fallbackTarget && !sameTarget ? fallbackTarget : null;
+  const fallback = !noFallback && fallbackTarget && !sameTarget ? fallbackTarget : null;
   const targetConfig = (t) => {
     const conn = t?.connection;
     if (!conn) return config;
