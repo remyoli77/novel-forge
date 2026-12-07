@@ -104,6 +104,15 @@ await test('破 + 保：一章只扣一次', async () => {
   assert(!v6.ok && v6.issues.some((x) => /低于下限/.test(x.message)), '第6章应被下限拦截');
 });
 
+await test('写前大纲逻辑审校：Mock 通过且不阻断', async () => {
+  store.saveConfig({ provider: 'mock' });
+  const p = makeProject('大纲逻辑审校');
+  putChapter(p, 1, { ops: [], deltas: [] });
+  const r = await A.reviewOutlineLogic(p, 1);
+  assert(r.ok, `Mock 大纲逻辑审校应通过：${JSON.stringify(r.issues || [])}`);
+  assert(r.skipped === false, 'Mock 审校不应被跳过');
+});
+
 await test('mustAvoid 写“仍为 X”不能和账本扣减打架', async () => {
   const p = makeProject('mustAvoid 矛盾');
   store.saveChapter(p.id, {

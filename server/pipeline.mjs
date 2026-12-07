@@ -533,6 +533,41 @@ export class JobRunner {
             message: `第${n}章连续性提示：${continuity.issues.slice(0, 2).map((x) => x.message).join('；')}`,
           });
         }
+        if (project.bible && project.settings?.outlineLogicGate !== false) {
+          const logic = await A.reviewOutlineLogic(project, n);
+          if (logic.usage) {
+            outlineRepairUsage = {
+              prompt: outlineRepairUsage.prompt + (logic.usage.prompt || 0),
+              completion: outlineRepairUsage.completion + (logic.usage.completion || 0),
+            };
+          }
+          outlineRepairCost += logic.cost || 0;
+          if (logic.skipped && logic.warning) {
+            this.emit('job_log', { projectId, jobId, level: 'warn', message: `第${n}章大纲逻辑审校跳过：${logic.warning}` });
+          } else if (!logic.ok) {
+            const high = (logic.issues || []).filter((x) => x.severity === 'high');
+            this.emit('job_log', {
+              projectId, jobId, level: 'warn',
+              message: `第${n}章大纲发现 ${high.length} 处物证/知情/因果硬伤，正在先修大纲`,
+            });
+            const repaired = await A.repairOutlineLogic(project, n, { issues: logic.issues, maxAttempts: 2 });
+            outlineRepairUsage = {
+              prompt: outlineRepairUsage.prompt + (repaired.usage?.prompt || 0),
+              completion: outlineRepairUsage.completion + (repaired.usage?.completion || 0),
+            };
+            outlineRepairCost += repaired.cost || 0;
+            saveProject(project);
+            if (!repaired.fixed) {
+              const text = (repaired.issues || []).slice(0, 3)
+                .map((x) => `[${x.severity || 'high'}] ${x.where || 'outline'}：${x.why || x.message}`).join('；');
+              throw new Error(`大纲逻辑审校未通过，已自动修复 ${repaired.attempts} 次仍未解决：${text}。请到大纲页手工修正后再生成。`);
+            }
+            this.emit('job_log', {
+              projectId, jobId, level: 'info',
+              message: `第${n}章大纲逻辑硬伤已修复（第 ${repaired.attempts} 次尝试）`,
+            });
+          }
+        }
         const drafts = Number(step.params.drafts) || 1;
         // 跨章流水线：写本章时预取下一章大纲，正文落盘后再应用，避免并发写 project
         const lookaheadN = Number(step.params.lookaheadNext) || 0;

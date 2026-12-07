@@ -530,7 +530,11 @@ export function mockJSON(task, ctx = {}) {
     };
   }
 
-  if (task === 'outline' || task === 'outline_rule_repair') {
+  if (task === 'outline_logic_review') {
+    return { issues: [] };
+  }
+
+  if (task === 'outline' || task === 'outline_rule_repair' || task === 'outline_narrative_repair' || task === 'outline_logic_repair') {
     const n = chapter.n || 1;
     const bible = project.bible || {};
     const A = bible.protagonist?.name || cast[0];

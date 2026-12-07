@@ -1060,6 +1060,121 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
   return { fixed: false, attempts, outline: original, issues, usage, cost };
 }
 
+/** 写正文前的大纲逻辑审校：物证账、知情边界、在场与因果。 */
+export async function reviewOutlineLogic(project, n) {
+  const chapter = getChapter(project.id, n);
+  if (!chapter?.outline) return { ok: true, issues: [], usage: null, cost: 0, skipped: true };
+  const memory = getMemory(project.id);
+  const prev = getChapter(project.id, n - 1);
+  const summary = (memory.summaries || []).find((s) => Number(s.n) === Number(n) - 1)?.summary || '';
+  const prevBlock = [
+    summary ? `上一章摘要：${summary}` : '',
+    prev?.outline ? `上一章大纲：${JSON.stringify(prev.outline).slice(0, 5000)}` : '',
+  ].filter(Boolean).join('\n\n');
+  const knowledgeBlock = knowledgeBoundaryBlock(project, memory, n, new Set(castNames(project)));
+  try {
+    const res = await chatJSON({
+      messages: P.outlineLogicMessages({
+        project, outline: chapter.outline, knowledgeBlock, prevBlock, chapterN: n,
+      }),
+      role: 'critic', task: 'outline_logic_review',
+      ctx: { project, chapter: { n }, cast: castNames(project), extra: { gate: 'outline_logic' } },
+      temperature: 0.1,
+      maxTokens: 3000,
+    });
+    const raw = Array.isArray(res.data?.issues) ? res.data.issues : [];
+    const issues = raw.map((x) => ({
+      severity: ['high', 'medium', 'low'].includes(x?.severity) ? x.severity : 'medium',
+      type: String(x?.type || 'logic'),
+      where: String(x?.where || 'outline').slice(0, 120),
+      quote: String(x?.quote || '').slice(0, 300),
+      why: String(x?.why || '').slice(0, 600),
+      fix: String(x?.fix || '').slice(0, 600),
+    })).filter((x) => x.why || x.fix).slice(0, 12);
+    return {
+      ok: !issues.some((x) => x.severity === 'high'),
+      issues,
+      usage: res.usage || null,
+      cost: res.cost || 0,
+      skipped: false,
+    };
+  } catch (e) {
+    // 审校模型失败不应阻断写作；记录警告，让正文审校兜底。
+    return { ok: true, issues: [], usage: null, cost: 0, skipped: true, warning: e.message };
+  }
+}
+
+/** 按逻辑审校问题修复大纲；保留 beat 数量、顺序与章末钩子。 */
+export async function repairOutlineLogic(project, n, { issues = [], maxAttempts = 2 } = {}) {
+  const chapter0 = getChapter(project.id, n);
+  if (!chapter0?.outline) throw new Error('本章还没有大纲，无法修复逻辑');
+  const original = JSON.parse(JSON.stringify(chapter0.outline));
+  const originalTitle = chapter0.title;
+  const meta0 = project.chapters.find((c) => c.n === n);
+  const originalMetaTitle = meta0?.title;
+  const attempts = Math.max(1, Math.min(2, Number(maxAttempts) || 2));
+  let usage = { prompt: 0, completion: 0 };
+  let cost = 0;
+  let lastIssues = issues;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const ch = getChapter(project.id, n);
+    if (ch) { ch.outline = JSON.parse(JSON.stringify(original)); saveChapter(project.id, ch); }
+    const issueText = lastIssues.map((x, i) => `${i + 1}. [${x.severity}/${x.where}] ${x.why}${x.quote ? `（原文：${x.quote}）` : ''}${x.fix ? `；改法：${x.fix}` : ''}`).join('\n');
+    const repairBlock = `【大纲逻辑修复（不是重写剧情，最高优先级）】
+在写正文前发现以下物证/知情/在场/因果矛盾：
+${issueText || '（未提供具体问题，请按物证与知情边界重新自检）'}
+
+现有大纲 JSON：
+${JSON.stringify(original, null, 2).slice(0, 9000)}
+
+要求：
+- 保留原大纲的 beat 数量、事件顺序、转折、章末钩子和 mustInclude/mustAvoid；
+- 只改与上述矛盾相关的句子；物证缺失/被带走/锁进铁盒后，不能在同一章被拿出使用；必须写清谁持有、在哪、何时转移；
+- 角色只能使用其“已知”内的信息；不在场的人不能知道现场细节；
+- 不得新增规则卡没有的规则/操作，不得靠隐藏信息制造反转；
+${attempt > 1 ? '- 如果矛盾来自某个 beat 的核心物证/事件，允许改该 beat 的物证链或事件细节（换一个等价物证），但必须保留该 beat 的目标、转折功能和章末钩子；不要为了保留原句而留下硬伤。\n' : ''}- 输出完整大纲 JSON，不要解释。`;
+    const prep = prepareOutline(project, n, { ruleRepairBlock: repairBlock });
+    const res = await chatJSON({
+      messages: prep.messages,
+      role: 'outliner', task: 'outline_logic_repair',
+      ctx: { project, chapter: { n }, cast: castNames(project), extra: { attempt } },
+      temperature: 0.2,
+      maxTokens: Math.max(4000, Number(getConfig().maxTokens) || 0),
+    });
+    account(project, res);
+    usage = addUsage(usage, res.usage);
+    cost += res.cost || 0;
+    const { outline } = applyOutline(project, n, res.data, prep.existingTitles);
+    const deterministic = [
+      ...validateOutlineRules(project, getChapter(project.id, n)).issues,
+      ...validateOutlineRuleMath(project, getChapter(project.id, n), { memory: getMemory(project.id) }).issues,
+      ...validateOutlineNarrative(project, getChapter(project.id, n)).issues,
+      ...validateOutlineContinuity(project, getChapter(project.id, n), { memory: getMemory(project.id) }).issues,
+    ].filter((x) => x.level === 'error');
+    const logic = await reviewOutlineLogic(project, n);
+    const high = (logic.issues || []).filter((x) => x.severity === 'high');
+    if (!deterministic.length && !high.length && !logic.skipped) {
+      const ch2 = getChapter(project.id, n);
+      ch2.outline.logicAudit = {
+        ok: true, issues: [], at: nowISO(), source: '大纲逻辑修复',
+      };
+      saveChapter(project.id, ch2);
+      return { fixed: true, attempts: attempt, outline, issues: [], usage, cost };
+    }
+    lastIssues = [
+      ...deterministic.map((x) => ({ severity: 'high', where: x.where || 'outline', why: x.message, fix: '' })),
+      ...(logic.issues || []),
+    ];
+  }
+  const ch = getChapter(project.id, n);
+  ch.outline = original;
+  ch.title = originalTitle || ch.title;
+  saveChapter(project.id, ch);
+  const meta = project.chapters.find((c) => c.n === n);
+  if (meta) meta.title = originalMetaTitle || meta.title;
+  return { fixed: false, attempts, outline: original, issues: lastIssues, usage, cost };
+}
+
 /** 把预取的大纲落到当前 project 对象；标题查重与 ruleAudit 仍走 applyOutline */
 export function applyOutlineDraft(project, n, draft) {
   const meta = ensureChapterMeta(project, n);

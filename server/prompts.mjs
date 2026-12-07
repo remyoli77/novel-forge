@@ -591,6 +591,48 @@ ${lastText}
   ];
 }
 
+/* ---------------- 5.5 大纲逻辑审校（写正文前） ---------------- */
+
+export function outlineLogicMessages({ project, outline, knowledgeBlock = '', prevBlock = '', chapterN = 1 }) {
+  const rule = project?.bible?.rulebook || {};
+  const ruleBlock = JSON.stringify({
+    principles: rule.principles || [],
+    terms: (rule.terms || []).map((t) => ({ name: t.name, definition: t.definition, cost: t.cost, exception: t.exception, effects: t.effects })),
+    state: (rule.state || []).map((s) => ({ key: s.key, label: s.label, initial: s.initial, type: s.type, unit: s.unit })),
+  }, null, 1).slice(0, 5000);
+  return [
+    { role: 'system', content: sys('大纲逻辑审校') },
+    {
+      role: 'user',
+      content: `只审第 ${chapterN} 章大纲，不写正文、不评价文笔。你要在正文生成前找出会让读者出戏的硬矛盾。
+
+【规则系统】
+${ruleBlock}
+
+【知识边界：每个角色只知道自己的“已知”】
+${knowledgeBlock || '（未提供）'}
+
+【前文摘要/上一章大纲】
+${prevBlock || '（无）'}
+
+【本章大纲 JSON】
+${JSON.stringify(outline || {}, null, 1).slice(0, 9000)}
+
+逐项检查，只报有明确文本证据的问题：
+1. 物证账：同一物件/残根/当票/底联不能既“缺失、不存在、被锁进铁盒、被带走”，又在后文被拿在手里比对；写清谁持有、在哪、何时转移。线索不能凭空出现。
+2. 知情边界：角色不能说出/利用自己“已知”之外的信息；配角不能知道主角的计数、内部规则、别人的秘密。
+3. 在场与感知：谁在场、能否看到/听到；不在场的人不能对现场细节作出反应。
+4. 因果与规则：不得临时新增规则救场；不得把代价换到规则卡没有的状态；不得靠隐藏信息制造反转。
+5. 前后自相矛盾：同一章内对同一事实（编号、人物、时间、地点、生死、持有）的表述必须一致。
+
+严重度：high=会让读者明确发现硬伤；medium=动机/信息链跳步；low=可改可不改。
+只输出 JSON：
+{"issues":[{"severity":"high|medium|low","type":"evidence|knowledge|timeline|logic|rule","where":"beats[2].turn","quote":"原文短句","why":"为什么矛盾","fix":"最小改法"}]}
+没有硬伤就输出 {"issues":[]}。不要复述大纲，不要给写作建议。`,
+    },
+  ];
+}
+
 /* ---------------- 6. 审校 ---------------- */
 
 export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
