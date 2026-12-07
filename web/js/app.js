@@ -979,6 +979,29 @@ async function openConfig() {
     return `${follow ? `<option value="">跟随默认（${esc(currentDefault || '—')}）</option>` : ''}`
       + list.map(([id, label]) => `<option value="${esc(id)}" ${selected === id ? 'selected' : ''}>${esc(label + freeSuffix(activeConn(), id))}</option>`).join('');
   };
+  const parseRef = (value) => {
+    const s = String(value || '').trim();
+    const i = s.indexOf('::');
+    return i > 0 ? { connectionId: s.slice(0, i), model: s.slice(i + 2) } : { connectionId: '', model: s };
+  };
+  const connById = (id) => connections.find((x) => x.id === id) || null;
+  // 只把“指向其他接入”的 ref 视为跨接入分配；同接入交给上面的角色下拉
+  const crossRefsState = {};
+  for (const r of roles) {
+    const p = parseRef(c.modelRefs?.[r.id]);
+    if (p.connectionId && p.connectionId !== activeId && connById(p.connectionId)) {
+      crossRefsState[r.id] = { connectionId: p.connectionId, model: p.model };
+    }
+  }
+  const crossModelOptions = (connectionId, selected = '') => {
+    const conn = connById(connectionId);
+    if (!conn) return '<option value="">先选接入</option>';
+    const enabled = Array.isArray(conn.enabledModels) ? new Set(conn.enabledModels) : null;
+    const list = catalogFor(conn).filter(([id]) => !enabled || enabled.has(id));
+    if (selected && !list.some(([id]) => id === selected)) list.push([selected, selected]);
+    return list.map(([id, label]) => `<option value="${esc(id)}" ${selected === id ? 'selected' : ''}>${esc(label + freeSuffix(conn, id))}</option>`).join('')
+      || '<option value="">该接入没有可用模型</option>';
+  };
 
   openModal(`
     <h2>模型与成本</h2>
@@ -1132,6 +1155,16 @@ async function openConfig() {
           </div>`).join('')}
       </div>
       <div class="small muted mt">档位越高越慢越贵：日常生成用低/中档，终稿与长段稳定用高档。自动=不传档位参数。</div>
+      <div class="card flat mt hidden" id="cross-role-card" style="padding:12px">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+          <div>
+            <strong class="serif">跨接入分配（可选）</strong>
+            <div class="tiny muted">让不同角色使用不同平台；设为「跟随当前接入」时，用上面的角色模型。跨接入项优先于当前接入的角色下拉。</div>
+          </div>
+          <span class="chip plain tiny" id="cross-role-count"></span>
+        </div>
+        <div class="grid-2 mt" id="cross-role-grid"></div>
+      </div>
     </div>
 
     <div class="card mb" style="padding:14px" id="mcp-card">
@@ -1280,6 +1313,49 @@ async function openConfig() {
         });
         updateAux();
       };
+      const firstModelFor = (connId) => {
+        const conn = connById(connId);
+        if (!conn) return '';
+        const enabled = Array.isArray(conn.enabledModels) ? new Set(conn.enabledModels) : null;
+        const hit = catalogFor(conn).find(([id]) => !enabled || enabled.has(id));
+        return hit?.[0] || '';
+      };
+      const renderCrossAssignments = () => {
+        const card = $('#cross-role-card', m);
+        if (!card) return;
+        const multiple = connections.length > 1;
+        card.classList.toggle('hidden', !multiple);
+        if (!multiple) return;
+        const count = $('#cross-role-count', m);
+        if (count) count.textContent = `${connections.length} 个接入`;
+        const grid = $('#cross-role-grid', m);
+        if (!grid) return;
+        grid.innerHTML = roles.map((r) => {
+          const st = crossRefsState[r.id] || { connectionId: '', model: '' };
+          return `<div class="field" style="margin-bottom:6px">
+            <label>${esc(r.label)}</label>
+            <div class="row" style="gap:6px">
+              <select class="select" data-cross-conn="${r.id}" style="flex:1">
+                <option value="">跟随当前接入</option>
+                ${connections.map((cn) => `<option value="${esc(cn.id)}" ${st.connectionId === cn.id ? 'selected' : ''}>${esc(cn.name || cn.id)}</option>`).join('')}
+              </select>
+              <select class="select" data-cross-model="${r.id}" style="flex:1.4" ${st.connectionId ? '' : 'disabled'}>
+                ${st.connectionId ? crossModelOptions(st.connectionId, st.model) : '<option value="">—</option>'}
+              </select>
+            </div>
+          </div>`;
+        }).join('');
+        $$('[data-cross-conn]', grid).forEach((sel) => sel.addEventListener('change', () => {
+          const role = sel.dataset.crossConn;
+          if (!sel.value) delete crossRefsState[role];
+          else crossRefsState[role] = { connectionId: sel.value, model: firstModelFor(sel.value) };
+          renderCrossAssignments();
+        }));
+        $$('[data-cross-model]', grid).forEach((sel) => sel.addEventListener('change', () => {
+          const st = crossRefsState[sel.dataset.crossModel];
+          if (st && sel.value) st.model = sel.value;
+        }));
+      };
       const refreshChips = () => {
         $('#model-chips', m).innerHTML = known().map(([id, label]) => `<span class="chip plain">${esc(label)}${isFreeModel(activeConn(), id) ? '<span class="chip ok" style="font-size:9px;padding:0 5px;margin-left:4px">免费</span>' : ''}</span>`).join('');
         const dl = $('#cfg-model-options', m);
@@ -1287,6 +1363,7 @@ async function openConfig() {
         refreshDefaultOptions();
         selectAll();
         renderModelCatalog();
+        renderCrossAssignments();
       };
 
       const fmtPrice = (n) => {
@@ -1525,6 +1602,9 @@ async function openConfig() {
         const idx = connections.findIndex((x) => x.id === activeId);
         if (idx < 0) return;
         connections.splice(idx, 1);
+        for (const role of Object.keys(crossRefsState)) {
+          if (!connections.some((x) => x.id === crossRefsState[role].connectionId)) delete crossRefsState[role];
+        }
         activeId = connections[Math.max(0, idx - 1)].id;
         applyConnToForm();
         toast('已移除当前接入，保存后生效');
@@ -1549,6 +1629,7 @@ async function openConfig() {
       };
       renderConnList();
       renderModelCatalog();
+      renderCrossAssignments();
       $('#cfg-conn-del', m)?.addEventListener('click', deleteConn);
       $('#cfg-fetch-models', m)?.addEventListener('click', fetchModels);
       $('#cfg-model-filter', m)?.addEventListener('input', renderModelCatalog);
@@ -1796,6 +1877,19 @@ async function openConfig() {
             ...($('#cfg-det-key', m).value.trim() ? { apiKey: $('#cfg-det-key', m).value.trim() } : {}),
           },
         };
+        const modelRefs = {};
+        for (const r of roles) {
+          const st = crossRefsState[r.id];
+          if (st?.connectionId) {
+            if (!st.model) return toast(`跨接入：${r.label} 还没选模型`, 'err');
+            modelRefs[r.id] = `${st.connectionId}::${st.model}`;
+          } else {
+            const picked = models[r.id] || defaultModel;
+            modelRefs[r.id] = picked ? `${activeId}::${picked}` : '';
+          }
+        }
+        patch.modelRefs = modelRefs;
+        patch.defaultModelRef = defaultModel ? `${activeId}::${defaultModel}` : '';
         const key = $('#cfg-key', m).value.trim();
         if (key) patch.apiKey = key;
         try {

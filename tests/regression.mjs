@@ -312,6 +312,44 @@ await test('多接入：保存 / 切换 / Key 隔离', async () => {
   });
 });
 
+await test('跨接入角色 refs：保存后按接入解析', async () => {
+  const base = store.getConfig();
+  store.saveConfig({
+    activeConnectionId: 'conn_x',
+    connections: [
+      {
+        id: 'conn_x', name: '接入 X', provider: 'mock', baseUrl: 'https://x.example/v1',
+        models: { ...base.models, writer: 'x-writer' }, defaultModel: 'x-writer',
+      },
+      {
+        id: 'conn_y', name: '接入 Y', provider: 'mock', baseUrl: 'https://y.example/v1',
+        models: { ...base.models, writer: 'y-writer', critic: 'y-critic' }, defaultModel: 'y-writer',
+      },
+    ],
+    models: { ...base.models, writer: 'x-writer' },
+    defaultModel: 'x-writer',
+    modelRefs: {
+      writer: 'conn_y::y-writer', critic: 'conn_y::y-critic',
+      outliner: 'conn_x::x-writer', adversary: 'conn_x::x-writer',
+      chronicler: 'conn_x::x-writer', utility: 'conn_x::x-writer', theme: 'conn_x::x-writer',
+    },
+    defaultModelRef: 'conn_x::x-writer',
+  });
+  const cfg = store.getConfig();
+  const writer = store.resolveRoleTarget(cfg, 'writer');
+  const critic = store.resolveRoleTarget(cfg, 'critic');
+  const outliner = store.resolveRoleTarget(cfg, 'outliner');
+  assert(writer.connectionId === 'conn_y' && writer.model === 'y-writer', `执笔跨接入=${writer.connectionId}/${writer.model}`);
+  assert(critic.connectionId === 'conn_y' && critic.model === 'y-critic', `主审跨接入=${critic.connectionId}/${critic.model}`);
+  assert(outliner.connectionId === 'conn_x' && outliner.model === 'x-writer', `大纲跨接入=${outliner.connectionId}/${outliner.model}`);
+  store.saveConfig({
+    activeConnectionId: 'conn_default',
+    connections: [{ id: 'conn_default', name: '默认接入', provider: 'mock', baseUrl: 'https://api.openai.com/v1', models: base.models }],
+    modelRefs: {},
+    defaultModelRef: '',
+  });
+});
+
 await test('模型目录与勾选持久化', async () => {
   const base = store.getConfig();
   store.saveConfig({
