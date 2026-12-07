@@ -359,8 +359,9 @@ export async function ping(opts = {}) {
       model: opts.model || target.model,
       connectionId: opts.model ? '' : target.connectionId,
       config,
-      maxTokens: 8,
+      maxTokens: 32,
       temperature: 0,
+      tier: 'off',
       retries: 0,
     });
     return { ok: true, model: r.model, provider, sample: r.text.slice(0, 20) };

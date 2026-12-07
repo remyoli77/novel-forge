@@ -104,6 +104,32 @@ await test('破 + 保：一章只扣一次', async () => {
   assert(!v6.ok && v6.issues.some((x) => /低于下限/.test(x.message)), '第6章应被下限拦截');
 });
 
+await test('mustAvoid 写“仍为 X”不能和账本扣减打架', async () => {
+  const p = makeProject('mustAvoid 矛盾');
+  store.saveChapter(p.id, {
+    n: 1, title: '第1章', status: 'planned', text: '', versions: [], flags: [],
+    outline: {
+      title: '第1章', purpose: '测试', newEvent: '测试',
+      beats: [{ pov: '林砚', place: '当铺', time: '夜', goal: '摸货', obstacle: '对方不肯', turn: '摸出暗纹', exit_hook: '门外有人' }],
+      ruleOps: [], stateDelta: [],
+      mustAvoid: ['林砚读底联并扣手感存续（本章未读，手感存续仍为47）'],
+      ruleAudit: { prior: { credit: 5, privacy: 3, years: 47 }, next: { credit: 5, privacy: 3, years: 46 } },
+    },
+  });
+  const r = rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
+  assert(!r.ok && r.issues.some((x) => /mustAvoid|保持 47/.test(x.message)), `mustAvoid 矛盾未被发现：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
+await test('ruleOps 文案不能和规则卡效果打架', async () => {
+  const p = makeProject('操作文案矛盾');
+  putChapter(p, 1, {
+    ops: [{ op: '破', target: '旧瓷', cost: '灯暗一格', state: 'credit 不变' }],
+    deltas: [{ key: 'credit', change: '-1' }],
+  });
+  const r = rb.validateOutlineRuleMath(p, store.getChapter(p.id, 1));
+  assert(!r.ok && r.issues.some((x) => /不变|不付|不扣/.test(x.message)), `操作文案矛盾未被发现：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
 await test('写前叙事数字审计：beat 旧数字与账本冲突', async () => {
   const p = makeProject('叙事数字审计');
   store.saveChapter(p.id, {
@@ -118,6 +144,38 @@ await test('写前叙事数字审计：beat 旧数字与账本冲突', async () 
   const r = rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
   assert(!r.ok, '叙事数字冲突未被发现');
   assert(r.issues.some((x) => /行业信用|信用/.test(x.message)), `问题描述不对：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
+await test('叙事审计不把小句里别的“剩一格”误算到记忆年数', async () => {
+  const p = makeProject('叙事跨小句误报');
+  store.saveChapter(p.id, {
+    n: 1, title: '第1章', status: 'planned', text: '', versions: [], flags: [],
+    outline: {
+      title: '第1章', purpose: '测试', newEvent: '测试',
+      beats: [{ pov: '林砚', place: '当铺', time: '夜', goal: '摸货', obstacle: '对方不肯',
+        turn: '他翻到账本里“手感存续”那一栏，灯灭了一格——他读的是死当，不是活当。灯剩一格时，他伸手去摸指印。', exit_hook: '门外有人' }],
+      ruleOps: [], stateDelta: [],
+      ruleAudit: { prior: { credit: 5, privacy: 3, years: 47 }, next: { credit: 5, privacy: 3, years: 46 } },
+    },
+  });
+  const r = rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
+  assert(r.ok, `跨小句“灯剩一格”被误报：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
+await test('叙事写“不付记忆年数”但账本扣了一年应被拦截', async () => {
+  const p = makeProject('叙事否定矛盾');
+  store.saveChapter(p.id, {
+    n: 1, title: '第1章', status: 'planned', text: '', versions: [], flags: [],
+    outline: {
+      title: '第1章', purpose: '测试', newEvent: '测试',
+      beats: [{ pov: '林砚', place: '当铺', time: '夜', goal: '看账', obstacle: '灯暗',
+        turn: '他按规矩不付手感存续，直接合上底联离开。', exit_hook: '门外有人' }],
+      ruleOps: [], stateDelta: [],
+      ruleAudit: { prior: { credit: 5, privacy: 3, years: 47 }, next: { credit: 5, privacy: 3, years: 46 } },
+    },
+  });
+  const r = rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
+  assert(!r.ok && r.issues.some((x) => /不付|不扣/.test(x.message)), `否定矛盾未被发现：${r.issues.map((x) => x.message).join(' / ')}`);
 });
 
 await test('0 变化不要求 ruleOps 来源', async () => {

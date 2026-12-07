@@ -443,6 +443,20 @@ export function validateOutlineRuleMath(project, chapter, { memory, prior: prior
         }
         continue;
       }
+      // op 的 state/cost 文案不能和规则卡 effects 打架：如 effects=years -1，却写「years 不变」
+      if (!e.dynamic && Number(e.delta)) {
+        const opText = `${op.state || ''} ${op.cost || ''}`;
+        const aliases = [st.key, st.label, String(st.label || '').replace(/剩余|总|数量|数|状态|值/g, '').trim()].filter(Boolean);
+        const negWord = '(?:不付|不扣|不减|不变|不消耗|免去|无需|不用付|没有减少)';
+        const hitNeg = aliases.some((alias) => {
+          const re = new RegExp(`(?:${negWord})[^。；，\\n]{0,12}${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；，\\n]{0,12}(?:${negWord})`);
+          return re.test(opText);
+        });
+        if (hitNeg) {
+          issues.push(issue('error', 'outline.ruleOps',
+            `操作「${op.op}」的规则效果是「${st.label}」${e.delta > 0 ? '+' : ''}${e.delta}，但大纲写成「不变/不付/不扣」；代价不能换到别的状态或凭空消失`));
+        }
+      }
       if (d.delta == null) {
         if (!unparsed.has(e.key)) {
           unparsed.add(e.key);
@@ -559,6 +573,22 @@ export function validateOutlineNarrative(project, chapter, { prior: priorOverrid
   };
   const texts = naTexts(outline);
 
+  // mustAvoid 里的“仍为 X / 保持不变”不能和账本变化打架
+  (outline.mustAvoid || []).forEach((raw, i) => {
+    const text = String(raw || '');
+    const m = text.match(/(?:仍为|仍|保持|不变|未变|没有变|还是)\s*([0-9零〇一二三四五六七八九十百千万两半]+)/);
+    if (!m) return;
+    const val = parseCnNumber(m[1]);
+    if (val == null) return;
+    for (const st of numStates) {
+      if (prior?.[st.key] == null || next?.[st.key] == null) continue;
+      if (Number(prior[st.key]) !== val) continue;
+      if (Math.abs(Number(next[st.key]) - Number(prior[st.key])) <= 0.001) continue;
+      add(`outline.mustAvoid[${i}]`, st.key,
+        `mustAvoid 写「${st.label}」保持 ${val}，但写后账本变化 ${Number(next[st.key]) - Number(prior[st.key])}`);
+    }
+  });
+
   for (const st of numStates) {
     const aliases = [...new Set([
       st.key,
@@ -568,10 +598,26 @@ export function validateOutlineNarrative(project, chapter, { prior: priorOverrid
     ].filter((x) => x && String(x).length >= 2))];
     for (const { where, text } of texts) {
       let hit = false;
+      const reEscape = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const negAlias = aliases.find((a) => text.includes(a));
+      if (negAlias && prior?.[st.key] != null && next?.[st.key] != null) {
+        const delta = Number(next[st.key]) - Number(prior[st.key]);
+        const negWord = '(?:不付|不扣|不减|不消耗|免去|无需|不用付|没有减少)';
+        const negRe = new RegExp(`(?:${negWord})[^。；，\\n]{0,12}${reEscape(negAlias)}|${reEscape(negAlias)}[^。；，\\n]{0,12}(?:${negWord})`);
+        if (Math.abs(delta) > 0.001 && negRe.test(text)) {
+          add(where, st.key, `叙事写「不付/不扣」，但写后账本「${st.label}」变化了 ${delta}`);
+        }
+      }
       for (const alias of aliases) {
         const idx = text.indexOf(alias);
         if (idx < 0) continue;
-        const win = text.slice(Math.max(0, idx - 40), idx + alias.length + 90);
+        // 只在“状态别名所在的小句”里找数字，避免把同段里别的名词（如“灯剩一格”）
+        // 误算到当前状态（如“记忆年数”）。跨小句的数字宁可漏报，也不能误拦写作。
+        const stops = ['，', '。', '；', ';', '！', '？', '\n', '—', '：', ':'];
+        const clauseStart = Math.max(...stops.map((p) => text.lastIndexOf(p, idx))) + 1;
+        const nextStops = stops.map((p) => text.indexOf(p, idx + alias.length)).filter((x) => x >= 0);
+        const clauseEnd = nextStops.length ? Math.min(...nextStops) : text.length;
+        const win = text.slice(clauseStart, clauseEnd);
         const arrow = win.match(new RegExp(`([${NA_NUM}]+)\s*(?:→|->|变成|变为|降到|升到|剩到|到)\s*([${NA_NUM}]+)`));
         if (arrow) {
           hit = true;

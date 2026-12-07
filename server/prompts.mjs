@@ -215,6 +215,7 @@ ${authorBlock ? `\n${authorBlock}\n` : ''}
    - principles 3–7 条，只写不可违背的公理；
    - terms 3–6 个操作（如：破/补全/改/读/抹/转移），每个写清 definition、cost、exception、effects；
    - state 2–8 个可追踪状态（如岁数、部位、区域），写 key、label、initial、type、unit、notes；
+     凡会被计数或扣减的状态（层数、格数、次数、张数、年数）必须 type=number、initial 写数字、unit 写单位；不要用“亮/灭/有/无”这类文本值代替可计数状态。
    - effects 是这篇小说真正可计算的代价：每个固定效果写 {"key":"状态key","delta":-1}；金额/数量取决于被改对象的写 {"key":"...","delta":null,"dynamic":true}；
    - 同一操作有多个分支代价时，effects 只写主分支，其他分支放 exception；不要把“改向则折三年”和“折一年”相加；
    - turnRule 写主角走到绝境时的合法转机：条件、代价、次数，不能是无代价开挂；
@@ -296,7 +297,7 @@ ${bibleBlock}
 2. terms 3–6 个操作，每个必须有 name / definition / cost / exception / effects。重点处理“破、补全、改、读、抹、转移”这类容易混用的词。
    - effects 写这个操作真正改变的数值状态：固定扣减写 {"key":"状态key","delta":-1}；数量取决于被改对象时写 {"key":"...","delta":null,"dynamic":true}；
    - 多分支代价只把主分支写进 effects，其余放 exception；不要把“折一年”和“折三年”同时相加。
-3. state 2–8 个可追踪状态，key 用英文小写，label 写中文，initial 写初始值或“未定”，type 写 number/text，数值状态必须有 unit；不要编造圣经里没有的状态。
+3. state 2–8 个可追踪状态，key 用英文小写，label 写中文，initial 写初始值或“未定”，type 写 number/text，数值状态必须有 unit；不要编造圣经里没有的状态。凡会被计数或扣减的状态（层数、格数、次数、张数、年数）必须用 number + 数字 initial + unit，不要用“亮/灭/有/无”代替。
 4. turnRule 写主角走到绝境时的合法转机：必须包含“条件 → 结果 → 代价 → 次数”，不能是无代价开挂。
 5. open 2–4 条允许后续发散的空白，不要把剧情写死。
 6. 如果圣经本身有矛盾或缺失，不要替它掩盖；在 open 或对应 term 的 exception 里写明“待作者确认”。
@@ -466,6 +467,10 @@ ${project?.bible?.rulebook ? `
 - ruleOps：op 必须引用规则系统 terms 里的操作名；写清 rule / op / target / cost / state。
 - op 必须严格匹配 term.definition：查资料/翻账本/看公共库不是「读」（读=用仪器或手感提取暗纹并上传，代价是私密-1）；签合同/口头承诺/递话不是「保」（保=用窑口信用为器物背书）。没有真正触及时留空数组，不要为了写"调查/谈判"就挂一个 op。
 - stateDelta：只写本章实际改变的状态，key 必须来自规则系统的 state；没有变化就留空。
+- stateDelta 必须和 beats 里实际付出的代价一致：beat 写“不付/不扣/没有减少/例外不适用”，就不能在 stateDelta 扣；beat 写“付一年/掉一层/少一格”，就必须有对应变化。不能一边写“不付代价”一边在 stateDelta 扣数。
+- mustAvoid 也必须和 stateDelta/ruleOps 一致：stateDelta 扣了某状态，就不能把该扣减写进 mustAvoid；mustAvoid 写“某状态仍为 X/不变”，stateDelta 就不能改它。
+- ruleOps 的 state/cost 必须和规则卡 effects 对齐：effects 扣 years，就不能写“years 不变”，也不能把代价改到另一个状态；规则卡没有的效果不能在大纲里临时发明。
+- 规则系统里 type=text 的状态不要写“三格→两格/剩一格”这类数值层级；要么把它改成 number 状态，要么只用文字描述明暗/开关变化，不写数字。
 - 不得把“补全”写成“破”，不得让规则代价凭空消失，不得临时新增规则救场。
 - openQuestions：只写允许后续发散的点，不要把未来剧情写死。
 ` : ''}
