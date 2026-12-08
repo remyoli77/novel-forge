@@ -1,6 +1,10 @@
 import { getConfig, resolveRoleTarget, resolveAuxTarget } from './store.mjs';
 import { estimateTokens, extractJSON } from './util.mjs';
 import { mockProse, mockJSON, streamText } from './mock.mjs';
+import { planRequest, jsonInstructionSuffix, detectPlatform, platformCompatSummary } from './platforms-llm.mjs';
+
+/** 已确认不支持 reasoning_effort 的模型（baseUrl|model），进程内缓存，避免反复撞 400。 */
+const REASONING_UNSUPPORTED = new Set();
 
 /**
  * 统一模型网关。
@@ -87,7 +91,22 @@ export async function chat(opts) {
     max_tokens: maxTokens ?? activeConfig.maxTokens,
     stream: !!stream,
   };
-  if (json) body.response_format = { type: 'json_object' };
+  // 平台能力表：决定是否用 response_format / reasoning_effort / 加预算
+  const plan = planRequest({
+    baseUrl: activeConfig.baseUrl,
+    model,
+    task,
+    json,
+    stream: !!stream,
+    maxTokens: maxTokens ?? activeConfig.maxTokens,
+  });
+  if (json && plan.useJsonMode) body.response_format = { type: 'json_object' };
+  if (json && plan.jsonViaPromptOnly) {
+    // 不支持 JSON 模式的平台：把要求写进最后一条 user 消息
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    if (lastUser) lastUser.content = `${lastUser.content}${jsonInstructionSuffix()}`;
+  }
+  if (plan.maxTokens && plan.maxTokens > body.max_tokens) body.max_tokens = plan.maxTokens;
 
   const tier = opts.tier || (config.tiers && config.tiers[role]) || 'auto';
   if (activeConfig.provider !== 'mock') {
@@ -96,8 +115,12 @@ export async function chat(opts) {
     const structured = json && activeConfig.jsonNoReasoning !== false;
     // 正文类任务：流式输出或长文本生成，推理对文笔没有帮助，只会挤占输出额度
     const proseTask = ['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai', 'judge_drafts'].includes(task);
+    // 平台明确不支持时不传；运行时撞到 400 也会记住
+    const effortKey = `${base}|${model}`;
+    const effortUnsupported = REASONING_UNSUPPORTED.has(effortKey) || plan.useReasoningEffort === false;
     let effort = null;
-    if (structured) effort = 'none';
+    if (effortUnsupported) effort = null;
+    else if (structured) effort = 'none';
     else if (proseTask) effort = 'none';
     else if (tier === 'off') effort = 'none';
     else if (['low', 'medium', 'high', 'max'].includes(tier)) effort = tier;
@@ -130,6 +153,9 @@ export async function chat(opts) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          // 平台能力表提供的必需头（如 OpenCode 的 x-opencode-session）打底，
+          // 用户在接入里配置的头覆盖它，方便自建网关改 session。
+          ...(plan.headers || {}),
           ...(activeConfig.headers || {}),
           ...(activeConfig.apiKey ? { Authorization: `Bearer ${activeConfig.apiKey}` } : {}),
         },
@@ -153,15 +179,28 @@ export async function chat(opts) {
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          const lines = buf.split('\n');
-          buf = lines.pop() || '';
-          for (const line of lines) {
-            const t = line.trim();
-            if (!t.startsWith('data:')) continue;
+        // 空闲看门狗：连接建立后长时间没有新数据就中止，避免任务无限挂起。
+        // 推理型模型首字可能要 1–2 分钟，这里给 150 秒；正常流式每几秒就有 chunk。
+        const idleMs = Math.max(60000, Number(config.streamIdleTimeoutMs) || 150000);
+        let idleTimer = null;
+        const armIdle = () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            try { reader.cancel(new Error(`流式响应 ${Math.round(idleMs / 1000)} 秒没有新数据，已中止`)); } catch {}
+          }, idleMs);
+        };
+        armIdle();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            armIdle();
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() || '';
+            for (const line of lines) {
+              const t = line.trim();
+              if (!t.startsWith('data:')) continue;
             const payload = t.slice(5).trim();
             if (payload === '[DONE]') continue;
             try {
@@ -175,6 +214,9 @@ export async function chat(opts) {
               if (j.usage) usage = j.usage;
             } catch {}
           }
+          }
+        } finally {
+          if (idleTimer) clearTimeout(idleTimer);
         }
         // 截断保护：推理吃光额度时正文为空，不能当成功返回
         if (!text.trim() && finishReason === 'length') {
@@ -184,7 +226,14 @@ export async function chat(opts) {
               : '模型输出被长度上限截断，正文为空。请调高「单次最大 tokens」后重试。',
           );
           err.truncated = true;
-          if (attempt < retries) { lastErr = err; await new Promise((r) => setTimeout(r, 400)); continue; }
+          if (attempt < retries) {
+            if (reasoningChars > 0 && body.max_tokens) {
+              body.max_tokens = Math.min(32000, Math.round(body.max_tokens * 1.8));
+            }
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
           throw err;
         }
         if (finishReason === 'length' && text.trim()) {
@@ -217,7 +266,15 @@ export async function chat(opts) {
             : '模型输出被长度上限截断，正文为空。请调高「单次最大 tokens」后重试。',
         );
         err.truncated = true;
-        if (attempt < retries) { lastErr = err; await new Promise((r) => setTimeout(r, 400)); continue; }
+        if (attempt < retries) {
+          // 有些网关不能关闭推理，只能加预算把“推理 + 正文”一起放下
+          if (reasoningText && body.max_tokens) {
+            body.max_tokens = Math.min(32000, Math.round(body.max_tokens * 1.8));
+          }
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
         throw err;
       }
       const pt = j.usage?.prompt_tokens ?? promptTokens;
@@ -244,6 +301,8 @@ export async function chat(opts) {
       if ((e.status === 400 || e.status === 422) && compatFixes < 3) {
         const fix = applyCompatFix(body, e.message);
         if (fix) {
+          // 记住这个模型不接受 reasoning_effort，避免每次都先撞 400 再重试
+          if (fix === 'drop reasoning_effort') REASONING_UNSUPPORTED.add(`${base}|${model}`);
           compatFixes++;
           attempt--;
           lastErr = e;
@@ -359,7 +418,7 @@ export async function ping(opts = {}) {
       model: opts.model || target.model,
       connectionId: opts.model ? '' : target.connectionId,
       config,
-      maxTokens: 32,
+      maxTokens: 256,
       temperature: 0,
       tier: 'off',
       retries: 0,

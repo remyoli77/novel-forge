@@ -483,6 +483,14 @@ export function validateOutlineRuleMath(project, chapter, { memory, prior: prior
     if (!covered) {
       // 0 变化只是说明“本章没动这项”，不需要 ruleOps 来源；真正的漏记由非零值报错。
       if (Math.abs(d.delta) <= 0.001) continue;
+      // 状态本身没有任何操作能改它 → 这是规则卡缺口，不是大纲错误。
+      // 报 warning 并指向规则卡，避免自动重建陷入死循环（改大纲永远修不好规则卡）。
+      const changeable = model.terms.some((t) => (t.effects || []).some((e) => e.key === key));
+      if (!changeable && !hasDynamic) {
+        issues.push(issue('warning', 'rulebook.state',
+          `「${st.label}」没有任何规则操作能改变它，但大纲声明了变化 ${d.raw.change || ''}；请先在规则卡补一条操作（effects 指向「${st.key}」），或改大纲不要动这个状态`));
+        continue;
+      }
       issues.push(issue('error', 'outline.ruleOps',
         `「${st.label}」声明了变化 ${d.raw.change || ''}，但没有对应的 ruleOps 来源；数值代价不能凭空出现`));
       continue;
@@ -881,6 +889,20 @@ export function validateRulebook(project) {
 
   if (!rb.turnRule) issues.push(issue('warning', 'rulebook.turnRule', '没有转机规则；主角走到绝境时容易写成临时开挂或死路'));
   if (!(rb.open || []).length) issues.push(issue('warning', 'rulebook.open', '没有允许发散的空白；大纲容易把后续剧情写死'));
+
+  // 每个数值状态都应有操作能改变它，否则大纲写它的变化必然被判“凭空出现”
+  const changedKeys = new Set();
+  for (const t of terms) {
+    const mt = model?.terms.find((x) => x.name === t.name);
+    for (const e of mt?.effects || []) changedKeys.add(e.key);
+  }
+  for (const s of state) {
+    const ms = model?.byKey.get(s.key);
+    if (ms?.kind !== 'number') continue;
+    if (changedKeys.has(s.key)) continue;
+    issues.push(issue('warning', `rulebook.state.${s.key}`,
+      `状态「${s.label || s.key}」没有任何操作能改变它；大纲写它的变化会被判「凭空出现」。补一条操作并让 effects 指向它，或删掉这个状态。`));
+  }
 
   const worldText = (project?.bible?.worldRules || []).join('\n');
   for (const word of ['破', '补全', '改', '读', '抹', '转']) {

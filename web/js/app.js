@@ -932,8 +932,10 @@ async function openConfig() {
     writerBMode: c.writerBMode || 'off', writerBRole: c.writerBRole || 'critic',
     writerB: c.writerB || '', pricing: c.pricing || {}, hasKey: !!cfg.hasKey,
   };
-  let connections = (Array.isArray(c.connections) && c.connections.length ? c.connections : [fallbackConn])
-    .map((x) => JSON.parse(JSON.stringify(x)));
+  const connSeed = (Array.isArray(cfg.connections) && cfg.connections.length)
+    ? cfg.connections
+    : (Array.isArray(c.connections) && c.connections.length ? c.connections : [fallbackConn]);
+  let connections = connSeed.map((x) => JSON.parse(JSON.stringify(x)));
   let activeId = c.activeConnectionId || connections[0]?.id || 'conn_default';
   if (!connections.some((x) => x.id === activeId)) activeId = connections[0]?.id || 'conn_default';
   const activeConn = () => connections.find((x) => x.id === activeId) || connections[0];
@@ -1016,6 +1018,7 @@ async function openConfig() {
         </div>
         <span class="tiny muted" id="cfg-conn-active"></span>
       </div>
+      <div class="tiny muted hidden" id="cfg-conn-compat" style="margin-top:4px"></div>
       <div class="style-chips mt" id="cfg-conn-list"></div>
       <div class="row mt">
         <input class="input" id="cfg-conn-name" value="${esc(activeConn()?.name || '')}" placeholder="接入名称，例如 OpenCode Go" />
@@ -1616,15 +1619,28 @@ async function openConfig() {
         const current = activeConn();
         const label = $('#cfg-conn-active', m);
         if (label) label.textContent = `当前：${current?.name || '—'}`;
+        // 平台能力：来自后端识别，给用户一个“换平台会掉什么能力”的提示
+        const platformInfo = (conn) => {
+          const hit = (cfg.platforms || []).find((x) => x.id === conn.id);
+          return hit || null;
+        };
         list.innerHTML = connections.map((conn) => {
           const prov = conn.provider === 'mock'
             ? 'Mock'
             : ((presets.find((p) => p.baseUrl === conn.baseUrl) || {}).label || '自定义');
           const key = (conn.hasKey || conn.apiKey) ? ' · 已配 Key' : '';
-          return `<button class="style-chip ${conn.id === activeId ? 'on' : ''}" type="button" data-conn="${esc(conn.id)}">${esc(conn.name || '未命名')}<span class="tiny muted"> · ${esc(prov)}${key}</span></button>`;
+          const info = platformInfo(conn);
+          const caps = info?.compat ? `<span class="tiny muted" title="${esc(info.compat)}"> · ${esc((info.compat || '').split('：')[0])}</span>` : '';
+          return `<button class="style-chip ${conn.id === activeId ? 'on' : ''}" type="button" data-conn="${esc(conn.id)}">${esc(conn.name || '未命名')}<span class="tiny muted"> · ${esc(prov)}${key}</span>${caps}</button>`;
         }).join('') + (connections.length < 2
           ? '<button class="style-chip" type="button" data-conn-add>＋ 新增接入</button>'
           : '<span class="chip plain tiny">已达上限 · 最多 2 个接入</span>');
+        const activeInfo = platformInfo(current);
+        const compatEl = $('#cfg-conn-compat', m);
+        if (compatEl) {
+          compatEl.textContent = activeInfo?.compat || '';
+          compatEl.classList.toggle('hidden', !activeInfo?.compat);
+        }
         $$('[data-conn]', list).forEach((b) => b.addEventListener('click', () => switchConn(b.dataset.conn)));
         $('[data-conn-add]', list)?.addEventListener('click', addConn);
       };

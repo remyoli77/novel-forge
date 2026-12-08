@@ -867,10 +867,35 @@ export async function generateOutline(project, n) {
     messages: prep.messages,
     role: 'outliner', task: 'outline',
     ctx: { project, chapter: { n }, cast: castNames(project), extra: {} },
+    // 推理型网关会先吃掉几千 token 再输出 JSON；4000 根本不够，给到 12000
+    maxTokens: Math.max(12000, Number(getConfig().maxTokens) || 0),
   });
   account(project, res);
   const { outline, chapter } = applyOutline(project, n, res.data, prep.existingTitles);
   if (!meta.title) meta.title = chapter.title;
+
+  // 单章生成也必须过规则闸门：非法大纲不进完成态，先按账本重建
+  if (project.bible?.rulebook) {
+    const math = validateOutlineRuleMath(project, getChapter(project.id, n), { memory: getMemory(project.id) });
+    const errors = (math.issues || []).filter((x) => x.level === 'error');
+    if (errors.length && project.settings?.autoRebuildOutline !== false) {
+      const repaired = await regenerateOutlineForRuleConflict(project, n, { maxAttempts: 2 });
+      return {
+        outline: repaired.outline || outline,
+        chapter: getChapter(project.id, n),
+        usage: addUsage(res.usage, repaired.usage || { prompt: 0, completion: 0 }),
+        cost: (res.cost || 0) + (repaired.cost || 0),
+        context: prep.assembled,
+        repaired: repaired.fixed,
+        repairIssues: repaired.issues || errors,
+      };
+    }
+    if (errors.length) {
+      const err = new Error(`大纲规则校验未通过：${formatRuleIssues(errors)}。请补规则卡操作或手工修正大纲。`);
+      err.ruleIssues = errors;
+      throw err;
+    }
+  }
   return { outline, chapter, usage: res.usage, cost: res.cost, context: prep.assembled };
 }
 
@@ -883,6 +908,7 @@ export async function draftOutline(projectId, n) {
     messages: prep.messages,
     role: 'outliner', task: 'outline',
     ctx: { project, chapter: { n }, cast: castNames(project), extra: {} },
+    maxTokens: Math.max(12000, Number(getConfig().maxTokens) || 0),
   });
   account(project, res);
   return { n, data: res.data, existingTitles: prep.existingTitles, usage: res.usage, cost: res.cost };
@@ -1966,6 +1992,9 @@ export function shouldRevertRepair({
 /**
  * 章节自动闭环：写（已完成）→ 审 → 修 → 再审，直到通过 / 停手。
  * 判定权在代码：verdict 决定定点修还是整章重写；停止条件防止震荡与烧钱。
+ *
+ * 保护：每轮记录“最好版本”，闭环结束时若当前版本比最好版本差，自动回滚到最好版本。
+ * 真实模型实测过整章重写把 3.6 分改成 2.2、字数掉到 881 的情况，不能只看最后一轮。
  */
 export async function autoLoopChapter(project, n, {
   maxRounds = 3,
@@ -1975,6 +2004,7 @@ export async function autoLoopChapter(project, n, {
   const settings = project.settings || {};
   const roundsLimit = Math.max(1, Math.min(5, Number(maxRounds) || Number(settings.autoLoopRounds) || 3));
   const costLimit = Math.max(0, Number(maxCost) || Number(settings.autoLoopMaxCost) || 0);
+  const targetWords = Number(project.lengthPlan?.wordsPerChapter) || 2400;
   const history = [];
   let totalCost = 0;
   let totalUsage = { prompt: 0, completion: 0 };
@@ -1982,6 +2012,35 @@ export async function autoLoopChapter(project, n, {
   let lastFlags = [];
   let verdict = null;
   let stopReason = '';
+  // 最好版本：分数高、high 少、阻断少、字数不离谱
+  let best = null;
+  const badness = (v) => (v.highCount || 0) + (v.blocking?.length || 0) * 2;
+  const snapshot = (round, review, flags) => {
+    const ch = getChapter(project.id, n);
+    if (!ch?.text?.trim()) return null;
+    return {
+      round,
+      score: typeof review?.composite === 'number' ? review.composite : null,
+      highCount: (review?.issues || []).filter((x) => x.severity === 'high').length,
+      blocking: review?.ruleAudit?.failed?.filter((x) => x.blocking).map((x) => x.id) || [],
+      words: ch.wordCount || countWords(ch.text),
+      text: ch.text,
+      versions: JSON.parse(JSON.stringify(ch.versions || [])),
+      currentVersion: ch.currentVersion || 0,
+      outline: ch.outline ? JSON.parse(JSON.stringify(ch.outline)) : null,
+      review: review ? JSON.parse(JSON.stringify(review)) : null,
+      flags: JSON.parse(JSON.stringify(flags || [])),
+    };
+  };
+  const better = (a, b) => {
+    if (!a) return false;
+    if (!b) return true;
+    const aBad = badness(a); const bBad = badness(b);
+    if (aBad !== bBad) return aBad < bBad;
+    if ((a.score ?? 0) !== (b.score ?? 0)) return (a.score ?? 0) > (b.score ?? 0);
+    // 同分时保留字数更接近目标的版本（防止重写把 2400 字砍成 881 字）
+    return Math.abs(a.words - targetWords) < Math.abs(b.words - targetWords);
+  };
 
   for (let round = 1; round <= roundsLimit; round++) {
     const chapter = getChapter(project.id, n);
@@ -2001,6 +2060,8 @@ export async function autoLoopChapter(project, n, {
     totalUsage = addUsage(totalUsage, reviewed.usage || { prompt: 0, completion: 0 });
 
     verdict = decideVerdict({ review: lastReview, flags: lastFlags, settings, rounds: round });
+    const snap = snapshot(round, lastReview, lastFlags);
+    if (snap && better(snap, best)) best = snap;
     history.push({
       round,
       verdict: verdict.verdict,
@@ -2008,6 +2069,7 @@ export async function autoLoopChapter(project, n, {
       highCount: verdict.highCount,
       blocking: verdict.blocking,
       reasons: verdict.reasons,
+      words: snap?.words ?? null,
       cost: totalCost,
     });
     onRound?.(round, verdict, totalCost);
@@ -2039,6 +2101,39 @@ export async function autoLoopChapter(project, n, {
     }
   }
 
+  // 收尾：若最后一版比最好版本差，回滚到最好版本（保留版本历史，不物理删除）
+  let restored = false;
+  const finalCh = getChapter(project.id, n);
+  if (best && finalCh?.text && best.text !== finalCh.text) {
+    const finalSnap = {
+      score: finalCh.review?.composite ?? null,
+      highCount: (finalCh.review?.issues || []).filter((x) => x.severity === 'high').length,
+      blocking: finalCh.review?.ruleAudit?.failed?.filter((x) => x.blocking).map((x) => x.id) || [],
+      words: finalCh.wordCount || countWords(finalCh.text),
+    };
+    const finalAccepted = finalCh.review?.verdict === 'accept';
+    if (!finalAccepted && better(best, finalSnap)) {
+      finalCh.text = best.text;
+      finalCh.wordCount = best.words;
+      finalCh.versions = best.versions;
+      finalCh.currentVersion = best.currentVersion;
+      if (best.outline) finalCh.outline = best.outline;
+      finalCh.review = best.review;
+      finalCh.flags = best.flags;
+      if (finalCh.status !== 'approved') finalCh.status = 'reviewed';
+      saveChapter(project.id, finalCh);
+      const meta = project.chapters.find((c) => c.n === n);
+      if (meta) {
+        meta.wordCount = best.words;
+        meta.scores = best.review?.scores || null;
+        meta.composite = best.score;
+        if (meta.status !== 'approved') meta.status = 'reviewed';
+      }
+      restored = true;
+      stopReason = `${stopReason}${stopReason ? '；' : ''}已回滚到第 ${best.round} 轮的更好版本（${best.score ?? '—'} 分 / ${best.words} 字）`;
+    }
+  }
+
   // 收尾：闭环结束后登记记忆，保证下一章读到最新事实
   let chronicle = null;
   try {
@@ -2061,6 +2156,10 @@ export async function autoLoopChapter(project, n, {
     cost: totalCost,
     usage: totalUsage,
     chronicle: !!chronicle,
+    restored,
+    bestRound: best?.round || null,
+    bestScore: best?.score ?? null,
+    bestWords: best?.words ?? null,
   };
 
   const ch = getChapter(project.id, n);

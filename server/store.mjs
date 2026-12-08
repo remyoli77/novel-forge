@@ -536,17 +536,25 @@ export function saveConfig(patch = {}) {
   }
 
   // 3) Key 只进 secrets：按连接 id 保存，删除接入时一并清理
+  // 防呆：明显不像 Key 的短字符串（长度 < 8 或全是占位符）一律拒收，避免误操作把真 Key 覆盖掉。
+  const looksLikeKey = (v) => typeof v === 'string' && v.trim().length >= 8 && !/^[x*.\-\s]+$/i.test(v.trim());
   for (const raw of (Array.isArray(patch.connections) ? patch.connections : [])) {
     if (!raw || raw.apiKey === undefined) continue;
     const id = normalizeConnection(raw).id;
-    if (raw.apiKey) connectionKeys[id] = String(raw.apiKey);
-    else delete connectionKeys[id];
+    if (raw.apiKey) {
+      if (looksLikeKey(raw.apiKey)) connectionKeys[id] = String(raw.apiKey);
+      else if (!connectionKeys[id]) throw new Error(`接入「${id}」的 API Key 太短，已拒绝保存（避免误覆盖真实 Key）`);
+    } else delete connectionKeys[id];
     secretsChanged = true;
   }
   if (patch.apiKey !== undefined) {
     if (patch.apiKey) {
-      connectionKeys[activeConnectionId] = String(patch.apiKey);
-      if (activeConnectionId === 'conn_default') secrets.apiKey = String(patch.apiKey);
+      if (looksLikeKey(patch.apiKey)) {
+        connectionKeys[activeConnectionId] = String(patch.apiKey);
+        if (activeConnectionId === 'conn_default') secrets.apiKey = String(patch.apiKey);
+      } else if (!connectionKeys[activeConnectionId]) {
+        throw new Error('API Key 太短，已拒绝保存（避免误覆盖真实 Key）');
+      }
     } else {
       delete connectionKeys[activeConnectionId];
       if (activeConnectionId === 'conn_default') delete secrets.apiKey;

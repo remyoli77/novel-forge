@@ -35,6 +35,7 @@ import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, ledger
 import { validateOutlineContinuity } from './continuity.mjs';
 import { resolveReviewRules, validateReviewRules, compactReviewRules, evaluateDeterministicRules, summarizeRuleResults } from './rules.mjs';
 import { computeStyleStats, styleStatsBlock, styleDeviations } from './stylestat.mjs';
+import { detectPlatform, platformCompatSummary } from './platforms-llm.mjs';
 import { auditChain } from './chain.mjs';
 import { analyzeReference, dedupeCraftCards, dedupeExistingCards } from './reference.mjs';
 import { ocrDataUrl } from './ocr.mjs';
@@ -349,13 +350,21 @@ async function handle(req, res, url) {
 
   if (a === 'models' && method === 'GET') {
     const cfg = getConfig();
+    // 每个接入附平台能力摘要，设置页可提示“这个平台不支持什么”
+    const connections = (cfg.connections || []).map(({ apiKey: _k, ...c }) => ({
+      ...c,
+      compat: platformCompatSummary({ baseUrl: c.baseUrl, model: c.defaultModel || c.models?.writer || '' }),
+      platform: detectPlatform({ baseUrl: c.baseUrl, model: c.defaultModel || c.models?.writer || '' }).id,
+    }));
     return ok(res, {
       presets: PROVIDER_PRESETS,
       roles: ROLE_LIST,
       models: allKnownModels(cfg.modelList),
-      current: (({ apiKey, connections, ...rest }) => ({ ...rest, connections: (connections || []).map(({ apiKey: _k, ...c }) => c) }))(cfg),
+      current: (({ apiKey, connections: _c, ...rest }) => ({ ...rest }))(cfg),
+      connections,
       hasKey: !!cfg.apiKey,
       resolved: resolvedModelMap(cfg),
+      platforms: connections.map((c) => ({ id: c.id, name: c.name, platform: c.platform, compat: c.compat })),
     });
   }
 

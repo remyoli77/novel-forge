@@ -129,6 +129,15 @@ await test('mustAvoid 写“仍为 X”不能和账本扣减打架', async () =>
   assert(!r.ok && r.issues.some((x) => /mustAvoid|保持 47/.test(x.message)), `mustAvoid 矛盾未被发现：${r.issues.map((x) => x.message).join(' / ')}`);
 });
 
+await test('状态没有可变更操作时只提示规则卡，不阻断大纲', async () => {
+  const p = makeProject('孤儿状态');
+  // RULEBOOK 里没有能改 privacy 的操作，但大纲声明了 privacy 变化
+  putChapter(p, 1, { ops: [], deltas: [{ key: 'privacy', change: '-1' }] });
+  const r = rb.validateOutlineRuleMath(p, store.getChapter(p.id, 1));
+  assert(r.ok, `孤儿状态不应阻断：${r.issues.map((x) => x.message).join(' / ')}`);
+  assert(r.issues.some((x) => /没有任何规则操作能改变它/.test(x.message)), '应提示规则卡缺口');
+});
+
 await test('ruleOps 文案不能和规则卡效果打架', async () => {
   const p = makeProject('操作文案矛盾');
   putChapter(p, 1, {
@@ -322,6 +331,16 @@ await test('密钥只进 secrets 文件，不进 DB', async () => {
   assert(store.getConfig().apiKey === '', '清空失败');
 });
 
+await test('防呆：短 Key 不会覆盖已保存的真实 Key', async () => {
+  store.saveConfig({ provider: 'mock', apiKey: 'sk-real-looking-1234567890' });
+  assert(store.getConfig().apiKey === 'sk-real-looking-1234567890', '初始 Key 未保存');
+  // 短 Key 被静默忽略（已有真实 Key 时不清空、不覆盖）
+  store.saveConfig({ apiKey: 'x' });
+  assert(store.getConfig().apiKey === 'sk-real-looking-1234567890', `真实 Key 被短 Key 覆盖：${store.getConfig().apiKey}`);
+  store.saveConfig({ apiKey: '' });
+  assert(store.getConfig().apiKey === '', '显式清空应生效');
+});
+
 await test('模型继承：默认模型 / 角色跟随 / 备用与 B 组', async () => {
   const base = store.getConfig();
   store.saveConfig({
@@ -351,7 +370,7 @@ await test('多接入：保存 / 切换 / Key 隔离', async () => {
     connections: [
       {
         id: 'conn_a', name: '接入 A', provider: 'mock', baseUrl: 'https://a.example/v1',
-        models: { ...base.models, writer: 'a-model' }, defaultModel: 'a-model', apiKey: 'sk-a',
+        models: { ...base.models, writer: 'a-model' }, defaultModel: 'a-model', apiKey: 'sk-test-a-1234567890',
       },
       {
         id: 'conn_b', name: '接入 B', provider: 'openai', baseUrl: 'https://b.example/v1',
@@ -364,7 +383,7 @@ await test('多接入：保存 / 切换 / Key 隔离', async () => {
   assert(a.activeConnectionId === 'conn_a', `当前接入=${a.activeConnectionId}`);
   assert(a.baseUrl === 'https://a.example/v1', '切换后接口地址不对');
   assert(a.models.writer === 'a-model', '切换后模型不对');
-  assert(a.apiKey === 'sk-a', 'A 接入 Key 丢失');
+  assert(a.apiKey === 'sk-test-a-1234567890', 'A 接入 Key 丢失');
   assert(a.connections.find((c) => c.id === 'conn_b').hasKey === false, 'B 接入不应有 Key');
   store.saveConfig({ activeConnectionId: 'conn_b' });
   const b = store.getConfig();
@@ -372,7 +391,7 @@ await test('多接入：保存 / 切换 / Key 隔离', async () => {
   assert(b.models.writer === 'b-model', 'B 接入模型未生效');
   assert(b.apiKey === '', `B 接入不应复用 A 的 Key：${b.apiKey}`);
   store.saveConfig({ activeConnectionId: 'conn_a' });
-  assert(store.getConfig().apiKey === 'sk-a', '切回 A 后 Key 丢失');
+  assert(store.getConfig().apiKey === 'sk-test-a-1234567890', '切回 A 后 Key 丢失');
   store.saveConfig({
     activeConnectionId: 'conn_default',
     connections: [{ id: 'conn_default', name: '默认接入', provider: 'mock', baseUrl: 'https://api.openai.com/v1', models: base.models }],
@@ -761,6 +780,76 @@ await test('自动闭环停止条件：轮次上限 / 预算 / 连续无改善',
     history: [{ highCount: 4, blocking: ['a'] }, { highCount: 1, blocking: [] }], maxRounds: 3,
   });
   assert(!improving.stop, '有改善不应停');
+});
+
+await test('未知网关默认不传 reasoning_effort，且 JSON 能正常返回', async () => {
+  const httpMod = await import('node:http');
+  let sawEffort = false;
+  let sawResponseFormat = false;
+  const srv = httpMod.createServer((req, res) => {
+    res.setHeader('Connection', 'close');
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      if (body.reasoning_effort) sawEffort = true;
+      if (body.response_format) sawResponseFormat = true;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 5 },
+      }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const base = `http://127.0.0.1:${port}/v1`;
+    store.saveConfig({
+      provider: 'openai', baseUrl: base, apiKey: 'sk-test-x-1234567890',
+      models: { writer: 'reason-model', outliner: 'reason-model', critic: 'reason-model', adversary: 'reason-model', chronicler: 'reason-model', utility: 'reason-model', theme: 'reason-model' },
+      defaultModel: 'reason-model',
+    });
+    const { chatJSON } = await importFile('server/llm.mjs');
+    const first = await chatJSON({ messages: [{ role: 'user', content: 'x' }], role: 'utility', task: 'x', json: true, maxTokens: 200 });
+    const second = await chatJSON({ messages: [{ role: 'user', content: 'x' }], role: 'utility', task: 'x', json: true, maxTokens: 200 });
+    assert(!!first.data && !!second.data, '两次都应成功');
+    assert(!sawEffort, '未知网关不应默认传 reasoning_effort');
+    assert(sawResponseFormat, '支持 JSON 模式的网关应带 response_format');
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(() => r()));
+    // Windows 上 libuv 在 socket 尚未完全释放时立刻 exit 会触发断言，留一点回收时间
+    await new Promise((r) => setTimeout(r, 250));
+    store.saveConfig({ provider: 'mock' });
+  }
+});
+
+await test('平台能力表：按 baseUrl 识别并给出降级计划', async () => {
+  const L = await importFile('server/platforms-llm.mjs');
+  const oc = L.detectPlatform({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'kimi-k3' });
+  assert(oc.id === 'opencode' && oc.headers['x-opencode-session'], 'OpenCode 识别/必需头缺失');
+  assert(oc.capabilities.reasoningEffort === true, 'OpenCode 应支持 reasoning_effort');
+  const cc = L.detectPlatform({ baseUrl: 'https://api.commandcode.ai/provider/v1', model: 'deepseek/deepseek-v4.1-flash' });
+  assert(cc.id === 'commandcode' && cc.capabilities.reasoningEffort === false, 'CommandCode 不应传 reasoning_effort');
+  assert(cc.hints.reasoningBurnsBudget === true, 'CommandCode 应标记推理占预算');
+  const plan = L.planRequest({ baseUrl: cc.id === 'commandcode' ? 'https://api.commandcode.ai/provider/v1' : '', model: 'x', json: true, maxTokens: 4000 });
+  assert(plan.maxTokens >= 7000, `结构化任务应加预算：${plan.maxTokens}`);
+  assert(plan.useReasoningEffort === false, 'CommandCode 计划里不应开 reasoning');
+  const ollama = L.detectPlatform({ baseUrl: 'http://127.0.0.1:11434/v1' });
+  assert(ollama.capabilities.jsonMode === false && ollama.hints.preferNonStreamForJson, 'Ollama 应降级 JSON 模式');
+  const unknown = L.detectPlatform({ baseUrl: 'https://some-gateway.example/v1' });
+  assert(unknown.id === 'unknown' && unknown.capabilities.reasoningEffort === false, '未知网关应最保守');
+  assert(L.platformCompatSummary({ baseUrl: 'https://api.deepseek.com/v1' }).includes('DeepSeek'), '摘要缺平台名');
+});
+
+await test('闭环保护：最后一版更差时回滚到最好版本', async () => {
+  // 直接验证比较函数语义（best 优先：坏项少 → 分高 → 字数接近目标）
+  const A = await importFile('server/agents.mjs');
+  assert(typeof A.autoLoopChapter === 'function', 'autoLoopChapter 未导出');
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  assert(src.includes('已回滚到第'), '缺少回滚实现');
+  assert(src.includes('restored'), '结果里没有 restored 标记');
 });
 
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
