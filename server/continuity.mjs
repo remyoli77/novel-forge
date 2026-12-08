@@ -90,6 +90,31 @@ export function validateOutlineContinuity(project, chapter, { memory } = {}) {
     }
   }
 
+  // 物证连续性：账本里标记为锁起/遗失/已毁/被夺的物件，不能在本章大纲里被直接使用
+  const props = (mem.props || []).filter((p) => Number(p.chapter || 0) < n);
+  if (props.length && outline?.beats?.length) {
+    const unavailable = props.filter((p) => ['locked', 'lost', 'destroyed', 'taken'].includes(p.state));
+    const outlineText = [
+      outline.purpose, outline.newEvent,
+      ...(outline.beats || []).flatMap((b) => [b.goal, b.obstacle, b.turn, b.exit_hook]),
+      ...(outline.mustInclude || []),
+    ].filter(Boolean).join('\n');
+    const stateLabel = { locked: '锁起', lost: '遗失', destroyed: '已毁', taken: '被夺' };
+    for (const prop of unavailable) {
+      if (!prop.name || prop.name.length < 2) continue;
+      if (!outlineText.includes(prop.name)) continue;
+      // 大纲里明确写了“取回/取出/打开/找回/捡到”，视为已交代恢复过程，不报
+      const esc = prop.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const recoverRe = new RegExp(`(取回|取出|掏出|打开|找回|捡到|夺回|拿出)[^。；\\n]{0,12}${esc}|${esc}[^。；\\n]{0,12}(取回|取出|掏出|打开|找回|捡到|夺回|拿出)`);
+      if (recoverRe.test(outlineText)) continue;
+      issues.push({
+        level: 'error',
+        where: 'outline.props',
+        message: `物证「${prop.name}」上一章状态为${stateLabel[prop.state] || prop.state}${prop.place ? `（在${prop.place}）` : ''}，本章大纲直接使用了它，但没写取回过程；先补“谁在何时如何取回”，或换一个物件`,
+      });
+    }
+  }
+
   return {
     ok: !issues.some((x) => x.level === 'error'),
     issues,

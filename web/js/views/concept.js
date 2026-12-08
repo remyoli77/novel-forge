@@ -386,6 +386,10 @@ function bibleHtml() {
           <button class="btn tiny ghost" type="button" id="check-rulebook">校验规则</button>
         </div>
       </div>
+      ${(b.rulebookAudit && !b.rulebookAudit.ok) ? `<div class="flag-row mt" style="align-items:flex-start">
+        <span class="chip bad tiny">规则卡待修</span>
+        <span class="small">生成章节时会卡住：${(b.rulebookAudit.issues || []).filter((x) => x.level === 'error').slice(0, 3).map((x) => esc(x.message)).join('；') || '存在结构错误'}</span>
+      </div>` : ''}
       <div class="grid-2 mt">
         <div class="field"><label>公理（一行一条，真正不可违背）</label>
           <textarea class="input" id="rule-principles" rows="4" placeholder="规则必须以文字张贴，朗读才生效">${esc(principlesText)}</textarea></div>

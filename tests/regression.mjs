@@ -861,6 +861,94 @@ await test('单次调用总预算：超时后不再无限重试', async () => {
   assert(src.includes('remaining()'), '缺少剩余预算计算');
 });
 
+await test('规则卡严格模式：孤儿状态与缺操作升为 error', async () => {
+  const p = makeProject('严格规则卡');
+  // RULEBOOK 的 privacy 没有操作能改，worldRules 提到“读”但没有读操作
+  p.bible.worldRules = ['读一次刻痕会变浅'];
+  store.saveProject(p);
+  const loose = rb.validateRulebook(p);
+  const strict = rb.validateRulebook(p, { strict: true });
+  assert(loose.ok, `宽松模式不应阻断：${loose.issues.map((x) => x.message).join(' / ')}`);
+  assert(!strict.ok, '严格模式应阻断');
+  const errs = strict.issues.filter((x) => x.level === 'error').map((x) => x.message).join(' / ');
+  assert(/没有任何操作能改变它/.test(errs), `孤儿状态未报错：${errs}`);
+  assert(/读.*没有对应操作定义/.test(errs), `缺操作未报错：${errs}`);
+});
+
+await test('mustAvoid 确定性命中：人名+动作、引号原句', async () => {
+  const p = makeProject('mustAvoid 检查');
+  const mem = store.getMemory(p.id);
+  const chapter = {
+    n: 1,
+    outline: { mustAvoid: ['不写老周正面递票', '不出现「账上不留，人就轻」'] },
+  };
+  const text = '老周站在门外，把死当票递上来。他说：账上不留，人就轻。';
+  const { flags } = runChecks({ project: p, chapter, text, memory: mem });
+  const hits = flags.filter((f) => f.type === 'must_avoid');
+  assert(hits.length >= 2, `mustAvoid 命中不足：${JSON.stringify(flags.map((f) => f.type))}`);
+  assert(hits.some((f) => /老周/.test(f.detail)), '人名+动作未命中');
+  assert(hits.some((f) => /账上不留/.test(f.detail)), '引号原句未命中');
+});
+
+await test('mustAvoid 不误伤：只提到人名、没有该动作', async () => {
+  const p = makeProject('mustAvoid 不误伤');
+  const mem = store.getMemory(p.id);
+  const chapter = { n: 1, outline: { mustAvoid: ['不写老周正面递票'] } };
+  const text = '林砚听说老周昨夜来过，但没见到人。';
+  const { flags } = runChecks({ project: p, chapter, text, memory: mem });
+  assert(!flags.some((f) => f.type === 'must_avoid'), `误报：${JSON.stringify(flags.filter((f) => f.type === 'must_avoid'))}`);
+});
+
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
+await test('物证账本：锁起的物件不能在大纲里被直接使用', async () => {
+  const p = makeProject('物证账本');
+  const mem = store.getMemory(p.id);
+  mem.props = [{ id: 'prp1', name: '缺口刻刀', state: 'locked', place: '柜底铁盒', chapter: 1, knownBy: ['林砚'] }];
+  store.saveMemory(p.id, mem);
+  const bad = validateOutlineContinuity(p, {
+    n: 2,
+    outline: {
+      purpose: '比对刻刀', newEvent: '拿出刻刀',
+      beats: [{ pov: '林砚', place: '当铺', time: '夜', goal: '看刻刀', obstacle: '锁着', turn: '他把缺口刻刀放在柜面上比对', exit_hook: '门外有人' }],
+      mustInclude: [],
+    },
+  }, { memory: store.getMemory(p.id) });
+  assert(!bad.ok, '锁起的物证被直接使用应报错');
+  assert(bad.issues.some((x) => /缺口刻刀/.test(x.message)), `未点名物证：${bad.issues.map((x) => x.message).join(' / ')}`);
+  const ok = validateOutlineContinuity(p, {
+    n: 2,
+    outline: {
+      purpose: '比对刻刀', newEvent: '取出刻刀',
+      beats: [{ pov: '林砚', place: '当铺', time: '夜', goal: '看刻刀', obstacle: '锁着', turn: '他打开柜底铁盒取出缺口刻刀，放在柜面上比对', exit_hook: '门外有人' }],
+      mustInclude: [],
+    },
+  }, { memory: store.getMemory(p.id) });
+  assert(ok.ok, `写了取回过程仍被拦：${ok.issues.map((x) => x.message).join(' / ')}`);
+});
+
+await test('物证账本：编年史抽取后按章累积并带历史', async () => {
+  const p = makeProject('物证累积');
+  const mem0 = store.getMemory(p.id);
+  mem0.props = [];
+  store.saveMemory(p.id, mem0);
+  const m1 = M.applyChronicle(store.getMemory(p.id), {
+    propsAdd: [{ name: '死当票', state: 'taken', holder: '陆先生', note: '离柜作废' }],
+  }, { n: 1, text: '', outline: {} });
+  store.saveMemory(p.id, m1);
+  const mem1 = store.getMemory(p.id);
+  const applied = M.applyChronicle(mem1, {
+    propsAdd: [{ name: '死当票', state: 'held', holder: '沈默', note: '从陆先生手里取回' }],
+  }, { n: 2, text: '', outline: {} });
+  store.saveMemory(p.id, applied);
+  const mem2 = store.getMemory(p.id);
+  const prop = mem2.props.find((x) => x.name === '死当票');
+  assert(prop, '物证未入库');
+  assert(prop.state === 'held' && prop.holder === '沈默', `状态未更新：${prop.state}/${prop.holder}`);
+  assert((prop.history || []).length === 2, `历史条数=${(prop.history || []).length}`);
+  assert(prop.chapter === 2, `章节=${prop.chapter}`);
+});
+
+console.log(`
+结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 process.exit(failed ? 1 : 0);

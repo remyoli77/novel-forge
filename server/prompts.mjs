@@ -215,6 +215,7 @@ ${authorBlock ? `\n${authorBlock}\n` : ''}
    - principles 3–7 条，只写不可违背的公理；
    - terms 3–6 个操作（如：破/补全/改/读/抹/转移），每个写清 definition、cost、exception、effects；
    - state 2–8 个可追踪状态（如岁数、部位、区域），写 key、label、initial、type、unit、notes；
+     每个会被剧情消耗或改变的状态，必须至少有一个 terms 操作能产生它的变化（例如“本夜剩余笔数”要有“典/销”这类操作，effects 指向它）。没有操作能改变的状态，大纲里写它的变化就会被判“凭空出现”。
      凡会被计数或扣减的状态（层数、格数、次数、张数、年数）必须 type=number、initial 写数字、unit 写单位；不要用“亮/灭/有/无”这类文本值代替可计数状态。
    - effects 是这篇小说真正可计算的代价：每个固定效果写 {"key":"状态key","delta":-1}；金额/数量取决于被改对象的写 {"key":"...","delta":null,"dynamic":true}；
    - 同一操作有多个分支代价时，effects 只写主分支，其他分支放 exception；不要把“改向则折三年”和“折一年”相加；
@@ -316,6 +317,36 @@ ${bibleBlock}
 }
 
 /* ---------------- 2.7 主题卡（从现有圣经反推） ---------------- */
+
+export function rulebookRepairMessages({ project, bibleBlock, issues = '' }) {
+  const current = JSON.stringify(project?.bible?.rulebook || {}, null, 1).slice(0, 6000);
+  return [
+    { role: 'system', content: sys('世界规则系统修复师') },
+    {
+      role: 'user',
+      content: `下面这本小说的规则系统有可执行性缺陷。只补规则层，不改剧情、不改圣经。
+
+${bibleBlock}
+
+当前规则系统 JSON：
+${current}
+
+校验发现的问题：
+${issues || '（未提供具体问题，请按下面要求自检）'}
+
+修复要求：
+1. 每个数值状态（type=number）都必须至少有 1 个 term 的 effects 指向它；否则这个状态一旦被大纲改动就会被判“凭空出现”。
+   - 如果这个状态不该被改变，删掉它，或改成 type=text。
+   - 如果它该被改变，补一个合法操作（如“典/销/赎/破/读/抹/补/审/留/兑”）并让 effects 指向它。
+2. 圣经公理里出现的关键动词（破/补全/改/读/抹/转），必须在 terms 里有同名或同义操作定义，写清 definition / cost / exception / effects。
+3. effects 只写主分支；多分支代价放 exception，不要把多个代价相加。
+4. 不要新增圣经里没有的状态或操作；不要改动 principles / turnRule / open，除非它们与修复直接冲突。
+5. 输出完整规则系统 JSON（principles/terms/state/turnRule/open 全都要有）。
+
+只输出 JSON。`,
+    },
+  ];
+}
 
 export function themeCardMessages({ project, bibleBlock }) {
   return [
@@ -835,6 +866,7 @@ ${text}
 - relationsRetire：本章明确破裂、结束或失效的旧关系，写 from/to/type；没有就留空数组。
 - factsAdd：本章明确改变/确立的"事实"，用于后续一致性审计。subject 用正文里的角色/物品/组织名；predicate 只能用 生死/位置/持有/关系/身份/知情/状态/年龄/职业/阵营/职位；object 写短结论（如"死亡""在城西旧宅""持有旧印""知道掌柜身份"）。
 - factsRetire：本章明确失效的旧事实（丢失物品、离开某地、死亡、秘密公开等），写 subject + predicate + object。
+- propsAdd：本章关键物件（物证/信物/文件/凶器/钥匙等）的状态变化。name 用正文里的称呼；state 只能是 held（在某人手里）/ locked（被锁进某处）/ lost（遗失）/ destroyed（损毁）/ taken（被夺走）/ unknown；holder 写持有人，place 写地点，knownBy 写知道这件东西在哪的人；没有状态变化就留空数组。只登记一旦被写错就会出戏的物件，不要登记杯子碗筷这类背景物。
 - promises：本章产生的承诺/欠账，以及本章兑现或违背的旧承诺。
   - action=open：谁对谁承诺了什么、或主角欠下什么，必须能写成一句话；dueCh 写预计兑现章（没有就 null）。
   - action=pay：本章明确兑现，text 必须与当初承诺一致；cost 写兑现付出的代价。
@@ -853,7 +885,8 @@ ${text}
  "relationsAdd":[{"from":"林砚","to":"沈岚","type":"合作","note":"共同查账后暂时结盟"}],
  "relationsRetire":[{"from":"林砚","to":"老周","type":"师徒"}],
  "factsAdd":[{"subject":"林砚","predicate":"位置","object":"城西旧宅"}],
- "factsRetire":[{"subject":"林砚","predicate":"持有","object":"旧印"}]}
+ "factsRetire":[{"subject":"林砚","predicate":"持有","object":"旧印"}],
+ "propsAdd":[{"name":"缺口刻刀","state":"locked","holder":"","place":"柜底铁盒","knownBy":["林砚"]}]}
 只输出 JSON。`,
     },
   ];

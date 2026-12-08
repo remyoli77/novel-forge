@@ -665,18 +665,21 @@ function reviewHtml() {
       <button class="btn sm primary" id="aside-review">立即审校</button></div>`;
   }
   const flagFixable = (S.chapter?.flags || []).some((f) =>
-    ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned'].includes(f.type));
+    ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'must_avoid'].includes(f.type));
   const fixable = flagFixable || (r?.issues || []).some((it) => it.quote && it.quoteVerified && ['high', 'medium'].includes(it.severity));
 
   const loop = S.chapter?.loopAudit;
   const loopHtml = loop ? `<div class="card" style="padding:10px;margin-bottom:10px">
     <div class="row" style="justify-content:space-between">
       <span class="serif" style="font-size:13px">自动闭环</span>
-      <span class="chip ${loop.ok ? 'ok' : 'warn'} tiny">${loop.ok ? '通过' : '未通过'} · ${loop.rounds} 轮</span>
+      <span class="row" style="gap:4px">
+        ${loop.restored ? `<span class="chip teal tiny">已回滚到第 ${loop.bestRound ?? '—'} 轮</span>` : ''}
+        <span class="chip ${loop.ok ? 'ok' : 'warn'} tiny">${loop.ok ? '通过' : '未通过'} · ${loop.rounds} 轮</span>
+      </span>
     </div>
     <div class="tiny muted mt">${esc(loop.stopReason || '')}</div>
     ${(loop.history || []).length ? `<div class="tiny mt" style="line-height:1.7">
-      ${loop.history.map((h) => `第 ${h.round} 轮：${h.verdict === 'accept' ? '通过' : h.verdict === 'rewrite' ? '整章重写' : '定点修复'} · 综合 ${h.composite ?? '—'} · high ${h.highCount ?? 0}`).join('<br />')}
+      ${loop.history.map((h) => `第 ${h.round} 轮：${h.verdict === 'accept' ? '通过' : h.verdict === 'rewrite' ? '整章重写' : '定点修复'} · 综合 ${h.composite ?? '—'} · high ${h.highCount ?? 0}${h.words ? ` · ${h.words} 字` : ''}`).join('<br />')}
     </div>` : ''}
   </div>` : '';
 

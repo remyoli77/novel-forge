@@ -843,7 +843,13 @@ export function recomputeRuleStates(project) {
 
 /* ---------------- 结构校验 ---------------- */
 
-export function validateRulebook(project) {
+/**
+ * 校验规则系统本身。
+ * @param {object} project
+ * @param {{strict?: boolean}} opts strict=true 用于生成期门禁：
+ *   孤儿状态（没有任何操作能改）从 warning 升为 error，强制模型补操作，而不是留到写章节时才炸。
+ */
+export function validateRulebook(project, { strict = false } = {}) {
   const issues = [];
   const rb = project?.bible?.rulebook;
   if (!rb) {
@@ -900,14 +906,15 @@ export function validateRulebook(project) {
     const ms = model?.byKey.get(s.key);
     if (ms?.kind !== 'number') continue;
     if (changedKeys.has(s.key)) continue;
-    issues.push(issue('warning', `rulebook.state.${s.key}`,
+    issues.push(issue(strict ? 'error' : 'warning', `rulebook.state.${s.key}`,
       `状态「${s.label || s.key}」没有任何操作能改变它；大纲写它的变化会被判「凭空出现」。补一条操作并让 effects 指向它，或删掉这个状态。`));
   }
 
   const worldText = (project?.bible?.worldRules || []).join('\n');
   for (const word of ['破', '补全', '改', '读', '抹', '转']) {
     if (worldText.includes(word) && !seenTerms.has(word)) {
-      issues.push(issue('warning', 'rulebook.terms', `圣经里出现「${word}」但没有对应操作定义`));
+      issues.push(issue(strict ? 'error' : 'warning', 'rulebook.terms',
+        `圣经里出现「${word}」但没有对应操作定义，写章节时会缺合法操作。补上「${word}」的 definition/cost/effects，或改写公理避免用到它。`));
     }
   }
 

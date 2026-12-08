@@ -446,6 +446,16 @@ export function knowledgeBoundaryBlock(project, memory, chapter, castNames = new
   if (rels.length) lines.push(`已发生关系：${rels.slice(-8).map((r) => `${r.from}→${r.to} ${r.type || '关系'}${r.note ? `（${truncate(r.note, 20, true)}）` : ''}`).join('；')}`);
   const events = (memory?.timeline || []).filter((e) => Number(e.chapter || 0) < n).slice(-6);
   if (events.length) lines.push(`已发生事件：${events.map((e) => `第${e.chapter}章 ${truncate(e.event || '', 26, true)}${e.effect ? `→${truncate(e.effect, 20, true)}` : ''}`).join('；')}`);
+  // 物证账本：谁拿着什么、在哪、什么状态。已经 locked/lost/destroyed 的物件不能无故出现在手里。
+  const props = (memory?.props || []).filter((p) => Number(p.chapter || 0) <= n);
+  if (props.length) {
+    const stateLabel = { held: '在手', locked: '锁起', lost: '遗失', destroyed: '已毁', taken: '被夺', unknown: '不明' };
+    lines.push(`物证账本（截至上一章）：${props.slice(-10).map((p) => {
+      const where = [p.holder ? `${p.holder}持有` : '', p.place ? `在${p.place}` : '', stateLabel[p.state] || p.state].filter(Boolean).join('/');
+      return `${p.name}（${where}）`;
+    }).join('；')}`);
+    lines.push('物证纪律：账本里标记为「锁起/遗失/已毁/被夺」的物件，不能在本章被同一角色随手取出使用；要使用必须先写清谁在何时取回、如何取回。');
+  }
   lines.push('写作纪律：角色只能依据自己的「已知」行动和说话；作者真相、未来事实、其他角色的秘密，未在本章之前揭示的，不得由角色直接说出，也不能用旁白替读者提前揭晓。');
   return lines.join('\n');
 }
@@ -763,6 +773,41 @@ export function applyChronicle(memory, data, chapter) {
       mem.facts.push({
         id: uid('fct'), subject, predicate, object, chapter,
         status: 'active', retiredChapter: null, createdAt: nowISO(),
+      });
+    }
+  }
+
+  // 物证账本：本章新增/变更的物件状态
+  // propsAdd: [{ name, holder, place, state, note, knownBy }]
+  // state：held（在手）/ locked（锁起）/ lost（遗失）/ destroyed（损毁）/ taken（被夺）
+  mem.props = mem.props || [];
+  const PROP_STATES = new Set(['held', 'locked', 'lost', 'destroyed', 'taken', 'unknown']);
+  for (const raw of data.propsAdd || []) {
+    if (!raw?.name) continue;
+    const propName = String(raw.name).trim().slice(0, 30);
+    if (!propName) continue;
+    const state = PROP_STATES.has(raw.state) ? raw.state : 'unknown';
+    const holder = String(raw.holder || '').trim();
+    const place = String(raw.place || '').trim();
+    const note = String(raw.note || '').trim().slice(0, 120);
+    const knownBy = Array.isArray(raw.knownBy)
+      ? [...new Set(raw.knownBy.map((x) => String(x).trim()).filter(Boolean))].slice(0, 12)
+      : [];
+    const existing = mem.props.find((p) => p.name === propName);
+    if (existing) {
+      existing.state = state;
+      existing.holder = holder || existing.holder;
+      existing.place = place || existing.place;
+      existing.note = note || existing.note;
+      existing.chapter = n;
+      existing.updatedAt = nowISO();
+      if (knownBy.length) existing.knownBy = [...new Set([...(existing.knownBy || []), ...knownBy])].slice(0, 12);
+      existing.history = [...(existing.history || []), { ch: n, state, holder, place, note }].slice(-12);
+    } else {
+      mem.props.push({
+        id: uid('prp'), name: propName, state, holder, place, note, knownBy,
+        chapter: n, createdAt: nowISO(), updatedAt: nowISO(),
+        history: [{ ch: n, state, holder, place, note }],
       });
     }
   }

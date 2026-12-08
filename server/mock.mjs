@@ -1140,7 +1140,7 @@ export function mockJSON(task, ctx = {}) {
     };
   }
 
-  if (task === 'rulebook') {
+  if (task === 'rulebook' || task === 'rulebook_repair') {
     return {
       principles: [
         '规则必须以文字张贴；完整朗读才生效。',

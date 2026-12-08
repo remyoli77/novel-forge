@@ -2,6 +2,8 @@
 
 上传到 GitHub / Gitee 之前，逐项确认。全部打勾再推。
 
+> **验收记录（2026-12-09 生成期门禁 + 物证账本）**：把校验从“写正文前”前移到“生成时”。① 圣经生成后立刻跑严格模式 `validateRulebook({strict:true})`：孤儿状态（没有操作能改）与公理提到的关键动词缺操作升为 error，真实模型自动补两轮（`rulebook_repair`），Mock 只自检不调模型；结果写 `bible.rulebookAudit`，构思页显示「规则卡待修」提示条。② 单章/批量大纲生成后统一跑「账本 + 叙事数字 + 连续性」四项（`outlineRuleErrors`），不合格按账本重建，仍不合格标失败。③ 新增物证账本 `memory.props`：编年史 `propsAdd` 按章累积（held/locked/lost/destroyed/taken + holder/place/knownBy/history），写前注入 `knowledgeBoundaryBlock`，连续性检查新增「锁起/遗失/已毁/被夺的物件不能直接使用」硬错误（写明取回过程可放行），设定库新增「物证账本」页签。④ `mustAvoid` 确定性检查：引号原句 + 人名与动作词同段命中报 high。回归 52/52、Agent 评测 24/24。
+>
 > **验收记录（2026-12-08 真实 CommandCode 闭环 + 单次总预算）**：用 CommandCode 真实跑完第 1 章闭环：R1 2.8 分 / 8 条 high / 2212 字 → 判定整章重写 → R2 3.2 分 / 7 条 high / 1676 字 → 再次重写时超时中断，闭环按设计暂停并等待人工。全程 38 分钟。审校抓出的问题是真实硬伤：账本漏登两笔、赎当未收款、当价数目算错、大纲 beat 被替写、mustAvoid 被违反。期间修复：`llm.mjs` 新增单次调用总预算 `callTotalTimeoutMs`（默认 360 秒），超预算直接停，不再 3 次 × 5 分钟空转；超时错误统一为中文提示（兼容 `TimeoutError` / `AbortError` / `fetch failed` 三种形状）；`store.mjs` 加 `streamIdleTimeoutMs` / `callTotalTimeoutMs` 默认值。回归 47/47。
 >
 > **验收记录（2026-12-08 平台兼容路由 + 闭环保护）**：真实 CommandCode 实测暴露三类平台差异：拒绝 `reasoning_effort`（400）、推理内容占用 `max_tokens` 导致 JSON 为空、流式连接可能长时间无数据。新增 `server/platforms-llm.mjs` 平台能力表（OpenCode / CommandCode / DeepSeek / 智谱 / Kimi / 硅基 / 通义 / Ollama / Anthropic 代理 / 未知网关），按接口地址自动决定是否传 `reasoning_effort`、是否用 JSON 模式（不支持则改提示词）、结构化任务预算倍率；未知网关按最保守策略。`llm.mjs` 接入计划、补流式空闲看门狗（150 秒无数据中止）、`ping` 预算提到 256；`/api/models` 返回每个接入的 `compat/platform`，设置页显示能力摘要。大纲生成预算提到 12000 并在单章生成后立即跑规则闸门。闭环新增「最好版本」保护：真实模型曾把 3.6 分 / 1864 字整章重写成 2.2 分 / 881 字，现在结束时自动回滚到更好版本并记录 `restored/bestRound`。回归 45/45。

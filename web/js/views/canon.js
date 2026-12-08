@@ -10,6 +10,7 @@ const TABS = [
   ['foreshadows', '伏笔'],
   ['promises', '承诺账本'],
   ['facts', '事实账本'],
+  ['props', '物证账本'],
   ['relations', '关系图谱'],
 ];
 
@@ -22,7 +23,7 @@ export function render(root) {
       <div><h2>设定库</h2><span class="sub">这里的条目是硬约束，生成时会强制注入</span></div>
       <div class="btn-row">
         <button class="btn" id="btn-impact">影响面分析</button>
-        <button class="btn primary" id="btn-add">＋ 新增${tabLabel()}</button>
+        ${S.canonTab === 'props' ? '' : `<button class="btn primary" id="btn-add">＋ 新增${tabLabel()}</button>`}
       </div>
     </div>
     <div class="tabs">${TABS.map(([k, l]) => `<button class="tab ${S.canonTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
@@ -44,6 +45,7 @@ function bodyHtml(m) {
   if (S.canonTab === 'locations') return locationsHtml(m);
   if (S.canonTab === 'promises') return promisesHtml(m);
   if (S.canonTab === 'facts') return factsHtml(m);
+  if (S.canonTab === 'props') return propsHtml(m);
   if (S.canonTab === 'relations') return relationsHtml(m);
   return foreshadowHtml(m);
 }
@@ -140,6 +142,29 @@ function factsHtml(m) {
 }
 
 
+function propsHtml(m) {
+  const list = m.props || [];
+  if (!list.length) {
+    return emptyState('物', '还没有物证记录', '写完章节后，编年史会记录关键物件的持有者、位置和状态（锁起 / 遗失 / 已毁 / 被夺）；写前会检查“锁起的物件不能直接拿来用”。');
+  }
+  const stateLabel = { held: '在手', locked: '锁起', lost: '遗失', destroyed: '已毁', taken: '被夺', unknown: '不明' };
+  const stateClass = { held: 'ok', locked: 'warn', lost: 'bad', destroyed: 'bad', taken: 'bad', unknown: 'plain' };
+  return `<div class="small muted mb">物证由编年史在定稿后抽取；写正文前会拿这份账本做连续性检查，标记为「锁起 / 遗失 / 已毁 / 被夺」的物件必须写明取回过程才能使用。</div>
+    <div class="canon-list">${list.map((p) => `
+      <div class="canon-item">
+        <div class="ci-head">
+          <span class="ci-title">${esc(p.name)}</span>
+          <span class="chip ${stateClass[p.state] || 'plain'} tiny">${stateLabel[p.state] || esc(p.state || '不明')}</span>
+          ${p.holder ? `<span class="tiny muted">持有：${esc(p.holder)}</span>` : ''}
+          ${p.place ? `<span class="tiny muted">位置：${esc(p.place)}</span>` : ''}
+          <span class="tiny muted" style="margin-left:auto">第${p.chapter || '?'}章</span>
+        </div>
+        ${p.note ? `<div class="ci-body">${esc(p.note)}</div>` : ''}
+        ${p.knownBy?.length ? `<div class="tiny muted">知情：${p.knownBy.map(esc).join('、')}</div>` : ''}
+        ${(p.history || []).length > 1 ? `<div class="tiny muted" style="margin-top:4px">履历：${p.history.map((h) => `第${h.ch}章 ${stateLabel[h.state] || h.state}${h.holder ? ` ${h.holder}` : ''}${h.place ? ` 在${h.place}` : ''}`).join(' → ')}</div>` : ''}
+      </div>`).join('')}</div>`;
+}
+
 function relationsHtml(m) {
   const list = m.relations || [];
   const active = list.filter((r) => !r.retiredChapter || r.status === 'active');
@@ -223,7 +248,7 @@ function bind(root) {
     S.canonTab = b.dataset.tab;
     render(root);
   }));
-  $('#btn-add', root).addEventListener('click', () => openEditor(null));
+  $('#btn-add', root)?.addEventListener('click', () => openEditor(null));
   $('#btn-impact', root).addEventListener('click', openImpactDialog);
   const ea = $('#empty-add', root);
   if (ea) ea.addEventListener('click', () => openEditor(null));

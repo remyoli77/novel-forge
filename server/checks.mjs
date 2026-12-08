@@ -306,6 +306,55 @@ export function runChecks({ project, chapter, text, memory }) {
     }
   }
 
+  // 9.95 mustAvoid 硬约束：抽取条目里的关键实体/动作，正文出现组合即视为触犯。
+  // 只做“明确点名”的判断（人名+动作、引号原句、显式“不写X”），不猜语义，避免误伤。
+  const mustAvoid = Array.isArray(chapter.outline?.mustAvoid) ? chapter.outline.mustAvoid : [];
+  const castAll = [...new Set([
+    project?.bible?.protagonist?.name,
+    ...(project?.bible?.cast || []).map((c) => c.name),
+    ...(memory?.characters || []).map((c) => c.name),
+  ].filter(Boolean))];
+  for (const raw of mustAvoid) {
+    const rule = String(raw || '').trim();
+    if (!rule) continue;
+    // 1) 引号原句：必须原样不出现
+    const quoted = rule.match(/[「『“"]([^」』”"]{4,40})[」』”"]/);
+    if (quoted) {
+      const phrase = quoted[1].trim();
+      if (phrase && text.includes(phrase)) {
+        flags.push({
+          type: 'must_avoid', severity: 'high',
+          detail: `正文出现了 mustAvoid 明令不写的原句「${phrase}」`,
+          evidence: [{ rule, phrase }],
+        });
+        continue;
+      }
+    }
+    // 2) 明确点名的人名 + 该条目的核心动作词
+    const named = castAll.filter((name) => rule.includes(name));
+    if (!named.length) continue;
+    const actionWords = ['递票', '递上', '交出', '签字', '签名', '认下', '当众', '出场', '现身', '开口', '承认', '接下', '收下'];
+    const hitActions = actionWords.filter((w) => rule.includes(w));
+    if (!hitActions.length) continue;
+    // 动作词用“动词词干”匹配：规则写“递票”，正文可能写“把票递上来”；
+    // 只看该条 mustAvoid 点名的动词是否出现在人名附近，避免泛化误报。
+    const stemOf = (w) => w.slice(0, 1);
+    for (const name of named) {
+      const idx = text.indexOf(name);
+      if (idx < 0) continue;
+      const win = text.slice(Math.max(0, idx - 40), idx + name.length + 60);
+      const hit = hitActions.find((w) => win.includes(w) || win.includes(stemOf(w)));
+      if (hit) {
+        flags.push({
+          type: 'must_avoid', severity: 'high',
+          detail: `mustAvoid 要求「${rule}」，但正文里「${name}」附近出现了「${hit}」（或同动词）`,
+          evidence: [{ rule, name, action: hit }],
+        });
+        break;
+      }
+    }
+  }
+
   // 10. 结构指标（不告警，仅展示）
   const metrics = {
     ...textMetrics(text),

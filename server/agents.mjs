@@ -10,7 +10,7 @@ import { computeStyleStats, styleStatsBlock, styleDeviations } from './stylestat
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
 import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
 import { mergeCharacters } from './importer.mjs';
-import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues } from './rulebook.mjs';
+import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues } from './rulebook.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 import { outlineFingerprint, volumeFingerprint } from './chain.mjs';
 import { stylePromptBlock, antiAiBlock, analyzeText, compareStyle, findAiParagraphs, styleVarianceReport } from './style.mjs';
@@ -303,6 +303,41 @@ export async function generateBible(project, direction) {
       : null,
     generation: { retried, unchanged },
   };
+
+  // 生成期规则卡门禁：缺操作 / 孤儿状态在这里就补齐，不留到大纲阶段才炸。
+  // Mock 只做自检不调模型；真实模型最多补两轮。补不动就带着问题返回，不阻断开书。
+  let rulebookAudit = null;
+  if (project.bible.rulebook) {
+    let audit = validateRulebook(project, { strict: true });
+    if (!audit.ok && config.provider !== 'mock') {
+      for (let attempt = 1; attempt <= 2 && !audit.ok; attempt++) {
+        const problems = audit.issues.filter((x) => x.level === 'error').map((x) => `- ${x.where}：${x.message}`).join('\n');
+        try {
+          const fix = await chatJSON({
+            messages: P.rulebookRepairMessages({ project, bibleBlock: bibleBlock(project), issues: problems }),
+            role: 'outliner', task: 'rulebook_repair',
+            ctx: { project, extra: { attempt } },
+            temperature: 0.2,
+            maxTokens: Math.max(3000, Number(config.maxTokens) || 0),
+          });
+          account(project, fix);
+          totalCost += fix.cost || 0;
+          totalUsage = addUsage(totalUsage, fix.usage);
+          const fixed = normalizeRulebook(fix.data?.rulebook || fix.data);
+          if (fixed) {
+            project.bible.rulebook = fixed;
+            audit = validateRulebook(project, { strict: true });
+          }
+        } catch (e) {
+          rulebookAudit = { ok: false, issues: audit.issues, error: e.message };
+          break;
+        }
+      }
+    }
+    rulebookAudit = rulebookAudit || { ok: audit.ok, issues: audit.issues };
+    project.bible.rulebookAudit = rulebookAudit;
+  }
+
   project.bibleHash = shortHash(JSON.stringify(project.bible));
   project.bibleSourceHash = settingsFingerprint(project);
   project.bibleUpdatedAt = nowISO();
@@ -874,29 +909,44 @@ export async function generateOutline(project, n) {
   const { outline, chapter } = applyOutline(project, n, res.data, prep.existingTitles);
   if (!meta.title) meta.title = chapter.title;
 
-  // 单章生成也必须过规则闸门：非法大纲不进完成态，先按账本重建
-  if (project.bible?.rulebook) {
-    const math = validateOutlineRuleMath(project, getChapter(project.id, n), { memory: getMemory(project.id) });
-    const errors = (math.issues || []).filter((x) => x.level === 'error');
-    if (errors.length && project.settings?.autoRebuildOutline !== false) {
-      const repaired = await regenerateOutlineForRuleConflict(project, n, { maxAttempts: 2 });
+  // 生成期全量校验：账本 + 叙事数字 + 连续性；不合格先按账本重建。
+  // 物证/知情类检查需要读原文，放在写正文前（reviewOutlineLogic），这里不重复花调用。
+  let repairUsage = { prompt: 0, completion: 0 };
+  let repairCost = 0;
+  let repairedFlag = false;
+  let errors = outlineRuleErrors(project, n);
+  if (errors.length && project.bible?.rulebook && project.settings?.autoRebuildOutline !== false) {
+    const repaired = await regenerateOutlineForRuleConflict(project, n, { maxAttempts: 2 });
+    repairUsage = repaired.usage || repairUsage;
+    repairCost = repaired.cost || 0;
+    repairedFlag = repaired.fixed;
+    errors = outlineRuleErrors(project, n);
+    if (!errors.length) {
+      const ch2 = getChapter(project.id, n);
       return {
-        outline: repaired.outline || outline,
-        chapter: getChapter(project.id, n),
-        usage: addUsage(res.usage, repaired.usage || { prompt: 0, completion: 0 }),
-        cost: (res.cost || 0) + (repaired.cost || 0),
+        outline: ch2.outline,
+        chapter: ch2,
+        usage: addUsage(res.usage, repairUsage),
+        cost: (res.cost || 0) + repairCost,
         context: prep.assembled,
-        repaired: repaired.fixed,
-        repairIssues: repaired.issues || errors,
+        repaired: true,
       };
     }
-    if (errors.length) {
-      const err = new Error(`大纲规则校验未通过：${formatRuleIssues(errors)}。请补规则卡操作或手工修正大纲。`);
-      err.ruleIssues = errors;
-      throw err;
-    }
   }
-  return { outline, chapter, usage: res.usage, cost: res.cost, context: prep.assembled };
+  if (errors.length) {
+    const err = new Error(`大纲生成校验未通过：${formatRuleIssues(errors)}。请补规则卡操作或手工修正大纲。`);
+    err.ruleIssues = errors;
+    throw err;
+  }
+  const finalCh = getChapter(project.id, n);
+  return {
+    outline: finalCh?.outline || outline,
+    chapter: finalCh || chapter,
+    usage: addUsage(res.usage, repairUsage),
+    cost: (res.cost || 0) + repairCost,
+    context: prep.assembled,
+    repaired: repairedFlag,
+  };
 }
 
 /** 只生成不落盘：给跨章流水线在写正文时预取下一章大纲 */
@@ -1232,12 +1282,16 @@ async function mapPool(items, limit, fn) {
 
 /** 批量生成大纲：有规则账本时逐章生成（后一章依赖前一章账本），否则并行 */
 
+/** 生成期大纲确定性校验：账本 + 叙事数字 + 连续性，一次跑全。 */
 function outlineRuleErrors(project, n) {
   const ch = getChapter(project.id, n);
   if (!ch?.outline) return [];
+  const memory = getMemory(project.id);
   return [
     ...validateOutlineRules(project, ch).issues,
-    ...validateOutlineRuleMath(project, ch, { memory: getMemory(project.id) }).issues,
+    ...validateOutlineRuleMath(project, ch, { memory }).issues,
+    ...validateOutlineNarrative(project, ch).issues,
+    ...validateOutlineContinuity(project, ch, { memory }).issues,
   ].filter((x) => x.level === 'error');
 }
 
@@ -2196,7 +2250,7 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
   const issues = (unique.length ? unique : candidates).slice(0, limit);
   // 确定性检查里的“缺失型”问题（信用没落地、mustRegex 没命中、事实冲突等）没有引文，用 inserts 补写
   const fixableFlags = (chapter.flags || [])
-    .filter((f) => ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned'].includes(f.type))
+    .filter((f) => ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'must_avoid'].includes(f.type))
     .slice(0, 20);
   if (!issues.length && !fixableFlags.length) {
     throw new Error('没有可定点修复的问题（审校引文均未通过逐字核验，也没有可补写的确定性告警）');

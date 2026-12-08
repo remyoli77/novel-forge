@@ -645,6 +645,8 @@ export function emptyMemory() {
     timeline: [],
     facts: [],
     relations: [],
+    // 物证账本：记录关键物件的持有者/位置/状态/知情者，防止“已被锁进盒子又拿出来用”
+    props: [],
     fingerprints: {},
     foreshadows: [],
     promises: [],
