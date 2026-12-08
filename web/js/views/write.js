@@ -684,6 +684,12 @@ function reviewHtml() {
       ${r.thirdVote?.resolved ? `<div class="flag-row" style="margin-top:8px"><span class="chip teal tiny">三审裁决</span><span class="small">分歧维度：${esc((r.thirdVote.dims || []).join('、'))}${r.thirdVote.verdict ? `；${esc(r.thirdVote.verdict)}` : ''}</span></div>` : ''}
       ${r.thirdVote && !r.thirdVote.resolved ? `<div class="flag-row" style="margin-top:8px"><span class="chip warn tiny">第三票失败</span><span class="small">${esc(r.thirdVote.error || '未返回可用结果')}；保留双审平均分</span></div>` : ''}
       ${r.quoteAudit?.total ? `<div class="tiny muted" style="margin-top:4px">引文核验：${r.quoteAudit.verified}/${r.quoteAudit.total} 条可在正文中逐字找到${r.quoteAudit.unverified ? `，${r.quoteAudit.unverified} 条未核验` : ''}</div>` : ''}
+      ${r.ruleAudit?.results?.length ? `<div class="tiny muted" style="margin-top:6px">审校规范</div>
+        <div class="row wrap" style="gap:4px;margin-top:4px">
+          ${r.ruleAudit.results.map((x) => `<span class="chip ${x.pass ? 'ok' : (x.blocking ? 'bad' : 'warn')} tiny" title="${esc((x.hits || []).map((h) => h.detail).concat((x.modelHits || []).map((h) => h.detail)).join('；').slice(0, 300))}">${esc(x.name)}</span>`).join('')}
+        </div>
+        ${r.ruleAudit.failed?.length ? `<div class="tiny" style="margin-top:4px;color:var(--bad)">未通过 ${r.ruleAudit.failed.length} 条${r.ruleAudit.failed.some((x) => x.blocking) ? '（含阻断项）' : ''}</div>` : '<div class="tiny" style="margin-top:4px;color:var(--ok)">全部通过</div>'}
+      ` : ''}
       ${r.verdict ? `<div class="small muted" style="margin-top:8px;line-height:1.6">${esc(r.verdict)}</div>` : ''}
       ${r.dual && r.models ? `<div class="tiny muted" style="margin-top:4px">主审 ${esc(r.models.critic || '')} · 对抗审 ${esc(r.models.adversary || '')}${r.models.third ? ` · 第三票 ${esc(r.models.third)}` : ''}</div>` : ''}
     </div>` : ''}

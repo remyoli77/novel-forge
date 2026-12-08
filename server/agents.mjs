@@ -4,6 +4,8 @@ import { composeTemplate, DIRECTION_ANGLES, GENRE_LIST, PLATFORM_LIST } from './
 import * as P from './prompts.mjs';
 import { assembleContext, applyChronicle, bibleBlock, volumeBlock, characterCard, outlineBlock, factActiveAt, authorProfileBlock, annotationsBlock, knowledgeBoundaryBlock } from './memory.mjs';
 import { techniqueBlock } from './techniques.mjs';
+import { resolveReviewRules, rulesForPrompt, evaluateDeterministicRules, summarizeRuleResults, FLAG_RULE as FLAG_RULE_FOR_TYPE, SEVERITY_WEIGHT } from './rules.mjs';
+import { computeStyleStats, styleStatsBlock, styleDeviations } from './stylestat.mjs';
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
 import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
 import { mergeCharacters } from './importer.mjs';
@@ -1664,6 +1666,17 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     .join('\n');
   const castSet = new Set([...(chapter.outline?.cast || []), ...(chapter.outline?.beats || []).map((b) => b.pov)].filter(Boolean));
   const knowledgeBlock = knowledgeBoundaryBlock(project, memory, chapter, castSet);
+  const reviewRules = resolveReviewRules(project);
+  const priorChapters = (project.chapters || [])
+    .filter((c) => Number(c.n) < Number(chapter.n))
+    .sort((a, b) => Number(a.n) - Number(b.n));
+  const styleStats = computeStyleStats({
+    chapters: priorChapters.map((c) => getChapter(project.id, c.n)?.text || '').filter(Boolean),
+    titles: (project.chapters || []).map((c) => c.title).filter(Boolean),
+    stopwords: (memory.characters || []).map((c) => c.name).filter(Boolean),
+  });
+  const styleIssues = styleDeviations(styleStats, chapter.text);
+  const ruleEvaluation = evaluateDeterministicRules({ rules: reviewRules, flags, styleIssues });
   const shared = {
     project,
     chapter,
@@ -1678,6 +1691,8 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     authorBlock: authorProfileBlock(config.authorProfile),
     previousIssues,
     repairSummary,
+    reviewRulesBlock: rulesForPrompt(reviewRules),
+    styleStatsBlock: styleStatsBlock(styleStats),
   };
   const reviewMaxTokens = Math.max(5000, Number(config.maxTokens) || 0);
 
@@ -1765,7 +1780,41 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     unverified: verifiedIssues.filter((x) => !x.quoteVerified).length,
   };
 
-  return { review, flags, usage, cost };
+  // 规则判定：确定性结论 + 模型 issue 归到规则。只做事实汇总，不自动改稿。
+  const issueByRule = new Map();
+  for (const item of verifiedIssues) {
+    const ruleId = String(item.rule || '').trim()
+      || (item.type === 'ai_tone' ? 'ai_tone' : FLAG_RULE_FOR_TYPE[item.type] || '');
+    if (!ruleId) continue;
+    if (!issueByRule.has(ruleId)) issueByRule.set(ruleId, []);
+    issueByRule.get(ruleId).push({ severity: item.severity, detail: item.why || item.quote || '', type: item.type || '' });
+  }
+  const ruleResults = ruleEvaluation.results.map((r) => {
+    const modelHits = issueByRule.get(r.id) || [];
+    const modelBlocking = modelHits.some((h) => h.severity === 'high');
+    return {
+      ...r,
+      pass: r.pass && modelHits.length === 0,
+      blocking: r.blocking || modelBlocking,
+      modelHits,
+    };
+  });
+  const semanticCovered = new Set(reviewRules.filter((r) => r.enabled && r.mode === 'semantic').map((r) => r.id));
+  const uncoveredSemantic = verifiedIssues.filter((it) => {
+    const id = String(it.rule || '').trim() || FLAG_RULE_FOR_TYPE[it.type] || '';
+    return !id || !semanticCovered.has(id);
+  });
+  review.ruleAudit = {
+    at: nowISO(),
+    results: ruleResults,
+    failed: ruleResults.filter((r) => !r.pass),
+    unmatchedFlags: ruleEvaluation.unmatched,
+    uncoveredIssues: uncoveredSemantic.length,
+    styleStatsAvailable: !!styleStats,
+    summary: summarizeRuleResults({ failed: ruleResults.filter((x) => !x.pass) }),
+  };
+
+  return { review, flags, usage, cost, styleStats };
 }
 
 export async function reviewChapter(project, n, options = {}) {

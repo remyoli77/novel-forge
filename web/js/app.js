@@ -12,6 +12,7 @@ import * as canon from './views/canon.js';
 import * as timeline from './views/timeline.js';
 import * as materials from './views/materials.js';
 import * as evalView from './views/eval.js';
+import * as reviewrules from './views/reviewrules.js';
 import * as progress from './progress.js';
 import * as sound from './sound.js';
 import * as notify from './notify.js';
@@ -19,7 +20,7 @@ import { drawThemes } from './themes.js';
 import { initAppearance } from './appearance.js';
 import { openAppearance } from './appearance-panel.js';
 
-const VIEWS = { concept, intro, outline, write, canon, timeline, materials, eval: evalView };
+const VIEWS = { concept, intro, outline, write, canon, timeline, materials, eval: evalView, reviewrules };
 
 /* ---------------- 壳层渲染 ---------------- */
 

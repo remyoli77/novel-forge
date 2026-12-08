@@ -680,6 +680,7 @@ export function emptyProject(fields = {}) {
       streamCheckpointChars: 200,
     },
     materialTags: [],
+    reviewRules: { items: [], removed: [] },
     intro: {
       tags: [],
       synopsis: '',
@@ -772,6 +773,14 @@ export function saveProject(project) {
     else delete project.bible.rulebook;
   }
   normalizeBibleVoices(project);
+  if (!project.reviewRules || typeof project.reviewRules !== 'object' || Array.isArray(project.reviewRules)) {
+    project.reviewRules = { items: [], removed: [] };
+  } else {
+    project.reviewRules = {
+      items: Array.isArray(project.reviewRules.items) ? project.reviewRules.items : [],
+      removed: Array.isArray(project.reviewRules.removed) ? project.reviewRules.removed.map(String) : [],
+    };
+  }
   project.updatedAt = nowISO();
   project.stats = recalcStats(project);
   db.prepare(`

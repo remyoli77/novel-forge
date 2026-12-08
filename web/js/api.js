@@ -121,6 +121,9 @@ export const api = {
   abFeedback: (id, n, b) => request(`/projects/${id}/chapters/${n}/ab/feedback`, { method: 'POST', body: b }),
 
   memory: (id) => request(`/projects/${id}/memory`),
+  reviewRules: (id) => request(`/projects/${id}/review-rules`),
+  saveReviewRules: (id, rules) => request(`/projects/${id}/review-rules`, { method: 'PUT', body: { rules } }),
+  styleStats: (id) => request(`/projects/${id}/style-stats`),
   memoryAction: (id, b) => request(`/projects/${id}/memory`, { method: 'POST', body: b }),
   impact: (id, b) => request(`/projects/${id}/impact`, { method: 'POST', body: b }),
   context: (id, n) => request(`/projects/${id}/context?n=${n}`),

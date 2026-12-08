@@ -635,7 +635,7 @@ ${JSON.stringify(outline || {}, null, 1).slice(0, 9000)}
 
 /* ---------------- 6. 审校 ---------------- */
 
-export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
+export function reviewMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, styleBlock = '', deterministic, authorBlock = '', previousIssues = [], repairSummary = '', reviewRulesBlock = '', styleStatsBlock = '' }) {
   return [
     { role: 'system', content: sys('审校（主审 + 挑刺）') },
     {
@@ -658,7 +658,9 @@ ${authorBlock ? `${authorBlock}
 ` : ''}
 ${templateBlock}
 
-【本章大纲】
+${reviewRulesBlock ? `${reviewRulesBlock}
+` : ''}${styleStatsBlock ? `${styleStatsBlock}
+` : ''}【本章大纲】
 ${JSON.stringify(chapter.outline || {}, null, 2)}
 
 知识边界是硬约束：角色不能未卜先知，不能说出自己不知道的秘密；重点挑这类硬伤。
@@ -685,6 +687,7 @@ readability 可读性（是否拖沓、信息密度、章末钩子）
 theme 主题落地（是否通过选择/代价/母题推进，而不是角色说教）
 
 issues 只列真正需要改的，每条必须给出原文引用 quote（必须是正文里连续出现的一段，10–60 字）、问题 why、修法 fix（具体到怎么改，不要"加强描写"）。
+如果命中了上面的审校规范，issue 必须带 rule 字段，值用规则 id（如 coherence / protagonist / ai_tone），不要自造。
 逐个 beat 检查是否真的写进正文：漏写、替写、顺序错乱都要作为 instruction issue 报出来。
 知识边界检查：角色只能使用自己的「已知」；如果角色说出/利用了其已知之外的信息（作者真相、未来事实、其他角色秘密），报 character 或 coherence high；旁白提前揭晓读者未知的真相，同样报 issue。
 检查 AI 腔：仿佛/犹如/一丝/微微/轻轻/淡淡/似乎/不由得/不禁、"不是X而是Y"、"那一刻意识到"、直接写情绪；命中时按 style issue 报出并给出具体改法。
@@ -880,7 +883,7 @@ export function driftMessages({ project, volumeGoal, mainline, summary }) {
 
 /* ---------------- 10. 对抗审（专门挑刺） ---------------- */
 
-export function adversaryMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, deterministic, authorBlock = '', previousIssues = [], repairSummary = '' }) {
+export function adversaryMessages({ project, chapter, text, bibleBlock, characterBlock, factBlock = '', knowledgeBlock = '', templateBlock, deterministic, authorBlock = '', previousIssues = [], repairSummary = '', reviewRulesBlock = '', styleStatsBlock = '' }) {
   return [
     { role: 'system', content: sys('对抗审稿人。你的唯一目标是找出会让读者弃书的问题，不要礼貌，不要凑数。') },
     {
@@ -901,7 +904,9 @@ ${authorBlock ? `${authorBlock}
 ` : ''}
 ${templateBlock}
 
-【本章大纲】
+${reviewRulesBlock ? `${reviewRulesBlock}
+` : ''}${styleStatsBlock ? `${styleStatsBlock}
+` : ''}【本章大纲】
 ${JSON.stringify(chapter.outline || {}, null, 2)}
 
 【确定性检查】

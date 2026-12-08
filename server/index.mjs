@@ -33,6 +33,8 @@ import { buildRenameMap, applyCharacterRename } from './rename.mjs';
 import { analyzeText, buildProfile, compareStyle, rhythmFlags } from './style.mjs';
 import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, ledgerBreach, recomputeRuleStates } from './rulebook.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
+import { resolveReviewRules, validateReviewRules, compactReviewRules, evaluateDeterministicRules, summarizeRuleResults } from './rules.mjs';
+import { computeStyleStats, styleStatsBlock, styleDeviations } from './stylestat.mjs';
 import { auditChain } from './chain.mjs';
 import { analyzeReference, dedupeCraftCards, dedupeExistingCards } from './reference.mjs';
 import { ocrDataUrl } from './ocr.mjs';
@@ -640,7 +642,7 @@ async function handle(req, res, url) {
         const p = requireProject(id);
         const patch = await body(req);
         const beforeBible = p.bible ? JSON.parse(JSON.stringify(p.bible)) : null;
-        const allowed = ['title', 'premise', 'genre', 'styles', 'namingStyle', 'pov', 'tense', 'platform', 'archetypes', 'lengthPlan', 'bible', 'volumes', 'settings', 'materialTags', 'intro', 'status'];
+        const allowed = ['title', 'premise', 'genre', 'styles', 'namingStyle', 'pov', 'tense', 'platform', 'archetypes', 'lengthPlan', 'bible', 'volumes', 'settings', 'materialTags', 'intro', 'status', 'reviewRules'];
         for (const k of allowed) if (patch[k] !== undefined) p[k] = patch[k];
         if (patch.title !== undefined) p.title = cleanBookTitle(p.title) || '未命名长篇';
 
@@ -1205,6 +1207,43 @@ async function handle(req, res, url) {
       for (const v of p.volumes) for (let n = v.fromChapter; n <= v.toChapter; n++) A.ensureChapterMeta(p, n);
       saveProject(p);
       return ok(res, { volumes: r.volumes, usage: r.usage, cost: r.cost, chapters: chapterSummaryMeta(p) });
+    }
+
+    if (c === 'review-rules') {
+      const p = requireProject(id);
+      if (method === 'GET') {
+        const rules = resolveReviewRules(p);
+        const stats = computeStyleStats({
+          chapters: (p.chapters || [])
+            .sort((a, b) => Number(a.n) - Number(b.n))
+            .map((x) => getChapter(id, x.n)?.text || '')
+            .filter(Boolean),
+          titles: (p.chapters || []).map((x) => x.title).filter(Boolean),
+          stopwords: (getMemory(id).characters || []).map((x) => x.name).filter(Boolean),
+        });
+        return ok(res, { rules, styleStats: stats });
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const input = await body(req);
+        const checked = validateReviewRules(input.rules);
+        if (!checked.ok) return fail(res, 400, checked.errors.join('；'));
+        p.reviewRules = compactReviewRules(checked.rules);
+        saveProject(p);
+        return ok(res, { rules: resolveReviewRules(p), reviewRules: p.reviewRules });
+      }
+    }
+
+    if (c === 'style-stats') {
+      const p = requireProject(id);
+      const stats = computeStyleStats({
+        chapters: (p.chapters || [])
+          .sort((a, b) => Number(a.n) - Number(b.n))
+          .map((x) => getChapter(id, x.n)?.text || '')
+          .filter(Boolean),
+        titles: (p.chapters || []).map((x) => x.title).filter(Boolean),
+        stopwords: (getMemory(id).characters || []).map((x) => x.name).filter(Boolean),
+      });
+      return ok(res, { styleStats: stats, rules: resolveReviewRules(p) });
     }
 
     if (c === 'memory') {

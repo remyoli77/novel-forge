@@ -669,6 +669,65 @@ await test('模型目录持久化保留免费标记与价格', async () => {
   assert(paid?.pricing?.inputPerM === 0.15 && paid?.pricing?.outputPerM === 0.6, '价格未持久化');
 });
 
+await test('审校规范：默认 16 条、项目覆盖/删除/新增、只存差异', async () => {
+  const R = await importFile('server/rules.mjs');
+  assert(R.DEFAULT_REVIEW_RULES.length === 16, `默认规则数=${R.DEFAULT_REVIEW_RULES.length}`);
+  assert(R.deterministicRules(R.DEFAULT_REVIEW_RULES).length === 10, '确定性规则数不对');
+  assert(R.semanticRules(R.DEFAULT_REVIEW_RULES).length === 6, '语义规则数不对');
+  const proj = {
+    reviewRules: {
+      items: [{ id: 'ai_tone', severity: 'medium' }, { id: 'custom_dlg', name: '对话占比', mode: 'semantic', severity: 'high', scope: 'chapter', criteria: '对话占比低于 20%' }],
+      removed: ['title_format'],
+    },
+  };
+  const rules = R.resolveReviewRules(proj);
+  assert(rules.length === 16, `合并后规则数=${rules.length}`);
+  assert(rules.find((r) => r.id === 'ai_tone').severity === 'medium', '项目覆盖没生效');
+  assert(!rules.find((r) => r.id === 'title_format'), '删除没生效');
+  const custom = rules.find((r) => r.id === 'custom_dlg');
+  assert(custom && custom.system === false, '自定义规则没保留');
+  const compact = R.compactReviewRules(rules);
+  assert(compact.removed.includes('title_format'), 'compact 没记录删除');
+  assert(!compact.items.some((x) => x.id === 'ledger'), 'compact 存了与默认相同的规则');
+});
+
+await test('审校规范：确定性判定按命中严重度决定阻断', async () => {
+  const R = await importFile('server/rules.mjs');
+  const rules = R.DEFAULT_REVIEW_RULES;
+  const low = R.evaluateDeterministicRules({ rules, flags: [{ type: 'ending_repeat', severity: 'low', detail: '章末重复' }] });
+  assert(low.failed.length === 1 && low.failed[0].id === 'ending_shape', `低危规则映射不对：${JSON.stringify(low.failed)}`);
+  assert(low.failed[0].blocking === false, '低危不应阻断');
+  const high = R.evaluateDeterministicRules({ rules, flags: [{ type: 'must_regex', severity: 'high', detail: '未命中契约' }] });
+  assert(high.failed.length === 1 && high.failed[0].blocking === true, '高危必须阻断');
+});
+
+await test('全书文体统计：句式模式/重复句/章末形态/标题', async () => {
+  const S = await importFile('server/stylestat.mjs');
+  const chapters = [
+    '夜里他醒了，屋里没有人，只有灯在响。心头一紧，沉默了。',
+    '夜里他醒了，屋里没有人，只有灯在响。心头一紧，没有说话。',
+    '他仿佛看见光，仿佛听见雨。她嘴角勾起。',
+    '他仿佛听见雨，仿佛看见光。她嘴角勾起。',
+    '不是风，而是刀。他心想，仿佛有人在门外站着。',
+  ];
+  const stats = S.computeStyleStats({ chapters, titles: ['第1章 起', '第二章 承', '第3章 转', '夜里有人敲门', '第5章 尾'] });  assert(stats, '5 章应能统计');
+  assert(stats.chapters === 5, `章数=${stats.chapters}`);
+  assert(stats.patterns.length > 0, '没有句式模式');
+  assert(stats.repeatedSentences.length > 0, '没有跨章重复句');
+  assert(stats.titleFormats.mixed === true, '标题混用没识别');
+  assert(S.computeStyleStats({ chapters: chapters.slice(0, 4) }) === null, '不足 5 章应返回 null');
+  assert(S.styleStatsBlock(stats).includes('全书文体统计'), '提示词块缺失');
+});
+
+await test('单章文体偏离：句式明显高于全书章均应报出', async () => {
+  const S = await importFile('server/stylestat.mjs');
+  const base = Array.from({ length: 6 }, () => '他走进屋子，坐下，仿佛屋里没有人，就点上了灯。');
+  const stats = S.computeStyleStats({ chapters: base });
+  const spike = '他仿佛看见光，仿佛听见雨，仿佛有人叫他，仿佛世界停了。';
+  const issues = S.styleDeviations(stats, spike);
+  assert(issues.some((x) => x.type === 'pattern_spike'), `偏离未报出：${JSON.stringify(issues)}`);
+});
+
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 process.exit(failed ? 1 : 0);
