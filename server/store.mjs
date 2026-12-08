@@ -675,6 +675,13 @@ export function emptyProject(fields = {}) {
       autoRepair: true,
       autoRepairThreshold: 3.2,
       autoRepairPause: true,
+      // 自动闭环：写→审→修→再审；闭环内不暂停，闭环失败才暂停
+      autoLoop: true,
+      autoLoopRounds: 3,
+      autoLoopAcceptScore: 3.6,
+      autoLoopRewriteBelow: 2.8,
+      autoLoopMaxCost: 0,
+      autoLoopRewriteOutline: true,
       autoRebuildOutline: true,
       lockOnApprove: true,
       streamCheckpointChars: 200,

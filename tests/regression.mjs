@@ -728,6 +728,41 @@ await test('单章文体偏离：句式明显高于全书章均应报出', async
   assert(issues.some((x) => x.type === 'pattern_spike'), `偏离未报出：${JSON.stringify(issues)}`);
 });
 
+await test('审校 verdict：通过 / 定点修 / 整章重写', async () => {
+  const V = await importFile('server/verdict.mjs');
+  const settings = { autoLoopAcceptScore: 3.6, autoLoopRewriteBelow: 2.8 };
+  const ok = V.decideVerdict({
+    review: { composite: 3.9, issues: [], ruleAudit: { failed: [] } }, flags: [], settings,
+  });
+  assert(ok.verdict === 'accept', `高分应通过：${ok.verdict}`);
+  const polish = V.decideVerdict({
+    review: { composite: 3.3, issues: [{ severity: 'medium', quote: '原文', quoteVerified: true }], ruleAudit: { failed: [{ id: 'ai_tone', name: 'AI 味', blocking: false }] } },
+    flags: [], settings,
+  });
+  assert(polish.verdict === 'polish', `中等分应定点修：${polish.verdict}`);
+  const rewrite = V.decideVerdict({
+    review: { composite: 2.4, issues: [], ruleAudit: { failed: [{ id: 'setting', name: '设定错误', blocking: true }] } },
+    flags: [], settings,
+  });
+  assert(rewrite.verdict === 'rewrite', `结构硬伤应重写：${rewrite.verdict}`);
+  const lowScore = V.decideVerdict({ review: { composite: 2.2, issues: [] }, flags: [], settings });
+  assert(lowScore.verdict === 'rewrite', '低分应重写');
+});
+
+await test('自动闭环停止条件：轮次上限 / 预算 / 连续无改善', async () => {
+  const V = await importFile('server/verdict.mjs');
+  assert(V.shouldStopLoop({ history: [1, 2, 3].map(() => ({ highCount: 2, blocking: ['x'] })), maxRounds: 3 }).stop, '达到轮次应停');
+  assert(V.shouldStopLoop({ history: [{ highCount: 1 }], cost: 5, maxCost: 3 }).stop, '超预算应停');
+  const plateau = V.shouldStopLoop({
+    history: [{ highCount: 2, blocking: [] }, { highCount: 2, blocking: [] }], maxRounds: 3,
+  });
+  assert(plateau.stop && /未改善/.test(plateau.reason), `连续无改善应停：${plateau.reason}`);
+  const improving = V.shouldStopLoop({
+    history: [{ highCount: 4, blocking: ['a'] }, { highCount: 1, blocking: [] }], maxRounds: 3,
+  });
+  assert(!improving.stop, '有改善不应停');
+});
+
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 process.exit(failed ? 1 : 0);

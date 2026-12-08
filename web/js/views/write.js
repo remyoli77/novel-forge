@@ -668,7 +668,20 @@ function reviewHtml() {
     ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned'].includes(f.type));
   const fixable = flagFixable || (r?.issues || []).some((it) => it.quote && it.quoteVerified && ['high', 'medium'].includes(it.severity));
 
+  const loop = S.chapter?.loopAudit;
+  const loopHtml = loop ? `<div class="card" style="padding:10px;margin-bottom:10px">
+    <div class="row" style="justify-content:space-between">
+      <span class="serif" style="font-size:13px">自动闭环</span>
+      <span class="chip ${loop.ok ? 'ok' : 'warn'} tiny">${loop.ok ? '通过' : '未通过'} · ${loop.rounds} 轮</span>
+    </div>
+    <div class="tiny muted mt">${esc(loop.stopReason || '')}</div>
+    ${(loop.history || []).length ? `<div class="tiny mt" style="line-height:1.7">
+      ${loop.history.map((h) => `第 ${h.round} 轮：${h.verdict === 'accept' ? '通过' : h.verdict === 'rewrite' ? '整章重写' : '定点修复'} · 综合 ${h.composite ?? '—'} · high ${h.highCount ?? 0}`).join('<br />')}
+    </div>` : ''}
+  </div>` : '';
+
   return `
+    ${loopHtml}
     ${r ? `<div class="card" style="padding:12px;margin-bottom:10px">
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
         <span class="serif" style="font-size:15px">综合 ${r.composite ?? '—'}<span class="small muted"> / 5</span>
@@ -690,6 +703,7 @@ function reviewHtml() {
         </div>
         ${r.ruleAudit.failed?.length ? `<div class="tiny" style="margin-top:4px;color:var(--bad)">未通过 ${r.ruleAudit.failed.length} 条${r.ruleAudit.failed.some((x) => x.blocking) ? '（含阻断项）' : ''}</div>` : '<div class="tiny" style="margin-top:4px;color:var(--ok)">全部通过</div>'}
       ` : ''}
+      ${r.verdict && r.verdict !== 'accept' ? `<div class="flag-row" style="margin-top:8px"><span class="chip ${r.verdict === 'rewrite' ? 'bad' : 'warn'} tiny">${r.verdict === 'rewrite' ? '整章重写' : '定点修复'}</span><span class="small">审校结论未通过，会自动进入下一轮</span></div>` : ''}
       ${r.verdict ? `<div class="small muted" style="margin-top:8px;line-height:1.6">${esc(r.verdict)}</div>` : ''}
       ${r.dual && r.models ? `<div class="tiny muted" style="margin-top:4px">主审 ${esc(r.models.critic || '')} · 对抗审 ${esc(r.models.adversary || '')}${r.models.third ? ` · 第三票 ${esc(r.models.third)}` : ''}</div>` : ''}
     </div>` : ''}

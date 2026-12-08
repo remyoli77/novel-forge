@@ -4,6 +4,7 @@ import { nowISO, uid, countWords, truncate } from './util.mjs';
 import { runChecks, compositeScore } from './checks.mjs';
 import { analyzeText, buildProfile } from './style.mjs';
 import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
+import { verdictLabel as verdictLabelText } from './verdict.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 
 class PauseSignal extends Error { constructor() { super('__paused__'); } }
@@ -720,6 +721,10 @@ export class JobRunner {
         await this.flushDeferred(jobId, project);
 
         const stopMin = Number(this.get(projectId, jobId)?.params?.stopOn?.minScore) || 0;
+        const autoLoop = step.params.review !== false
+          && step.params.autoLoop !== false
+          && project.settings?.autoLoop === true
+          && !stopMin;
         const deferred = step.params.deferReview === true
           && step.params.review !== false
           && project.settings?.autoRepair !== true
@@ -731,6 +736,34 @@ export class JobRunner {
             chronicleResult = await A.chronicleChapter(project, n, { force: true });
           }
           this.emit('job_log', { projectId, jobId, level: 'info', message: `第${n}章审校转入后台，与下一章正文并行` });
+        } else if (autoLoop) {
+          // 自动闭环：写→审→修/重写→再审，闭环内不暂停，失败才暂停
+          const loop = await A.autoLoopChapter(project, n, {
+            maxRounds: Number(step.params.autoLoopRounds) || undefined,
+            maxCost: Number(step.params.autoLoopMaxCost) || undefined,
+            onRound: (round, verdict, cost) => {
+              this.emit('job_log', {
+                projectId, jobId, level: verdict.verdict === 'accept' ? 'info' : 'warn',
+                message: `第${n}章自动闭环第 ${round} 轮：${verdictLabelText(verdict.verdict)}（${verdict.reasons.join('；')}）`,
+              });
+            },
+          });
+          const ch = getChapter(projectId, n);
+          reviewResult = ch?.review ? { review: ch.review, usage: loop.usage, cost: loop.cost } : null;
+          this.emit('job_log', {
+            projectId, jobId, level: loop.ok ? 'info' : 'warn',
+            message: loop.ok
+              ? `第${n}章自动闭环通过（${loop.rounds} 轮，$${loop.cost.toFixed(4)}）`
+              : `第${n}章自动闭环未通过：${loop.stopReason}`,
+          });
+          const stop = loop.ok ? null : `第${n}章自动闭环 ${loop.rounds} 轮未通过：${loop.stopReason}。已暂停，等待人工处理。`;
+          return {
+            summary: `自动闭环 ${loop.rounds} 轮 · ${loop.ok ? '通过' : '未通过'} · 记忆已登记`,
+            usage: loop.usage,
+            cost: loop.cost,
+            autoStop: stop,
+            public: { autoLoop: { verdict: loop.verdict, rounds: loop.rounds, stopReason: loop.stopReason, history: loop.history } },
+          };
         } else if (autoRepair) {
           reviewResult = await A.reviewChapter(project, n);
           const before = reviewResult?.review?.composite;

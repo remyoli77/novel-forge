@@ -5,6 +5,7 @@ import * as P from './prompts.mjs';
 import { assembleContext, applyChronicle, bibleBlock, volumeBlock, characterCard, outlineBlock, factActiveAt, authorProfileBlock, annotationsBlock, knowledgeBoundaryBlock } from './memory.mjs';
 import { techniqueBlock } from './techniques.mjs';
 import { resolveReviewRules, rulesForPrompt, evaluateDeterministicRules, summarizeRuleResults, FLAG_RULE as FLAG_RULE_FOR_TYPE, SEVERITY_WEIGHT } from './rules.mjs';
+import { decideVerdict, shouldStopLoop, verdictLabel } from './verdict.mjs';
 import { computeStyleStats, styleStatsBlock, styleDeviations } from './stylestat.mjs';
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
 import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
@@ -1962,6 +1963,118 @@ export function shouldRevertRepair({
   return { revert: false, reason: '' };
 }
 
+/**
+ * 章节自动闭环：写（已完成）→ 审 → 修 → 再审，直到通过 / 停手。
+ * 判定权在代码：verdict 决定定点修还是整章重写；停止条件防止震荡与烧钱。
+ */
+export async function autoLoopChapter(project, n, {
+  maxRounds = 3,
+  maxCost = 0,
+  onRound = null,
+} = {}) {
+  const settings = project.settings || {};
+  const roundsLimit = Math.max(1, Math.min(5, Number(maxRounds) || Number(settings.autoLoopRounds) || 3));
+  const costLimit = Math.max(0, Number(maxCost) || Number(settings.autoLoopMaxCost) || 0);
+  const history = [];
+  let totalCost = 0;
+  let totalUsage = { prompt: 0, completion: 0 };
+  let lastReview = null;
+  let lastFlags = [];
+  let verdict = null;
+  let stopReason = '';
+
+  for (let round = 1; round <= roundsLimit; round++) {
+    const chapter = getChapter(project.id, n);
+    if (!chapter?.text?.trim()) throw new Error('本章还没有正文，无法进入自动闭环');
+    let reviewed;
+    try {
+      reviewed = await reviewChapter(project, n);
+    } catch (e) {
+      return {
+        ok: false, verdict: 'unknown', rounds: round, stopReason: `审校失败：${e.message}`,
+        error: e.message, history, cost: totalCost, usage: totalUsage,
+      };
+    }
+    lastReview = reviewed.review;
+    lastFlags = reviewed.flags || [];
+    totalCost += reviewed.cost || 0;
+    totalUsage = addUsage(totalUsage, reviewed.usage || { prompt: 0, completion: 0 });
+
+    verdict = decideVerdict({ review: lastReview, flags: lastFlags, settings, rounds: round });
+    history.push({
+      round,
+      verdict: verdict.verdict,
+      composite: verdict.score,
+      highCount: verdict.highCount,
+      blocking: verdict.blocking,
+      reasons: verdict.reasons,
+      cost: totalCost,
+    });
+    onRound?.(round, verdict, totalCost);
+    if (verdict.verdict === 'accept') {
+      stopReason = '规则与综合分通过';
+      break;
+    }
+
+    const stop = shouldStopLoop({ history, maxRounds: roundsLimit, cost: totalCost, maxCost: costLimit });
+    if (stop.stop) { stopReason = stop.reason; break; }
+
+    try {
+      if (verdict.verdict === 'rewrite') {
+        const r = await rewriteChapterFromScratch(project, n, {
+          issues: lastReview?.issues || [],
+          withOutline: settings.autoLoopRewriteOutline !== false,
+        });
+        totalCost += r.cost || 0;
+        totalUsage = addUsage(totalUsage, r.usage || { prompt: 0, completion: 0 });
+      } else {
+        const r = await repairFromReview(project, n, { maxIssues: 20 });
+        totalCost += r.cost || 0;
+        totalUsage = addUsage(totalUsage, r.usage || { prompt: 0, completion: 0 });
+        lastReview = r.review || lastReview;
+      }
+    } catch (e) {
+      stopReason = `第 ${round} 轮${verdictLabel(verdict.verdict)}失败：${e.message}`;
+      break;
+    }
+  }
+
+  // 收尾：闭环结束后登记记忆，保证下一章读到最新事实
+  let chronicle = null;
+  try {
+    chronicle = await chronicleChapter(project, n, { force: true });
+    totalCost += chronicle.cost || 0;
+    totalUsage = addUsage(totalUsage, chronicle.usage || { prompt: 0, completion: 0 });
+  } catch (e) {
+    stopReason = `${stopReason}${stopReason ? '；' : ''}记忆登记失败：${e.message}`;
+  }
+
+  const finalVerdict = verdict?.verdict === 'accept'
+    ? 'accept'
+    : (history.length ? history[history.length - 1].verdict : 'unknown');
+  const result = {
+    ok: finalVerdict === 'accept',
+    verdict: finalVerdict,
+    rounds: history.length,
+    history,
+    stopReason: finalVerdict === 'accept' ? (stopReason || '通过') : stopReason,
+    cost: totalCost,
+    usage: totalUsage,
+    chronicle: !!chronicle,
+  };
+
+  const ch = getChapter(project.id, n);
+  if (ch) {
+    ch.loopAudit = { ...result, at: nowISO() };
+    if (ch.review) ch.review.verdict = finalVerdict;
+    saveChapter(project.id, ch);
+  }
+  const meta = project.chapters.find((c) => c.n === n);
+  if (meta) meta.loopVerdict = finalVerdict;
+  saveProject(project);
+  return result;
+}
+
 export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
   const chapter = getChapter(project.id, n);
   if (!chapter?.text?.trim()) throw new Error('本章还没有正文');
@@ -2100,8 +2213,7 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
     reviewError = e.message;
   }
   const after = rr?.review?.composite ?? null;
-  let afterFlags = rr?.flags || [];
-  if (reviewError) {
+  let afterFlags = rr?.flags || [];  if (reviewError) {
     try {
       const check = runChecks({ project, chapter, text: chapter.text, memory: getMemory(project.id) });
       afterFlags = check.flags;
@@ -2193,6 +2305,43 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
 }
 
 /* ---------------- 8. 编年史官 ---------------- */
+
+/** 整章重写：按审校结论重写正文；结构性问题时允许连大纲一起重写。 */
+export async function rewriteChapterFromScratch(project, n, { issues = [], withOutline = false, onDelta, signal } = {}) {
+  if (withOutline) {
+    const prep = prepareOutline(project, n, {
+      ruleRepairBlock: `【结构重写（写正文前先修大纲）】
+上一轮审校结论为“整章重写”，原因：
+${issues.map((x, i) => `${i + 1}. [${x.severity || ''}/${x.where || ''}] ${x.why || x.message || ''}`).join('\n') || '（未提供细节）'}
+
+要求：
+- 保留卷目标、本章 purpose 和章末钩子要服务的主线方向；
+- 修掉物证/知情/在场/因果硬伤；物证一旦缺失或被带走，不能同一章再用；
+- 不得新增规则卡没有的规则，不得靠隐藏信息制造反转；
+- 输出完整大纲 JSON。`,
+    });
+    const outlineRes = await chatJSON({
+      messages: prep.messages,
+      role: 'outliner', task: 'outline_logic_repair',
+      ctx: { project, chapter: { n }, cast: castNames(project), extra: { mode: 'chapter_rewrite' } },
+      temperature: 0.25,
+      maxTokens: Math.max(4000, Number(getConfig().maxTokens) || 0),
+    });
+    account(project, outlineRes);
+    applyOutline(project, n, outlineRes.data, prep.existingTitles);
+    saveProject(project);
+  }
+  const chapter = getChapter(project.id, n);
+  const instruction = [
+    '上一轮审校判定整章重写，请完整重写本章正文。',
+    issues.length
+      ? `必须避免以下问题：\n${issues.slice(0, 8).map((x, i) => `${i + 1}. ${x.why || x.message || ''}${x.fix ? `（改法：${x.fix}）` : ''}`).join('\n')}`
+      : '',
+    '要求：按大纲 beat 顺序推进，保留章末钩子；不要复述上一版措辞。',
+  ].filter(Boolean).join('\n\n');
+  const r = await writeChapter(project, n, { onDelta, signal, extraInstruction: instruction, chapterOverride: chapter });
+  return { ...r, outlineRewritten: !!withOutline };
+}
 
 export async function chronicleChapter(project, n, { force = false } = {}) {
   const memory = getMemory(project.id);
