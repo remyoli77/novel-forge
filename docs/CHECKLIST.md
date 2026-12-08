@@ -2,6 +2,8 @@
 
 上传到 GitHub / Gitee 之前，逐项确认。全部打勾再推。
 
+> **验收记录（2026-12-08 真实 CommandCode 闭环 + 单次总预算）**：用 CommandCode 真实跑完第 1 章闭环：R1 2.8 分 / 8 条 high / 2212 字 → 判定整章重写 → R2 3.2 分 / 7 条 high / 1676 字 → 再次重写时超时中断，闭环按设计暂停并等待人工。全程 38 分钟。审校抓出的问题是真实硬伤：账本漏登两笔、赎当未收款、当价数目算错、大纲 beat 被替写、mustAvoid 被违反。期间修复：`llm.mjs` 新增单次调用总预算 `callTotalTimeoutMs`（默认 360 秒），超预算直接停，不再 3 次 × 5 分钟空转；超时错误统一为中文提示（兼容 `TimeoutError` / `AbortError` / `fetch failed` 三种形状）；`store.mjs` 加 `streamIdleTimeoutMs` / `callTotalTimeoutMs` 默认值。回归 47/47。
+>
 > **验收记录（2026-12-08 平台兼容路由 + 闭环保护）**：真实 CommandCode 实测暴露三类平台差异：拒绝 `reasoning_effort`（400）、推理内容占用 `max_tokens` 导致 JSON 为空、流式连接可能长时间无数据。新增 `server/platforms-llm.mjs` 平台能力表（OpenCode / CommandCode / DeepSeek / 智谱 / Kimi / 硅基 / 通义 / Ollama / Anthropic 代理 / 未知网关），按接口地址自动决定是否传 `reasoning_effort`、是否用 JSON 模式（不支持则改提示词）、结构化任务预算倍率；未知网关按最保守策略。`llm.mjs` 接入计划、补流式空闲看门狗（150 秒无数据中止）、`ping` 预算提到 256；`/api/models` 返回每个接入的 `compat/platform`，设置页显示能力摘要。大纲生成预算提到 12000 并在单章生成后立即跑规则闸门。闭环新增「最好版本」保护：真实模型曾把 3.6 分 / 1864 字整章重写成 2.2 分 / 881 字，现在结束时自动回滚到更好版本并记录 `restored/bestRound`。回归 45/45。
 >
 > **验收记录（2026-12-08 审校 verdict + 自动闭环）**：新增 `server/verdict.mjs`：`decideVerdict` 按规则阻断项、high 数、综合分判定 `accept / polish / rewrite`；结构性规则（物证知情/主线偏移/设定/连贯）未过或综合分低于重写线即整章重写。新增 `autoLoopChapter`：写完自动「审→修/重写→再审」，最多 3 轮；停止条件为通过、连续两轮无改善、轮次上限、成本上限；闭环结束统一登记记忆。`rewriteChapterFromScratch` 支持按结论重写正文，结构性问题可连大纲一起重写。闭环内不暂停，闭环失败才以 paused 收尾。Mock 隔离库实测：第 1 章 2 轮均为“定点修复、综合 3、high 2”，连续无改善按设计暂停，写作页显示轮次卡片。回归 41/41、Agent 评测 24/24。

@@ -133,7 +133,13 @@ export async function chat(opts) {
 
   let lastErr;
   let compatFixes = 0;
-  const timeoutMs = opts.timeoutMs || (stream ? 300000 : (config.requestTimeoutMs || 120000));
+  // 单次调用超时；正文流式默认 300 秒，但必须有“总预算”，否则 3 次重试 × 5 分钟 = 15 分钟无产出。
+  const callTimeoutMs = opts.timeoutMs || (stream ? 300000 : (config.requestTimeoutMs || 120000));
+  const totalBudgetMs = Math.max(30000, Number(opts.totalTimeoutMs)
+    || Number(config.callTotalTimeoutMs)
+    || (stream ? 480000 : 240000));
+  const startedAll = Date.now();
+  const remaining = () => totalBudgetMs - (Date.now() - startedAll);
   for (let round = 0; round < (fallback ? 2 : 1); round++) {
     if (round === 1) {
       activeConfig = targetConfig(fallback);
@@ -147,6 +153,11 @@ export async function chat(opts) {
     for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       if (signal?.aborted) throw new Error('aborted');
+      // 每次尝试只能用剩余总预算，且不超过单次上限
+      const timeoutMs = Math.min(callTimeoutMs, remaining());
+      if (timeoutMs <= 5000) {
+        throw Object.assign(new Error(`本次调用超过总预算 ${Math.round(totalBudgetMs / 1000)} 秒，已停止重试`), { budgetExceeded: true });
+      }
       const timeoutSignal = AbortSignal.timeout(timeoutMs);
       const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
       const res = await fetch(url, {
@@ -290,8 +301,17 @@ export async function chat(opts) {
       return { text, data, usage: { prompt: pt, completion: ct }, cost: costOf(pt, ct, activeConfig), model, task, finishReason, truncated: finishReason === 'length', elapsedMs: Date.now() - started };
     } catch (e) {
       if (e.message === 'aborted' || signal?.aborted) throw e;
-      if (e.name === 'TimeoutError' || e.name === 'AbortError') {
-        lastErr = new Error(`模型 ${Math.round(timeoutMs / 1000)} 秒未返回，已超时`);
+      if (e.budgetExceeded) throw e;
+      // 不同平台/Node 版本抛的超时错误形状不一：name 可能是 TimeoutError/AbortError，
+      // message 也可能是 "The operation was aborted due to timeout" 或 "fetch failed" + cause。
+      const timeoutLike = e.name === 'TimeoutError' || e.name === 'AbortError'
+        || /abort|timeout|timed out/i.test(String(e.message || ''));
+      if (timeoutLike) {
+        const used = Math.round(Math.min(callTimeoutMs, Math.max(0, remaining())) / 1000);
+        lastErr = new Error(`模型 ${used} 秒内没有返回完整结果，已超时（可用总预算 ${Math.round(totalBudgetMs / 1000)} 秒）`);
+        lastErr.cause = e;
+        // 预算已经不够再试一次时，直接抛，不再空转
+        if (remaining() <= 10000) throw Object.assign(new Error(`本次调用超过总预算 ${Math.round(totalBudgetMs / 1000)} 秒，已停止重试`), { budgetExceeded: true });
         if (attempt < retries) {
           await new Promise((r) => setTimeout(r, 600));
           continue;

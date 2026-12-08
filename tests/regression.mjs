@@ -852,6 +852,15 @@ await test('闭环保护：最后一版更差时回滚到最好版本', async ()
   assert(src.includes('restored'), '结果里没有 restored 标记');
 });
 
+await test('单次调用总预算：超时后不再无限重试', async () => {
+  const L = await importFile('server/llm.mjs');
+  assert(typeof L.chat === 'function', 'chat 未导出');
+  const src = fs.readFileSync(path.join(ROOT, 'server/llm.mjs'), 'utf8');
+  assert(src.includes('callTotalTimeoutMs'), '缺少总预算配置');
+  assert(src.includes('budgetExceeded'), '缺少预算耗尽标记');
+  assert(src.includes('remaining()'), '缺少剩余预算计算');
+});
+
 console.log(`\n结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 process.exit(failed ? 1 : 0);

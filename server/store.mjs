@@ -168,6 +168,8 @@ export const DEFAULT_CONFIG = {
     adversary: 'high', chronicler: 'low', utility: 'low', theme: 'low',
   },
   requestTimeoutMs: 120000,
+  streamIdleTimeoutMs: 150000,
+  callTotalTimeoutMs: 360000,
   fallbackModel: '',
   fallbackMode: 'off',
   fallbackRole: 'writer',
