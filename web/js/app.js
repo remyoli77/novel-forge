@@ -1230,6 +1230,12 @@ async function openConfig() {
         <div class="field"><label>上下文占比</label><input class="input" id="cfg-ratio" type="number" step="0.05" value="${c.contextBudgetRatio}" /></div>
       </div>
       <div class="tiny muted" style="margin-top:4px">这里是通用预算；圣经生成会自动取 6000 起，起名/审校/正文各自还有独立的最低预算，不会被这里的 2200 卡住。</div>
+      <div class="grid-3 mt">
+        <div class="field"><label>结构化任务总预算（秒）</label><input class="input" id="cfg-total" type="number" value="${Math.round((c.callTotalTimeoutMs || 360000) / 1000)}" /></div>
+        <div class="field"><label>正文单次上限（秒）</label><input class="input" id="cfg-prose-call" type="number" value="${Math.round((c.proseRequestTimeoutMs || 420000) / 1000)}" /></div>
+        <div class="field"><label>正文总预算（秒）</label><input class="input" id="cfg-prose-total" type="number" value="${Math.round((c.proseTotalTimeoutMs || 900000) / 1000)}" /></div>
+      </div>
+      <div class="tiny muted" style="margin-top:4px">正文（整章生成、闭环重写、定点修复）单独计预算。推理型网关写 2400 字常要 5–8 分钟，正文预算小于结构化预算会导致重写中途被掐断、闭环暂停。</div>
       <div class="grid-2 mt">
         <div class="field"><label>输入价 / 百万 tokens</label><input class="input" id="cfg-pin" type="number" step="0.01" value="${c.pricing?.inputPerM ?? 0}" /></div>
         <div class="field"><label>输出价 / 百万 tokens</label><input class="input" id="cfg-pout" type="number" step="0.01" value="${c.pricing?.outputPerM ?? 0}" /></div>
@@ -1858,6 +1864,9 @@ async function openConfig() {
           maxTokens: Number($('#cfg-max', m).value),
           contextWindow: Number($('#cfg-win', m).value),
           contextBudgetRatio: Number($('#cfg-ratio', m).value),
+          callTotalTimeoutMs: Math.max(60, Number($('#cfg-total', m).value) || 360) * 1000,
+          proseRequestTimeoutMs: Math.max(120, Number($('#cfg-prose-call', m).value) || 420) * 1000,
+          proseTotalTimeoutMs: Math.max(120, Number($('#cfg-prose-total', m).value) || 900) * 1000,
           models,
           defaultModel,
           tiers,

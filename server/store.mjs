@@ -170,6 +170,11 @@ export const DEFAULT_CONFIG = {
   requestTimeoutMs: 120000,
   streamIdleTimeoutMs: 150000,
   callTotalTimeoutMs: 360000,
+  // 正文类（整章生成/闭环重写/定点修复）单独给预算：2400 字 + 推理用 360 秒会中途被掐。
+  proseRequestTimeoutMs: 420000,
+  proseTotalTimeoutMs: 900000,
+  // 长结构化任务（整章大纲、规则卡、审校）：默认 120 秒装不下完整 JSON
+  longRequestTimeoutMs: 240000,
   fallbackModel: '',
   fallbackMode: 'off',
   fallbackRole: 'writer',

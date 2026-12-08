@@ -859,6 +859,19 @@ await test('单次调用总预算：超时后不再无限重试', async () => {
   assert(src.includes('callTotalTimeoutMs'), '缺少总预算配置');
   assert(src.includes('budgetExceeded'), '缺少预算耗尽标记');
   assert(src.includes('remaining()'), '缺少剩余预算计算');
+  // 正文预算必须与结构化预算分档：真实模型重写 2400 字在 360 秒内跑不完，会被掐断后暂停
+  assert(src.includes('proseTotalTimeoutMs'), '缺少正文总预算配置');
+  assert(src.includes('proseRequestTimeoutMs'), '缺少正文单次超时配置');
+  assert(/PROSE_TASKS/.test(src), '缺少正文任务集合');
+  const d = store.DEFAULT_CONFIG;
+  assert((d.proseTotalTimeoutMs || 0) > (d.callTotalTimeoutMs || 0), '正文总预算应大于结构化预算');
+  assert((d.proseRequestTimeoutMs || 0) > (d.requestTimeoutMs || 0), '正文单次超时应大于默认单次超时');
+  // 长结构化任务（整章大纲 / 规则卡 / 审校）也要加时：120 秒装不下完整大纲 JSON
+  assert(src.includes('LONG_STRUCTURED_TASKS'), '缺少长结构化任务集合');
+  assert(src.includes('longRequestTimeoutMs'), '缺少长结构化任务超时配置');
+  assert((d.longRequestTimeoutMs || 0) > (d.requestTimeoutMs || 0), '长结构化超时应大于默认单次超时');
+  // 超时重试用尽后必须抛中文提示，不能被底部的 lastErr = e 覆盖成原始英文异常
+  assert(/throw lastErr;\s*\n\s*\}\s*\n\s*\/\/ 兼容不同厂商/.test(src), '超时分支缺少直接抛错');
 });
 
 await test('规则卡严格模式：孤儿状态与缺操作升为 error', async () => {
@@ -946,6 +959,38 @@ await test('物证账本：编年史抽取后按章累积并带历史', async ()
   assert(prop.state === 'held' && prop.holder === '沈默', `状态未更新：${prop.state}/${prop.holder}`);
   assert((prop.history || []).length === 2, `历史条数=${(prop.history || []).length}`);
   assert(prop.chapter === 2, `章节=${prop.chapter}`);
+  // 近重复名要合并：括号补充说明 / 空格标点差异不能变成两条账
+  const merged = M.applyChronicle(store.getMemory(p.id), {
+    propsAdd: [{ name: '死当票（“庚”字）', state: 'locked', place: '铁盒' }],
+  }, { n: 3, text: '他把死当票锁进铁盒里。', outline: {} });
+  const dup = merged.props.filter((x) => /死当票/.test(x.name));
+  assert(dup.length === 1, `近重复名未合并：${dup.map((x) => x.name).join(' / ')}`);
+  assert(dup[0].state === 'locked' && dup[0].place === '铁盒', `合并后状态未更新：${dup[0].state}/${dup[0].place}`);
+  // 修饰词差异也要合并（真实模型给过「庚字十七死当票」与「庚字十七册外死当票」两条）
+  const withModifier = M.applyChronicle(store.getMemory(p.id), {
+    propsAdd: [{ name: '庚字十七死当票', state: 'held', holder: '沈砚' }],
+  }, { n: 4, text: '', outline: {} });
+  const withModifier2 = M.applyChronicle(withModifier, {
+    propsAdd: [{ name: '庚字十七册外死当票', state: 'taken', holder: '来人' }],
+  }, { n: 5, text: '', outline: {} });
+  const mod = withModifier2.props.filter((x) => /庚字十七/.test(x.name));
+  assert(mod.length === 1, `修饰词差异未合并：${mod.map((x) => x.name).join(' / ')}`);
+  assert(mod[0].state === 'taken' && mod[0].holder === '来人', `合并后未取最新状态：${mod[0].state}/${mod[0].holder}`);
+  // 不相干的物件不能被并入
+  const unrelated = M.applyChronicle(withModifier2, {
+    propsAdd: [{ name: '旧墨锭', state: 'held', holder: '沈砚' }],
+  }, { n: 6, text: '', outline: {} });
+  assert(unrelated.props.some((x) => x.name === '旧墨锭'), '不相干物件被误并');
+});
+
+await test('物证兜底抽取：锁定/遗失/损毁按器物词识别，非物件不误抽', async () => {
+  const r = M.inferPropStatesFromText('他把缺口刻刀锁进柜底铁盒里。随后死当票丢了。阿七的算盘碎了。他把她的话记在心里。', 3);
+  const names = r.map((x) => x.name);
+  assert(names.includes('缺口刻刀'), `未抽到刻刀：${names}`);
+  assert(r.find((x) => x.name === '缺口刻刀').state === 'locked', '刻刀状态应 locked');
+  assert(r.find((x) => x.name === '缺口刻刀').place === '柜底铁盒', '地点缺失');
+  assert(names.includes('死当票') && r.find((x) => x.name === '死当票').state === 'lost', '遗失未识别');
+  assert(!names.includes('话'), `把“话”误抽成物证：${names}`);
 });
 
 console.log(`

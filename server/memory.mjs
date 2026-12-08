@@ -650,6 +650,47 @@ export function assembleContext({ project, memory, chapter, materials = [], conf
 
 /* ============ 记忆写入（编年史官产出） ============ */
 
+/**
+ * 物证状态确定性兜底：模型偶尔漏抽 propsAdd，而正文里其实写明了“锁进铁盒/塞回抽屉/掉了”。
+ * 只识别三类极高置信句式，且必须带明确地点；识别不到就跳过，不猜。
+ *   X 锁进/塞进/放进/压进 <地点>
+ *   X 丢了/不见了/碎了/毁了
+ */
+export function inferPropStatesFromText(text = '', chapterN = 1) {
+  const out = [];
+  const src = String(text || '');
+  if (!src.trim()) return out;
+  const NON_PROP = /^(手|话|眼|头|脸|心|气|声音|目光|视线|脚步|身子|人|命)$/;
+  // 去掉前导连词/代词/量词后，名字以“的X”或实体词结尾
+  const cleanName = (raw) => String(raw || '')
+    .replace(/^(于是|随后|接着|然后|最后|他|她|它|把|将|那|这|又|便|就|再|已|已经)+/, '')
+    .trim();
+  const push = (rawName, state, place, note) => {
+    const name = cleanName(rawName);
+    if (name.length < 2 || NON_PROP.test(name)) return;
+    // 只收“像物件”的名字：含器物词，或以“的+器物”结尾
+    if (!/刀|票|信|书|册|钥匙|印|符|牌|匣|盒|袋|瓶|盏|灯|镜|珠|玉|剑|笔|纸|绳|链|锁|图|卷|轴|骨|木|石|针|铃|壶|杯|碗|罐|箱|包|囊|带|扣|钉|铲|钩|扇|伞|布|衣|绢|帕|箫|笛|琴|鼓|钟|锣|匾|碑|棺|算盘|账本|名册|契|药|丹|令牌|面具|怀表|手表|手机|u盘|硬盘|相机|胶片|照片|存折|银行卡|文件|档案|清单/.test(name)) return;
+    out.push({ name, state, place: place || '', note: note || '', chapter: chapterN });
+  };
+  const lockedRe = /([\u4e00-\u9fff]{2,10}?)(?:被)?(?:锁进|锁回|塞进|塞回|放进|放回|压进|收进)([\u4e00-\u9fff]{2,10}?)(?:里|中|内|底下)?[。，；\n]/g;
+  for (const m of src.matchAll(lockedRe)) {
+    push(m[1], 'locked', m[2].trim(), `正文写明：${m[0].trim()}`);
+  }
+  const goneRe = /([\u4e00-\u9fff]{2,10}?)(?:已经)?(?:丢了|不见了|碎了|毁了|烧了|被夺走|被抢走)/g;
+  for (const m of src.matchAll(goneRe)) {
+    const word = m[0].slice(m[1].length);
+    const state = /夺|抢/.test(word) ? 'taken' : /碎|毁|烧/.test(word) ? 'destroyed' : 'lost';
+    push(m[1], state, '', `正文写明：${m[0].trim()}`);
+  }
+  const seen = new Set();
+  return out.filter((x) => {
+    const key = `${x.name}|${x.state}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function applyChronicle(memory, data, chapter) {
   const n = chapter.n;
   const mem = JSON.parse(JSON.stringify(memory));
@@ -782,10 +823,51 @@ export function applyChronicle(memory, data, chapter) {
   // state：held（在手）/ locked（锁起）/ lost（遗失）/ destroyed（损毁）/ taken（被夺）
   mem.props = mem.props || [];
   const PROP_STATES = new Set(['held', 'locked', 'lost', 'destroyed', 'taken', 'unknown']);
-  for (const raw of data.propsAdd || []) {
+  // 物证名归一化：真实模型与兜底抽取会给出近重复名
+  // （「试笔废票」/「试笔废票（“砚”字）」/「庚字十七死当票」/「庚字十七册外死当票」），
+  // 不合并就会同一件东西在账本里记两条，后面的“锁起/遗失”判断互相打架。
+  const propKey = (name) => String(name || '')
+    .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, '')  // 去括号补充说明
+    .replace(/[\s　"'“”‘’·、，,.。]/g, '')
+    .trim();
+  // 归一化键可能仍有「册外」「旧」这类修饰差异（庚字十七死当票 / 庚字十七册外死当票），
+  // 再按"短键是长键子串且长度差 ≤4"认定同一物件。长度差太大会把不相干的票并到一起。
+  const sameProp = (a, b) => {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+    return long.includes(short) && long.length - short.length <= 4;
+  };
+  // 旧数据里可能已经并存两条近重复物证：先按归一化键合并，保留最近更新的状态
+  const deduped = [];
+  for (const p of mem.props) {
+    const key = propKey(p.name);
+    const hit = key ? deduped.find((x) => sameProp(propKey(x.name), key)) : null;
+    if (!hit) { deduped.push(p); continue; }
+    const newer = (Number(p.chapter) || 0) >= (Number(hit.chapter) || 0) ? p : hit;
+    const older = newer === p ? hit : p;
+    Object.assign(hit, {
+      ...newer,
+      // 名字取更完整的那条（带括号说明的往往信息更多）
+      name: String(newer.name || '').length >= String(older.name || '').length ? newer.name : older.name,
+      history: [...(older.history || []), ...(newer.history || [])]
+        .filter((h, i, arr) => arr.findIndex((x) => x.ch === h.ch && x.state === h.state && x.holder === h.holder && x.place === h.place) === i)
+        .slice(-12),
+      knownBy: [...new Set([...(older.knownBy || []), ...(newer.knownBy || [])])].slice(0, 12),
+    });
+  }
+  mem.props = deduped;
+  // 模型漏抽时用正文确定性兜底补一批；同名（按归一化键）的以模型结果为准
+  const modelProps = Array.isArray(data.propsAdd) ? data.propsAdd : [];
+  const modelKeys = modelProps.map((m) => propKey(m?.name)).filter(Boolean);
+  const inferred = inferPropStatesFromText(chapter?.text || '', n)
+    .filter((x) => !modelKeys.some((k) => sameProp(k, propKey(x.name))));
+  for (const raw of [...modelProps, ...inferred]) {
     if (!raw?.name) continue;
     const propName = String(raw.name).trim().slice(0, 30);
     if (!propName) continue;
+    const key = propKey(propName);
+    if (!key) continue;
     const state = PROP_STATES.has(raw.state) ? raw.state : 'unknown';
     const holder = String(raw.holder || '').trim();
     const place = String(raw.place || '').trim();
@@ -793,7 +875,7 @@ export function applyChronicle(memory, data, chapter) {
     const knownBy = Array.isArray(raw.knownBy)
       ? [...new Set(raw.knownBy.map((x) => String(x).trim()).filter(Boolean))].slice(0, 12)
       : [];
-    const existing = mem.props.find((p) => p.name === propName);
+    const existing = mem.props.find((p) => sameProp(propKey(p.name), key));
     if (existing) {
       existing.state = state;
       existing.holder = holder || existing.holder;

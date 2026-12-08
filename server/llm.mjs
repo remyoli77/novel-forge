@@ -7,6 +7,28 @@ import { planRequest, jsonInstructionSuffix, detectPlatform, platformCompatSumma
 const REASONING_UNSUPPORTED = new Set();
 
 /**
+ * 正文类任务：输出长、耗时长。
+ * 2400 字中文正文约 4000–7000 token，推理型网关还会先烧几千 token；
+ * 用结构化任务的 360 秒总预算去写整章重写，真实模型会直接超时。
+ */
+/**
+ * 正文类任务：输出长、耗时长。
+ * 2400 字中文正文约 4000–7000 token，推理型网关还会先烧几千 token；
+ * 用结构化任务的 360 秒总预算去写整章重写，真实模型会直接超时。
+ */
+const PROSE_TASKS = new Set(['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai']);
+/** 必须关推理的任务：正文类 + 判稿（判稿要读完多份长稿，推理只会挤占额度）。 */
+const NO_REASONING_TASKS = new Set([...PROSE_TASKS, 'judge_drafts']);
+/**
+ * 长结构化任务：要输出整章大纲 / 整套规则卡 / 万言正文摘要。
+ * 默认 120 秒在真实推理型网关上不够（实测大纲修复 2–3 分钟），要给更长单次超时。
+ */
+const LONG_STRUCTURED_TASKS = new Set([
+  'outline', 'outline_logic_repair', 'outline_rule_repair', 'outline_narrative_repair',
+  'rulebook_repair', 'bible', 'volumes', 'chronicle', 'review', 'adversary', 'rewrite_outline',
+]);
+
+/**
  * 统一模型网关。
  * role: writer | outliner | critic | chronicler | utility
  * 返回 { text, usage:{prompt,completion}, cost, model, elapsedMs }
@@ -109,23 +131,23 @@ export async function chat(opts) {
   if (plan.maxTokens && plan.maxTokens > body.max_tokens) body.max_tokens = plan.maxTokens;
 
   const tier = opts.tier || (config.tiers && config.tiers[role]) || 'auto';
+  // 正文类任务：统一在这里判定，超时预算与推理开关都用同一份，避免两处口径不一致。
+  const proseTask = PROSE_TASKS.has(task);
   if (activeConfig.provider !== 'mock') {
     // 推理会吃掉 max_tokens：结构化任务和长篇正文都必须关推理，
     // 否则推理耗尽额度后正文为 0 字，而接口仍返回 200（finish_reason=length）。
     const structured = json && activeConfig.jsonNoReasoning !== false;
-    // 正文类任务：流式输出或长文本生成，推理对文笔没有帮助，只会挤占输出额度
-    const proseTask = ['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai', 'judge_drafts'].includes(task);
     // 平台明确不支持时不传；运行时撞到 400 也会记住
     const effortKey = `${base}|${model}`;
     const effortUnsupported = REASONING_UNSUPPORTED.has(effortKey) || plan.useReasoningEffort === false;
     let effort = null;
     if (effortUnsupported) effort = null;
     else if (structured) effort = 'none';
-    else if (proseTask) effort = 'none';
+    else if (NO_REASONING_TASKS.has(task)) effort = 'none';
     else if (tier === 'off') effort = 'none';
     else if (['low', 'medium', 'high', 'max'].includes(tier)) effort = tier;
     if (effort) body.reasoning_effort = effort;
-    if (!structured && !proseTask && ['high', 'max'].includes(tier)) {
+    if (!structured && !NO_REASONING_TASKS.has(task) && ['high', 'max'].includes(tier)) {
       const mult = tier === 'max' ? 1.8 : 1.4;
       body.max_tokens = Math.round((maxTokens ?? activeConfig.maxTokens) * mult);
     }
@@ -133,10 +155,29 @@ export async function chat(opts) {
 
   let lastErr;
   let compatFixes = 0;
-  // 单次调用超时；正文流式默认 300 秒，但必须有“总预算”，否则 3 次重试 × 5 分钟 = 15 分钟无产出。
-  const callTimeoutMs = opts.timeoutMs || (stream ? 300000 : (config.requestTimeoutMs || 120000));
-  const totalBudgetMs = Math.max(30000, Number(opts.totalTimeoutMs)
-    || Number(config.callTotalTimeoutMs)
+  // 单次调用超时；但必须配“总预算”，否则 3 次重试 × 5 分钟 = 15 分钟无产出。
+  // 正文类即使非流式也要给足单次时间：2400 字 + 推理，120 秒必然中途被掐。
+  // 长结构化任务（整章大纲、规则卡、审校）同样要加时，默认 120 秒装不下完整 JSON。
+  const configuredCall = Number(config.requestTimeoutMs) || 120000;
+  const longStructuredTimeout = Math.max(configuredCall, Number(config.longRequestTimeoutMs) || 240000);
+  const callTimeoutMs = opts.timeoutMs
+    || (proseTask
+      ? Math.max(configuredCall, Number(config.proseRequestTimeoutMs) || 420000)
+      : (LONG_STRUCTURED_TASKS.has(task) ? longStructuredTimeout : (stream ? 300000 : configuredCall)));
+  // 总预算分档：结构化任务 360 秒够用；整章正文（尤其闭环里的重写）要给足，
+  // 否则 2400 字会被写到一半掐断，闭环只能暂停等人工。
+  // callTotalTimeoutMs 管结构化，proseTotalTimeoutMs 管正文；正文不低于结构化预算。
+  const proseBudget = Math.max(
+    Number(config.callTotalTimeoutMs) || 0,
+    Number(config.proseTotalTimeoutMs) || 900000,
+  );
+  // 长结构化任务允许跨过两次单次超时（重试一次），总预算也要相应放宽
+  const structuredBudget = LONG_STRUCTURED_TASKS.has(task)
+    ? Math.max(Number(config.callTotalTimeoutMs) || 0, longStructuredTimeout * 2)
+    : Number(config.callTotalTimeoutMs);
+  const totalBudgetMs = Math.max(30000,
+    Number(opts.totalTimeoutMs)
+    || (proseTask ? proseBudget : structuredBudget)
     || (stream ? 480000 : 240000));
   const startedAll = Date.now();
   const remaining = () => totalBudgetMs - (Date.now() - startedAll);
@@ -239,7 +280,10 @@ export async function chat(opts) {
           err.truncated = true;
           if (attempt < retries) {
             if (reasoningChars > 0 && body.max_tokens) {
-              body.max_tokens = Math.min(32000, Math.round(body.max_tokens * 1.8));
+              // 推理型网关不能关推理：按已烧掉的推理量 + 原正文预算重算，再留 1.3 倍余量，
+              // 单纯乘 1.8 在长正文（2400 字＝6240 tokens）时会再次被推理吃光。
+              const needed = Math.round(body.max_tokens + reasoningChars * 1.3 + 800);
+              body.max_tokens = Math.min(32000, Math.max(Math.round(body.max_tokens * 1.8), needed));
             }
             lastErr = err;
             await new Promise((r) => setTimeout(r, 400));
@@ -280,7 +324,8 @@ export async function chat(opts) {
         if (attempt < retries) {
           // 有些网关不能关闭推理，只能加预算把“推理 + 正文”一起放下
           if (reasoningText && body.max_tokens) {
-            body.max_tokens = Math.min(32000, Math.round(body.max_tokens * 1.8));
+            const needed = Math.round(body.max_tokens + String(reasoningText).length * 1.3 + 800);
+            body.max_tokens = Math.min(32000, Math.max(Math.round(body.max_tokens * 1.8), needed));
           }
           lastErr = err;
           await new Promise((r) => setTimeout(r, 400));
@@ -316,6 +361,9 @@ export async function chat(opts) {
           await new Promise((r) => setTimeout(r, 600));
           continue;
         }
+        // 重试用尽：抛中文提示。不能落到底部的 `lastErr = e`，
+        // 否则会把 "The operation was aborted due to timeout" 这种原始英文异常盖回去。
+        throw lastErr;
       }
       // 兼容不同厂商的参数名：max_tokens / temperature / response_format
       if ((e.status === 400 || e.status === 422) && compatFixes < 3) {
