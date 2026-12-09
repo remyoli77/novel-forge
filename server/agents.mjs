@@ -1490,8 +1490,8 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
     signal,
     task: 'prose',
     ctx: { project, chapter: ctx.chapter, seed: `${n}-${Date.now()}`, text: ctx.chapter.text || '' },
-    // 中文 1 字约 1–1.5 token，留 2.6 倍余量避免正文被截断
-    maxTokens: Math.max(1600, Math.round(ctx.targetWords * 2.6)),
+    // 中文 1 字约 1–1.5 token；推理型网关还会先烧几千 token，留 3.2 倍余量
+    maxTokens: Math.max(2000, Math.round(ctx.targetWords * 3.2)),
   });
   account(project, res);
 
@@ -1516,7 +1516,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
         signal,
         task: 'prose',
         ctx: { project, chapter: retryCtx.chapter, seed: `${n}-len-${Date.now()}`, text: retryCtx.chapter.text || '' },
-        maxTokens: Math.max(1600, Math.round(retryCtx.targetWords * 2.6)),
+        maxTokens: Math.max(2000, Math.round(retryCtx.targetWords * 3.2)),
       });
       account(project, retry);
       usage = addUsage(usage, retry.usage);
@@ -2143,6 +2143,12 @@ export async function autoLoopChapter(project, n, {
         });
         totalCost += r.cost || 0;
         totalUsage = addUsage(totalUsage, r.usage || { prompt: 0, completion: 0 });
+        // 重写出的大纲没过校验、被退回原大纲：记进历史，别让用户以为大纲也换了
+        if (r.outlineOutcome?.kept) {
+          const last = history[history.length - 1];
+          if (last) last.outlineKept = r.outlineOutcome.issues;
+          onRound?.(history.length, verdict, totalCost);
+        }
       } else {
         const r = await repairFromReview(project, n, { maxIssues: 20 });
         totalCost += r.cost || 0;
@@ -2155,7 +2161,9 @@ export async function autoLoopChapter(project, n, {
     }
   }
 
-  // 收尾：若最后一版比最好版本差，回滚到最好版本（保留版本历史，不物理删除）
+  // 收尾：若最后一版比最好版本差，回滚到最好版本。
+  // 回滚只切"当前生效版本"，绝不删除历史：曾经直接 `versions = best.versions` 替换整个数组，
+  // 结果把差版本（2424 字那次重写）从库里彻底抹掉，用户再也无法对比"到底哪里变差了"。
   let restored = false;
   const finalCh = getChapter(project.id, n);
   if (best && finalCh?.text && best.text !== finalCh.text) {
@@ -2167,10 +2175,23 @@ export async function autoLoopChapter(project, n, {
     };
     const finalAccepted = finalCh.review?.verdict === 'accept';
     if (!finalAccepted && better(best, finalSnap)) {
+      // 保留现有版本链，把最好版本的正文作为新版本追加进来（source=rollback），
+      // 这样 both「差的重写稿」和「回滚后的好稿」都在历史里可查。
+      finalCh.versions = finalCh.versions || [];
+      const dup = finalCh.versions.find((v) => (v.text || '') === best.text);
+      if (dup) {
+        finalCh.currentVersion = dup.v;
+      } else {
+        const v = finalCh.versions.length + 1;
+        finalCh.versions.push({
+          v, at: nowISO(), source: 'rollback',
+          note: `闭环回滚：恢复到第 ${best.round} 轮的更好版本（${best.score ?? '—'} 分 / ${best.words} 字）`,
+          text: best.text, words: best.words,
+        });
+        finalCh.currentVersion = v;
+      }
       finalCh.text = best.text;
       finalCh.wordCount = best.words;
-      finalCh.versions = best.versions;
-      finalCh.currentVersion = best.currentVersion;
       if (best.outline) finalCh.outline = best.outline;
       finalCh.review = best.review;
       finalCh.flags = best.flags;
@@ -2184,7 +2205,7 @@ export async function autoLoopChapter(project, n, {
         if (meta.status !== 'approved') meta.status = 'reviewed';
       }
       restored = true;
-      stopReason = `${stopReason}${stopReason ? '；' : ''}已回滚到第 ${best.round} 轮的更好版本（${best.score ?? '—'} 分 / ${best.words} 字）`;
+      stopReason = `${stopReason}${stopReason ? '；' : ''}已回滚到第 ${best.round} 轮的更好版本（${best.score ?? '—'} 分 / ${best.words} 字），重写稿保留在版本历史`;
     }
   }
 
@@ -2461,7 +2482,10 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
 
 /** 整章重写：按审校结论重写正文；结构性问题时允许连大纲一起重写。 */
 export async function rewriteChapterFromScratch(project, n, { issues = [], withOutline = false, onDelta, signal } = {}) {
+  let outlineOutcome = null;
   if (withOutline) {
+    const originalOutline = getChapter(project.id, n)?.outline
+      ? JSON.parse(JSON.stringify(getChapter(project.id, n).outline)) : null;
     const prep = prepareOutline(project, n, {
       ruleRepairBlock: `【结构重写（写正文前先修大纲）】
 上一轮审校结论为“整章重写”，原因：
@@ -2483,6 +2507,27 @@ ${issues.map((x, i) => `${i + 1}. [${x.severity || ''}/${x.where || ''}] ${x.why
     account(project, outlineRes);
     applyOutline(project, n, outlineRes.data, prep.existingTitles);
     saveProject(project);
+    // 生成期校验：走正常大纲同样的四项检查。重写出来的大纲若自带账本/契约违规，
+    // 直接拿它写正文只会再造一批硬伤（真实实测：重写后阻断项从 ledger+narrative
+    // 变成 ledger+contract，high 从 4 涨到 8）。不过就退回原大纲，只重写正文。
+    const outlineErrors = outlineRuleErrors(project, n);
+    if (outlineErrors.length) {
+      if (originalOutline) {
+        const ch = getChapter(project.id, n);
+        ch.outline = originalOutline;
+        ch.title = originalOutline.title || ch.title;
+        saveChapter(project.id, ch);
+        const meta = project.chapters.find((c) => c.n === n);
+        if (meta) meta.title = ch.title;
+        saveProject(project);
+      }
+      outlineOutcome = {
+        kept: true,
+        issues: outlineErrors.slice(0, 5).map((x) => String(x.message || '').slice(0, 120)),
+      };
+    } else {
+      outlineOutcome = { kept: false, issues: [] };
+    }
   }
   const chapter = getChapter(project.id, n);
   const instruction = [
@@ -2493,7 +2538,7 @@ ${issues.map((x, i) => `${i + 1}. [${x.severity || ''}/${x.where || ''}] ${x.why
     '要求：按大纲 beat 顺序推进，保留章末钩子；不要复述上一版措辞。',
   ].filter(Boolean).join('\n\n');
   const r = await writeChapter(project, n, { onDelta, signal, extraInstruction: instruction, chapterOverride: chapter });
-  return { ...r, outlineRewritten: !!withOutline };
+  return { ...r, outlineRewritten: !!withOutline && !outlineOutcome?.kept, outlineOutcome };
 }
 
 export async function chronicleChapter(project, n, { force = false } = {}) {

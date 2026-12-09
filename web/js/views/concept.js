@@ -233,6 +233,10 @@ function templateHtml() {
         自动闭环（写→审→修→再审，通过才停）
       </label>
       <label class="small" style="display:flex;gap:6px;align-items:center;margin-left:8px">
+        <input type="checkbox" id="tp-prefer-polish" ${S.project.settings?.autoLoopPreferPolish !== false ? 'checked' : ''} />
+        硬伤可定位时先定点修（少整章重写）
+      </label>
+      <label class="small" style="display:flex;gap:6px;align-items:center;margin-left:8px">
         <input type="checkbox" id="tp-autorepair" ${S.project.settings?.autoRepair === true ? 'checked' : ''} />
         低分自动修一轮（仍低分暂停）
       </label>
@@ -507,6 +511,7 @@ function bind(root) {
         ...(S.project.settings || {}),
         goldenThree: $('#tp-golden', root).checked,
         autoLoop: $('#tp-autoloop', root)?.checked !== false,
+        autoLoopPreferPolish: $('#tp-prefer-polish', root)?.checked !== false,
         autoRepair: $('#tp-autorepair', root).checked,
         autoRebuildOutline: $('#tp-autorebuild', root).checked,
         compactContext: $('#tp-compact', root).checked,

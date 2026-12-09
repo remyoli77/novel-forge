@@ -699,6 +699,9 @@ export function emptyProject(fields = {}) {
       autoLoopRewriteBelow: 2.8,
       autoLoopMaxCost: 0,
       autoLoopRewriteOutline: true,
+      // high 多但每条都能在原文唯一定位时，先试一轮定点修复而不是整章重写
+      autoLoopPreferPolish: true,
+      autoLoopPolishTryHighCount: 5,
       autoRebuildOutline: true,
       lockOnApprove: true,
       streamCheckpointChars: 200,

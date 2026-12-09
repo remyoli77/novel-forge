@@ -766,6 +766,68 @@ await test('审校 verdict：通过 / 定点修 / 整章重写', async () => {
   assert(rewrite.verdict === 'rewrite', `结构硬伤应重写：${rewrite.verdict}`);
   const lowScore = V.decideVerdict({ review: { composite: 2.2, issues: [] }, flags: [], settings });
   assert(lowScore.verdict === 'rewrite', '低分应重写');
+  // 低分判定要留容差：维度是 0–5 整数，加权步进只有 0.1–0.3，
+  // 2.7 vs 2.8 是量化噪声，不该触发整章重写（真实实测就这么被触发过）。
+  const nearLine = V.decideVerdict({ review: { composite: 2.7, issues: [] }, flags: [], settings });
+  assert(nearLine.verdict !== 'rewrite', `2.7 距 2.8 只差 0.1，不该重写：${nearLine.verdict}`);
+  const clearlyLow = V.decideVerdict({ review: { composite: 2.5, issues: [] }, flags: [], settings });
+  assert(clearlyLow.verdict === 'rewrite', `2.5 明显低于重写线应重写：${clearlyLow.verdict}`);
+
+  // high 多但全部可在原文唯一定位 → 第 1 轮先定点修，不整章重写
+  // （真实实测：4 条 high 全可定点修，整章重写后反而 3.4/4high → 3.1/8high）
+  const locatableHigh = Array.from({ length: 4 }, (_, i) => ({
+    severity: 'high', quote: `原句${i}`, quoteVerified: true, quoteUnique: true,
+  }));
+  const tryPolish = V.decideVerdict({
+    review: { composite: 3.4, issues: locatableHigh, ruleAudit: { failed: [] } },
+    flags: [], settings, rounds: 0,
+  });
+  assert(tryPolish.verdict === 'polish', `可全部定位的 high 应先定点修：${tryPolish.verdict} / ${tryPolish.reasons.join('；')}`);
+  assert(/可.*定位/.test(tryPolish.reasons.join('')), `原因应说明可定位：${tryPolish.reasons.join('；')}`);
+  // rounds 从 1 开始计数（autoLoopChapter 传的是 round）。第 1 轮也必须触发；
+  // 曾经写成 rounds < 1，真实闭环永远不生效，回归用 0 也测不出来。
+  const firstRound = V.decideVerdict({
+    review: { composite: 3.4, issues: locatableHigh, ruleAudit: { failed: [] } },
+    flags: [], settings, rounds: 1,
+  });
+  assert(firstRound.verdict === 'polish', `第 1 轮（rounds=1）也应先定点修：${firstRound.verdict} / ${firstRound.reasons.join('；')}`);
+  // 已经修过一轮还没解决 → 转整章重写（第 2 轮 rounds=2）
+  const secondRound = V.decideVerdict({
+    review: { composite: 3.4, issues: locatableHigh, ruleAudit: { failed: [] } },
+    flags: [], settings, rounds: 2,
+  });
+  assert(secondRound.verdict === 'rewrite', `第 2 轮仍 4 条 high 应重写：${secondRound.verdict}`);
+  // 引文在原文里不存在的 high 是审校编造：既不定点修也不据此重写，
+  // 只留提示（真实实测 5 条 high 里 2 条引文根本搜不到）。
+  const invented = V.decideVerdict({
+    review: {
+      composite: 3.4,
+      issues: [...locatableHigh.slice(0, 2), { severity: 'high', quote: '找不到的句子', quoteVerified: false }],
+      ruleAudit: { failed: [] },
+    },
+    flags: [], settings, rounds: 0,
+  });
+  assert(invented.verdict === 'polish', `编造引文的 high 不该触发重写：${invented.verdict}`);
+  assert(invented.inventedHighs === 1, `应识别出 1 条编造 high：${invented.inventedHighs}`);
+  assert(/编造/.test(invented.reasons.join('')), `原因应说明编造：${invented.reasons.join('；')}`);
+  // 但可核验的 high 仍有 3 条以上时，照样按条数重写（第 2 轮之后）
+  const manySolid = V.decideVerdict({
+    review: { composite: 3.4, issues: locatableHigh, ruleAudit: { failed: [] } },
+    flags: [], settings, rounds: 2,
+  });
+  assert(manySolid.verdict === 'rewrite', `可核验 high 达 4 条且非首轮应重写：${manySolid.verdict}`);
+  // 结构性规则未过 → 无论能不能定位都重写
+  const structuralWins = V.decideVerdict({
+    review: { composite: 3.4, issues: locatableHigh, ruleAudit: { failed: [{ id: 'setting', name: '设定错误', blocking: true }] } },
+    flags: [], settings, rounds: 0,
+  });
+  assert(structuralWins.verdict === 'rewrite', `结构性问题应压过定点修复：${structuralWins.verdict}`);
+  // 可以用开关关掉这条策略
+  const disabled = V.decideVerdict({
+    review: { composite: 3.4, issues: locatableHigh, ruleAudit: { failed: [] } },
+    flags: [], settings: { ...settings, autoLoopPreferPolish: false }, rounds: 0,
+  });
+  assert(disabled.verdict === 'rewrite', `关闭策略后应重写：${disabled.verdict}`);
 });
 
 await test('自动闭环停止条件：轮次上限 / 预算 / 连续无改善', async () => {
@@ -850,6 +912,23 @@ await test('闭环保护：最后一版更差时回滚到最好版本', async ()
   const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
   assert(src.includes('已回滚到第'), '缺少回滚实现');
   assert(src.includes('restored'), '结果里没有 restored 标记');
+  // 回滚不能删版本历史：曾经 `versions = best.versions` 把差的重写稿整段抹掉，
+  // 用户无法对比"哪里变差了"。现在必须追加 source=rollback 的新版本。
+  assert(!/finalCh\.versions = best\.versions/.test(src), '回滚仍在直接替换版本数组（会丢历史）');
+  assert(src.includes("source: 'rollback'"), '回滚版本缺少 rollback 来源标记');
+  assert(src.includes('重写稿保留在版本历史'), '回滚提示未说明保留历史');
+});
+
+await test('重写大纲必须过生成期校验，不过就退回原大纲', async () => {
+  const A = await importFile('server/agents.mjs');
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  const fn = src.slice(src.indexOf('export async function rewriteChapterFromScratch'));
+  const body = fn.slice(0, fn.indexOf('export async function chronicleChapter'));
+  assert(/outlineRuleErrors\(project, n\)/.test(body), '重写大纲未跑生成期校验');
+  assert(/kept: true/.test(body), '校验失败时未标记退回原大纲');
+  assert(/ch\.outline = originalOutline/.test(body), '校验失败时未恢复原大纲');
+  assert(/outlineOutcome/.test(body), '缺少 outlineOutcome 结果字段');
+  assert(typeof A.rewriteChapterFromScratch === 'function', 'rewriteChapterFromScratch 未导出');
 });
 
 await test('单次调用总预算：超时后不再无限重试', async () => {
