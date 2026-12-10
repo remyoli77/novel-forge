@@ -13,7 +13,7 @@ import {
   listRankings, saveRanking, deleteRanking,
 } from './store.mjs';
 import { synthesizeThemeSeeds } from './themePool.mjs';
-import { generateNamingCandidates, extractTrendGenes, namingStats, listNamingItems, searchNamingCards } from './naming.mjs';
+import { generateNamingCandidates, extractTrendGenes, namingStats, listNamingItems, searchNamingCards, feedbackNaming } from './naming.mjs';
 import { buildCoverSvg, COVER_PALETTES } from './cover.mjs';
 import { parseRanking, summarizeRanking } from './ranking.mjs';
 import { TECHNIQUES, TECHNIQUE_TYPES } from './techniques.mjs';
@@ -229,6 +229,11 @@ async function handle(req, res, url) {
       label: input.label,
     });
     return ok(res, r);
+  }
+
+  if (a === 'naming' && b === 'feedback' && method === 'POST') {
+    const input = await body(req);
+    return ok(res, feedbackNaming(input));
   }
 
   if (a === 'naming' && b === 'search' && method === 'GET') {

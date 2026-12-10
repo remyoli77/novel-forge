@@ -331,6 +331,35 @@ export function touchNaming(ids = []) {
   }
 }
 
+/**
+ * 命名库质量闭环（P3）：用户对搜到/抽到的基因反馈合适与否，按反馈调整质量分。
+ * 采样本来就按 score 加权，所以“合适的更容易再被抽到，不合适的自然沉底”；
+ * 沉底的由 trimNamingPool 按分数淘汰（经典卡保底不会被清）。
+ */
+export function feedbackNaming({ id = '', verdict = '', note = '' } = {}) {
+  const cardId = String(id || '').trim();
+  const v = String(verdict || '').trim();
+  if (!cardId) throw new Error('缺少基因 id');
+  if (!['good', 'bad', 'neutral'].includes(v)) throw new Error('反馈只能是 good / bad / neutral');
+  const row = db.prepare('SELECT data FROM naming_patterns WHERE id = ?').get(cardId);
+  if (!row) throw new Error('基因不存在（可能已被淘汰）');
+  const card = JSON.parse(row.data);
+  const now = nowISO();
+  const delta = v === 'good' ? 0.06 : v === 'bad' ? -0.12 : 0;
+  card.score = Math.max(0, Math.min(1, Math.round(((Number(card.score) || 0.6) + delta) * 1000) / 1000));
+  if (v === 'good') card.usage = (Number(card.usage) || 0) + 1;
+  card.feedback = {
+    good: Number(card.feedback?.good) || 0,
+    bad: Number(card.feedback?.bad) || 0,
+    neutral: Number(card.feedback?.neutral) || 0,
+  };
+  card.feedback[v] += 1;
+  card.lastFeedback = { verdict: v, note: String(note || '').slice(0, 120), at: now };
+  card.updatedAt = now;
+  db.prepare('UPDATE naming_patterns SET score = ?, data = ? WHERE id = ?').run(card.score, JSON.stringify(card), cardId);
+  return { id: cardId, score: card.score, feedback: card.feedback };
+}
+
 function weightedPick(pool) {
   if (!pool.length) return null;
   const total = pool.reduce((s, x) => s + x.w, 0);

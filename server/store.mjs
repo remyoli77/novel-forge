@@ -704,6 +704,8 @@ export function emptyProject(fields = {}) {
       autoLoopPolishTryHighCount: 5,
       // 定点修复分批大小：一次改太多条会顾此失彼，每批后跑确定性校验兜底
       repairBatchSize: 4,
+      // 正文明显超长（> 目标 1.3 倍）时压缩一次；压不达标或破坏契约就保留原稿
+      compressOverlong: true,
       autoRebuildOutline: true,
       lockOnApprove: true,
       streamCheckpointChars: 200,

@@ -441,6 +441,7 @@ ${templateBlock}
 /* ---------------- 4. 章节大纲 ---------------- */
 
 export function outlineMessages({ project, bibleBlock, volumeBlock, volumeProgressBlock = '', contextBlock, fingerprintBlock, chapterN, prevSummary, templateBlock, existingTitles = [], goldenThree = false, ruleRepairBlock = '', ruleLedgerBlock = '', authorBlock = '', techniqueBlock = '', annotationsBlock = '' }) {
+  const planWords = Math.max(400, Math.round(Number(project?.lengthPlan?.wordsPerChapter) || 2400));
   return [
     { role: 'system', content: sys('章节大纲师') },
     {
@@ -462,6 +463,8 @@ ${volumeProgressBlock ? `\n${volumeProgressBlock}\n` : ''}
 - 同一卷内「当众说破 + 信用降级」最多出现 1–2 次；额度不足或上一章已经用过时，必须换手段：私下确认、只看不说、借他人之口、先拿背书再指认、查数据来源。
 - purpose 必须写"本章推进了哪个新事件/哪一级阶梯"，禁止写"再次说破/再次降级/再次拒签"。
 - 黄金三章规则也要服从本条：第2章写第1章选择的后果，第3章写新的反转，不得把第1章的事件换个说法再演一遍。
+- 篇幅：本项目计划每章 ${planWords} 字。输出里的 "targetWords" 必须原样写 ${planWords}，不得自行改成 3200 / 2400 等其它数字；正文会按这个字数校验与压缩。
+${project?.bible?.rulebook ? `- 规则账本：本章必须至少声明一条 ruleOps 或 stateDelta。若本章确实不触碰任何规则状态，也必须写一条 change 为 "0" 的 stateDelta 并说明原因（表示“本章不动账”），不能留空数组——留空会被视为漏记账本。` : ''}
 
 ${contextBlock}
 
@@ -534,7 +537,7 @@ ${ruleRepairBlock}
  "mustInclude":["必须出现的一个细节/动作"],
  "mustAvoid":["不能出现的东西"],
  "mustRegex":["正文必须逐字满足的正则（可选，宁缺毋滥)"],
- "targetWords": 2400,
+ "targetWords": ${planWords},
  "hookType":"悬念/信息/情绪/反转",
  "ruleOps":[{"rule":"第4条","op":"补全","target":"门牌句号","cost":"...","state":"years 不变"}],
  "stateDelta":[{"key":"years","change":"0","reason":"补全只阻止扣除，不凭空加一年"}],
@@ -574,9 +577,9 @@ ${extraInstruction ? `【本章特别要求】\n${extraInstruction}\n` : ''}
 3. 人物说话方式必须与人物卡一致；角色不知道的事，叙述也不能替他/她知道。
 4. 每 600–900 字给一次小转折或情绪兑现，避免平铺。
 5. 不用"心中五味杂陈""说不出话来""不由得"等套话；不解释情绪，用动作与物象。
-6. 目标篇幅 ${targetWords} 字（±15%）；每个 beat 至少 450 字，不要提前收束或跳过 beat；低于下限会被判为长度问题。分自然段，段落之间空一行。
+6. 目标篇幅 ${targetWords} 字（±15%）；每个 beat 至少 450 字，不要提前收束或跳过 beat。**这是硬约束**：超过目标 1.3 倍会被系统自动压缩（多写的描写会被删掉），低于 0.8 倍会被判长度问题并要求重写；写完请自己核对字数。分自然段，段落之间空一行。
 7. 直接输出正文，不要输出章节标题、不要任何标记、不要 markdown。
-${project?.bible?.rulebook ? `8. 本章大纲若含 ruleOps，必须按声明的操作执行：op=补全就不能写成“破”，op=破就必须写出对应代价；stateDelta 必须在正文里真实发生，不能只在旁白里提一句。信用/等级类变化必须通过可见的行业界面（行业后台、信用页、掌柜终端）或他人反应让读者看见；禁止用系统弹窗直接报答案（不要写“系统提示：信用降为4级”，改写成“掌柜把平板转过来，信用页上5后面那道杠变成了4”）。手感只能写物理细节（温度、阻力、纹路走向、收刀手感），不能直接给“手不干净/人心/真假/该不该说”的结论；结论必须由角色根据细节推断，或由行业/他人反应确认。
+${project?.bible?.rulebook ? `8. 本章大纲若含 ruleOps，必须按声明的操作执行：op=补全就不能写成“破”，op=破就必须写出对应代价；stateDelta 必须在正文里真实发生，不能只在旁白里提一句。**凡 stateDelta 有变化的项，正文必须有一句同时写出「状态名 + 变化后的数值」**（例：“在册当票增至四张”“本夜剩余笔数归零”）；只写“又少了一截”“变了”这类模糊表达会被判为账本未落地。信用/等级类变化必须通过可见的行业界面（行业后台、信用页、掌柜终端）或他人反应让读者看见；禁止用系统弹窗直接报答案（不要写“系统提示：信用降为4级”，改写成“掌柜把平板转过来，信用页上5后面那道杠变成了4”）。手感只能写物理细节（温度、阻力、纹路走向、收刀手感），不能直接给“手不干净/人心/真假/该不该说”的结论；结论必须由角色根据细节推断，或由行业/他人反应确认。
 9. 规则系统里的公理优先于任何临时解释；不得为了本章爽点临时新增规则或让代价凭空消失。` : ''}
 ${project?.craftCards?.length ? `10. 上下文若提供参考技法卡，只借鉴结构、节奏和观点，禁止照搬原句或连续复用同一桥段。` : ''}
 ${project?.bible?.themeCard ? `11. 本章必须按 themeMove 执行：让主角在选择和代价里测试“谎言”，不要用角色台词直接讲主题；母题要出现并发生变化。` : ''}

@@ -851,6 +851,17 @@ function applyOutline(project, n, data, usedTitles) {
   const outline = normalizeOutline(data || {});
   sanitizeLooseOps(project, outline);
   fillFixedStateDelta(project, outline);
+  // 篇幅锚定项目计划：真实模型会自作主张写 3200（计划 1400），
+  // 导致正文目标字数、压缩阈值、长度检查全部按错的数字走。
+  // 偏差超过 25% 就按计划字数纠正，并留审计说明。
+  const planWords = Math.round(Number(project.lengthPlan?.wordsPerChapter) || 0);
+  if (planWords > 0) {
+    const declared = Math.round(Number(outline.targetWords) || 0);
+    if (!declared || Math.abs(declared - planWords) > planWords * 0.25) {
+      outline.targetWords = planWords;
+      outline.wordPlanAudit = { declared: declared || null, used: planWords, reason: '大纲字数与项目计划不一致，已按计划字数' };
+    }
+  }
   if (!outline.title || !String(outline.title).trim() || /^第\d+章$/.test(String(outline.title).trim())) {
     outline.title = fallbackTitle(outline, n);
   }
@@ -1537,7 +1548,96 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
     }
   }
 
-  const { flags, metrics } = saveChapterText(project, ctx, text, { source: 'generated', note: '模型生成' });
+  /**
+   * 超长压缩：真实模型经常无视目标字数（goldset 实测：目标 1400 字写出 2916 字）。
+   * 最多压两轮（模型一次常压不到目标：实测 809 字稿要求 690 仍给 800+）；
+   * 每轮都必须同时满足：
+   * - 压后字数落在目标的 0.75–1.15 倍
+   * - 确定性告警不增加（坏度不升）
+   * - outline.mustRegex 硬契约仍然命中
+   * 任一条不满足就保留原稿，宁可贵一点字数也不破坏契约。
+   */
+  let compressNote = '';
+  const compressAudit = [];
+  if (!res.truncated && words > target * 1.3 && project.settings?.compressOverlong !== false) {
+    const lo = Math.round(target * 0.85);
+    const hi = Math.round(target * 1.05);
+    const beforeBad = deterministicBadness(runChecks({ project, chapter: ctx.chapter, text, memory: ctx.memory }).flags);
+    const patterns = Array.isArray(ctx.chapter?.outline?.mustRegex) ? ctx.chapter.outline.mustRegex : [];
+    let base = text;
+    let guardHint = '';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const baseWords = countWords(base);
+      if (baseWords <= hi) break;
+      try {
+        const compress = await chat({
+          messages: [
+            {
+              role: 'system',
+              content: '你是中文长篇小说的资深编辑，只做压缩，不新增情节、不改人物关系、不改任何数字。',
+            },
+            {
+              role: 'user',
+              content: [
+                `【任务】把下面这章正文压缩到 ${lo}–${hi} 字（当前 ${baseWords} 字，必须删掉至少 ${Math.max(1, baseWords - hi)} 字，超过 ${hi} 字视为失败）。`,
+                '必须保留：beat 顺序、章末钩子、所有对话与关键动作、所有数字与账本/物证/规则相关句子（含状态名与变化后的数值）。',
+                '可以删：重复的景物描写、形容词堆叠、解释性心理、同义反复的过渡句；必要时整段删除最不重要的场景描写。',
+                '不要合并场景，不要改人名，不要新增或删掉任何一笔交易/规则操作。',
+                guardHint,
+                '只输出压缩后的正文，不要标题、不要说明。',
+                '',
+                `【正文】`,
+                truncate(base, 16000),
+              ].filter(Boolean).join('\n'),
+            },
+          ],
+          role: 'writer', stream: false, signal,
+          task: 'compress',
+          ctx: { project, chapter: ctx.chapter, seed: `${n}-compress-${attempt}-${Date.now()}`, text: base },
+          temperature: attempt === 1 ? 0.15 : 0.2,
+          maxTokens: Math.max(3000, Math.round(hi * 2.6)),
+        });
+        account(project, compress);
+        usage = addUsage(usage, compress.usage);
+        cost += compress.cost || 0;
+        const compressed = (compress.text || '').trim();
+        const cw = countWords(compressed);
+        compressAudit.push({ attempt, from: baseWords, to: cw, truncated: !!compress.truncated });
+        if (!compressed || compress.truncated) break;
+        const within = cw >= target * 0.75 && cw <= target * 1.15;
+        if (within) {
+          const afterBad = deterministicBadness(runChecks({ project, chapter: ctx.chapter, text: compressed, memory: ctx.memory }).flags);
+          const contractOk = patterns.every((raw) => {
+            try { return new RegExp(String(raw)).test(compressed); } catch { return true; }
+          });
+          if (afterBad <= beforeBad && contractOk) {
+            text = compressed;
+            words = cw;
+            compressNote = `已压缩到 ${cw} 字`;
+            break;
+          }
+          // 字数达标但账本/契约被压坏：把这一版当底稿，第二轮带着警告再压一次
+          if (attempt === 1) {
+            base = compressed;
+            guardHint = '注意：上一版压缩把账本/关键数字写丢了。这一轮必须原样保留所有含数字、状态名、物证、金额、笔数的句子，删描写而不是删事实。';
+            compressAudit[compressAudit.length - 1].guardFailed = true;
+            continue;
+          }
+          break;
+        }
+        // 还没进区间：确认确实变短了才继续第二轮，否则停手
+        if (cw >= baseWords * 0.95) break;
+        base = compressed;
+      } catch {
+        break; // 压缩失败不影响原稿
+      }
+    }
+    if (compressAudit.length) {
+      ctx.chapter.compressAudit = { target, lo, hi, attempts: compressAudit, accepted: !!compressNote };
+    }
+  }
+
+  const { flags, metrics } = saveChapterText(project, ctx, text, { source: 'generated', note: compressNote ? `模型生成（${compressNote}）` : '模型生成' });
   if (res.truncated) {
     flags.push({ type: 'length', severity: 'high', detail: '正文达到输出上限被截断，结尾可能不完整；建议调高「单次最大 tokens」后重新生成本章' });
     ctx.chapter.flags = flags;

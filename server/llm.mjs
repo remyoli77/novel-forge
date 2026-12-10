@@ -16,7 +16,7 @@ const REASONING_UNSUPPORTED = new Set();
  * 2400 字中文正文约 4000–7000 token，推理型网关还会先烧几千 token；
  * 用结构化任务的 360 秒总预算去写整章重写，真实模型会直接超时。
  */
-const PROSE_TASKS = new Set(['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai']);
+const PROSE_TASKS = new Set(['prose', 'prose_draft', 'prose_ab', 'continue', 'repair', 'rewrite', 'deai', 'compress']);
 /** 必须关推理的任务：正文类 + 判稿（判稿要读完多份长稿，推理只会挤占额度）。 */
 const NO_REASONING_TASKS = new Set([...PROSE_TASKS, 'judge_drafts']);
 /**

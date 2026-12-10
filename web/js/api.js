@@ -38,6 +38,7 @@ export const api = {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null));
     return request(`/naming/search?${qs.toString()}`);
   },
+  namingFeedback: (b) => request('/naming/feedback', { method: 'POST', body: b }),
   platforms: () => request('/platforms'),
   models: () => request('/models'),
   fetchModels: (b) => request('/models/fetch', { method: 'POST', body: b }),

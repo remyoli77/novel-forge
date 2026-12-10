@@ -1005,6 +1005,30 @@ await test('命名库实时搜索：书名优先、题材过滤、无命中给�
   assert(N.searchNamingCards({ q: '完全不存在的词xyz' }).items.length === 0, '无关词不应命中');
 });
 
+await test('命名库质量闭环：反馈调整质量分并可沉底', async () => {
+  const N = await importFile('server/naming.mjs');
+  const card = N.addNamingItems([{
+    theme: '反馈测试基因', shape: '一个用于反馈测试的骨架', conflict: '测试冲突',
+    motifs: ['测试意象'], tags: ['悬疑'],
+    examples: [{ title: '反馈测试书名', premise: '这是一条用于测试反馈闭环的设定。' }],
+    source: 'llm', score: 0.6,
+  }], { skipTrim: true });
+  const id = (N.listNamingItems().find((x) => x.theme === '反馈测试基因') || {}).id;
+  assert(id, '测试基因未入库');
+  const before = Number(N.listNamingItems().find((x) => x.id === id).score);
+  const good = N.feedbackNaming({ id, verdict: 'good' });
+  assert(good.score > before, `合适应有正反馈：${before} → ${good.score}`);
+  assert(good.feedback.good === 1, `反馈计数错：${JSON.stringify(good.feedback)}`);
+  // 连续“不合适”应把分数压到 0 并夹紧，不会为负
+  for (let i = 0; i < 20; i++) N.feedbackNaming({ id, verdict: 'bad' });
+  const after = N.feedbackNaming({ id, verdict: 'bad' });
+  assert(after.score === 0, `差评应沉底且不为负：${after.score}`);
+  // 不存在的 id 要报错，不能静默成功
+  let threw = false;
+  try { N.feedbackNaming({ id: 'np_missing', verdict: 'good' }); } catch { threw = true; }
+  assert(threw, '不存在的基因应报错');
+});
+
 await test('长书列表分批渲染：写作侧栏与大纲页都不一次铺完', async () => {
   const writeSrc = fs.readFileSync(path.join(ROOT, 'web/js/views/write.js'), 'utf8');
   assert(/const SIDE_PAGE = 80/.test(writeSrc), '写作侧栏缺少分页常量');
@@ -1173,6 +1197,87 @@ await test('物证兜底抽取：锁定/遗失/损毁按器物词识别，非物
   assert(r.find((x) => x.name === '缺口刻刀').place === '柜底铁盒', '地点缺失');
   assert(names.includes('死当票') && r.find((x) => x.name === '死当票').state === 'lost', '遗失未识别');
   assert(!names.includes('话'), `把“话”误抽成物证：${names}`);
+});
+
+await test('账本数字落地：状态词与变化后数值必须在同一句出现', async () => {
+  const C = await importFile('server/checks.mjs');
+  const p = makeProject('账本数字落地');
+  const mk = (text) => C.runChecks({
+    project: p,
+    chapter: {
+      n: 1, text: '',
+      outline: {
+        title: '第1章', purpose: '测试', beats: [],
+        stateDelta: [{ key: 'credit', change: '-1' }],
+        ruleAudit: { prior: { credit: 5 }, next: { credit: 4 } },
+      },
+    },
+    text,
+    memory: store.getMemory(p.id),
+  }).flags;
+  // 状态 + 数字同句 → 不报
+  const ok = mk('林砚破了这一笔。行业信用降到四级，柜上没人再递话。');
+  assert(!ok.some((f) => f.type === 'state_number_missing'), `正确落地被误报：${JSON.stringify(ok)}`);
+  // 提了状态但数字没写 → 报 state_number_missing
+  const bad = mk('林砚破了这一笔。行业信用又低了一截，柜上没人再递话。');
+  assert(bad.some((f) => f.type === 'state_number_missing'), `数字缺失未报：${JSON.stringify(bad)}`);
+  // 阿拉伯数字也算
+  const digit = mk('林砚破了这一笔。行业信用降到 4 级。');
+  assert(!digit.some((f) => f.type === 'state_number_missing'), `阿拉伯数字应算落地：${JSON.stringify(digit)}`);
+  // 完全没提状态 → 仍然是 state_not_shown，不重复报数字缺失
+  const missing = mk('林砚破了这一笔，柜上没人再递话。');
+  assert(missing.some((f) => f.type === 'state_not_shown'), '未提状态应报 state_not_shown');
+  assert(!missing.some((f) => f.type === 'state_number_missing'), '未提状态不该再报数字缺失');
+});
+
+await test('大纲字数锚定项目计划：模型乱写 3200 会被纠正', async () => {
+  const P = await importFile('server/prompts.mjs');
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  const fn = src.slice(src.indexOf('function applyOutline'));
+  const body = fn.slice(0, fn.indexOf('export async function generateOutline'));
+  assert(/wordPlanAudit/.test(body), '缺少字数纠正审计');
+  assert(/Math\.abs\(declared - planWords\) > planWords \* 0\.25/.test(body), '缺少偏差阈值判断');
+  // 提示词要把计划字数写死，并禁止模型自行改数
+  const msg = P.outlineMessages({
+    project: { bible: { rulebook: { state: [] } }, lengthPlan: { wordsPerChapter: 1400 } },
+    bibleBlock: '', volumeBlock: '', contextBlock: '', chapterN: 1,
+    templateBlock: '',
+  })[1].content;
+  assert(/每章 1400 字/.test(msg), '大纲提示词未注入计划字数');
+  assert(/"targetWords": 1400/.test(msg), '大纲 schema 示例未用计划字数');
+  assert(/不得自行改成 3200/.test(msg), '缺少禁止改字数的约束');
+  assert(/不能留空数组/.test(msg), '缺少账本必须声明的约束');
+});
+
+await test('超长压缩：超过 1.3 倍才压，压后必须守住契约与坏度', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  const fn = src.slice(src.indexOf('export async function writeChapter'));
+  const body = fn.slice(0, fn.indexOf('const DRAFT_VARIATIONS'));
+  // 只在明显超长时触发；开关可关
+  assert(/words > target \* 1\.3/.test(body), '缺少超长阈值判断');
+  assert(/compressOverlong !== false/.test(body), '缺少 compressOverlong 开关');
+  assert(/task: 'compress'/.test(body), '缺少压缩任务');
+  // 压后必须同时满足：字数落区间、坏度不升、mustRegex 仍命中
+  assert(/cw >= target \* 0\.75 && cw <= target \* 1\.15/.test(body), '缺少压后字数区间校验');
+  assert(/afterBad <= beforeBad/.test(body), '缺少坏度回退保护');
+  assert(/mustRegex/.test(body) && /contractOk/.test(body), '缺少硬契约保护');
+  // 最多两轮：一次常压不到目标（实测 809 字稿要求 690 仍给 800+）
+  assert(/attempt <= 2/.test(body), '缺少压缩轮次上限');
+  assert(/compressAudit/.test(body), '缺少压缩审计');
+  assert(/cw >= baseWords \* 0\.95/.test(body), '缺少“没变短就停手”的保护');
+  // 压缩任务要按正文类任务发（关推理、给足预算）
+  const llm = fs.readFileSync(path.join(ROOT, 'server/llm.mjs'), 'utf8');
+  assert(/PROSE_TASKS = new Set\(\[[^\]]*'compress'/.test(llm), 'compress 未归入正文类任务');
+  assert(store.DEFAULT_CONFIG.proseTotalTimeoutMs > 0, '缺少正文预算');
+  // 写前提示词要给硬约束：篇幅上限 + 账本数字同句
+  const P = await importFile('server/prompts.mjs');
+  const msg = P.writeMessages({
+    project: { chapterN: 1, bible: { rulebook: { state: [] } } },
+    bibleBlock: '', templateBlock: '', volumeBlock: '',
+    outlineBlock: '', contextBlock: '', targetWords: 1400,
+  })[1].content;
+  assert(/超过目标 1\.3 倍会被系统自动压缩/.test(msg), '正文提示词缺少超长硬约束');
+  assert(/状态名 \+ 变化后的数值/.test(msg), '正文提示词缺少账本数字同句要求');
 });
 
 console.log(`

@@ -338,6 +338,8 @@ function namingSearchHtml() {
           <span class="chip plain tiny">${esc(sourceLabel[x.source] || x.source || '')}</span>
           ${x.match ? `<span class="chip ok tiny">命中${esc(x.match)}</span>` : ''}
           <span class="tiny muted" style="margin-left:auto">相关度 ${x.score}</span>
+          <button class="btn tiny ghost" data-ns-fb="good" data-ns-id="${esc(x.id)}" title="这个基因合适，提高再抽到的概率">合适</button>
+          <button class="btn tiny ghost" data-ns-fb="bad" data-ns-id="${esc(x.id)}" title="这个基因不合适，降低权重" style="color:var(--bad)">不合适</button>
         </div>
         <div class="ci-body muted small">
           ${esc(x.shape || x.theme || '')}
@@ -366,6 +368,13 @@ function bindNamingSearch(root) {
   $('#ns-search', box)?.addEventListener('click', run);
   $('#ns-q', box)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
   $('#ns-clear', box)?.addEventListener('click', () => { namingSearch = null; rerender(); });
+  $$('[data-ns-fb]', box).forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const r = await api.namingFeedback({ id: b.dataset.nsId, verdict: b.dataset.nsFb });
+      toast(b.dataset.nsFb === 'good' ? `已记下：合适（质量分 ${r.score}）` : `已记下：不合适（质量分 ${r.score}）`);
+      await run(); // 重新搜索，分数/排序立即反映
+    } catch (e) { toast(e.message, 'err'); }
+  }));
 }
 
 function bindRanking(root) {

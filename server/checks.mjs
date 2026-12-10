@@ -3,6 +3,35 @@ import { composeTemplate } from './templates.mjs';
 import { analyzeText, compareStyle, rhythmFlags } from './style.mjs';
 import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative } from './rulebook.mjs';
 
+const CN_DIGIT = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const CN_UNIT = ['', '十', '百', '千'];
+
+/** 整数转中文数字（0–9999），用于核对"账本是 4、正文写四"这类落地问题。 */
+function cnNumber(n) {
+  const num = Math.floor(Math.abs(Number(n) || 0));
+  if (num === 0) return '零';
+  if (num < 10) return CN_DIGIT[num];
+  if (num < 20) return `十${num % 10 ? CN_DIGIT[num % 10] : ''}`;
+  if (num < 100) return `${CN_DIGIT[Math.floor(num / 10)]}十${num % 10 ? CN_DIGIT[num % 10] : ''}`;
+  const parts = [];
+  const s = String(num);
+  for (let i = 0; i < s.length; i++) {
+    const d = Number(s[i]);
+    if (d === 0) continue;
+    parts.push(`${CN_DIGIT[d]}${CN_UNIT[s.length - 1 - i] || ''}`);
+  }
+  return parts.join('');
+}
+
+/** 一个数值在正文里可能的写法：阿拉伯数字 / 中文数字。 */
+function numberForms(n) {
+  const val = Number(n);
+  if (!Number.isFinite(val)) return [];
+  const out = new Set([String(val)]);
+  if (Number.isInteger(val) && val >= 0 && val <= 9999) out.add(cnNumber(val));
+  return [...out];
+}
+
 /** 确定性检查：不消耗 token，先跑这一层 */
 export function runChecks({ project, chapter, text, memory }) {
   const flags = [];
@@ -287,9 +316,12 @@ export function runChecks({ project, chapter, text, memory }) {
     }
   }
 
-  // 9.9 规则代价落地：stateDelta 有非零变化时，正文必须出现对应状态（或其双字词）
+  // 9.9 规则代价落地：stateDelta 有非零变化时，正文必须出现对应状态（或其双字词），
+  // 且账本能算出变化后数值时，正文必须有一句把「状态 + 变化后的数字」写在一起。
+  // 只出现状态名、数字却写错（如账本 4 张写成“四张加旧票”）以前抓不到。
   const deltas = Array.isArray(chapter.outline?.stateDelta) ? chapter.outline.stateDelta : [];
   const rbState = project?.bible?.rulebook?.state || [];
+  const nextMap = chapter.outline?.ruleAudit?.next || null;
   for (const d of deltas) {
     const change = String(d.change || '').trim();
     if (!change || /^(0|不变|无变化|未变)$/.test(change) || /^[+\-]?0(?:\.0+)?$/.test(change)) continue;
@@ -298,10 +330,26 @@ export function runChecks({ project, chapter, text, memory }) {
     const core = label.replace(/(等级|存续|私密|数量|状态|值|数|总|剩余)/g, '').trim() || label;
     const needles = new Set([label, st.key, core].filter((x) => x && x.length >= 1));
     if (core.length > 2) needles.add(core.slice(-2));
-    if (![...needles].some((x) => x && text.includes(x))) {
+    const hitNeedle = [...needles].find((x) => x && text.includes(x));
+    if (!hitNeedle) {
       flags.push({
         type: 'state_not_shown', severity: 'high',
         detail: `大纲声明「${label}」变化 ${change}，但正文没有出现「${label}」或其关键词；规则代价没有落地`,
+      });
+      continue;
+    }
+    // 数字落地：能不能在包含状态词的那一句里同时读到变化后的数值
+    const expected = nextMap && Object.prototype.hasOwnProperty.call(nextMap, d.key) ? Number(nextMap[d.key]) : null;
+    if (expected == null || !Number.isFinite(expected)) continue;
+    const forms = numberForms(expected);
+    const sentences = String(text).split(/[。！？!?\n]/).map((s) => s.trim()).filter(Boolean);
+    const withState = sentences.filter((s) => [...needles].some((x) => x && s.includes(x)));
+    const shown = withState.some((s) => forms.some((f) => s.includes(f)));
+    if (!shown) {
+      flags.push({
+        type: 'state_number_missing', severity: 'high',
+        detail: `大纲账本把「${label}」算到 ${expected}，但正文提到它的句子里没有写出这个数值；读者对不上账（应在同一句写清变化后的数字）`,
+        evidence: [{ key: d.key, expected, sample: withState.slice(0, 2) }],
       });
     }
   }
