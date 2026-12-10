@@ -90,8 +90,13 @@ function volumesHtml() {
   return p.volumes.map((v) => {
     const chapters = S.chapters.filter((c) => c.n >= v.fromChapter && c.n <= v.toChapter);
     const containsCurrent = S.n >= v.fromChapter && S.n <= v.toChapter;
-    const collapsed = longBook && !containsCurrent && !S.expandedVolumes[v.n];
+    const collapsed = (longBook || chapters.length > 80) && !containsCurrent && !S.expandedVolumes[v.n];
     const hint = volumeKeyEventHint(v);
+    // 长卷分批渲染：一次铺 80 章会明显拖慢滚动；当前章所在卷保证渲染到当前章
+    const curIdx = chapters.findIndex((c) => c.n === S.n);
+    const limit = Math.max(80, outlineLimits[v.n] || 0, containsCurrent ? curIdx + 1 : 0);
+    const shown = collapsed ? [] : chapters.slice(0, limit);
+    const rest = chapters.length - shown.length;
     return `<div class="volume-block">
       <div class="volume-head">
         <span class="v-name">${esc(v.title || `第${v.n}卷`)}</span>
@@ -104,7 +109,7 @@ function volumesHtml() {
         ${longBook ? `<button class="btn tiny ghost" data-expand-vol="${v.n}">${collapsed ? `展开 ${chapters.length} 章` : '收起'}</button>` : ''}
       </div>
       <div class="chapter-list">
-        ${collapsed ? '' : chapters.map((c) => `
+        ${collapsed ? '' : shown.map((c) => `
           <div class="chapter-row ${c.n === S.n ? 'on' : ''}" data-n="${c.n}">
             <span class="c-n">${String(c.n).padStart(2, '0')}</span>
             <div>
@@ -121,10 +126,13 @@ function volumesHtml() {
               ${c.scores ? `<span class="chip teal tiny">${c.composite?.toFixed?.(1) ?? c.composite}</span>` : ''}
             </div>
           </div>`).join('')}
+        ${rest > 0 ? `<button class="btn tiny ghost" data-vol-more="${v.n}" style="width:100%;margin:4px 0">显示更多（还有 ${rest} 章）</button>` : ''}
       </div>
     </div>`;
   }).join('');
 }
+
+const outlineLimits = {}; // 卷号 → 已渲染上限
 
 const listText = (v, sep = '；') => (Array.isArray(v) ? v.join(sep) : (v == null ? '' : String(v)));
 const castText = (v) => (Array.isArray(v) ? v.join('，') : (v == null ? '' : String(v)));
@@ -369,6 +377,15 @@ function bindVolumeToggles(root) {
     if (!S.expandedVolumes) S.expandedVolumes = {};
     const n = Number(b.dataset.expandVol);
     S.expandedVolumes[n] = !S.expandedVolumes[n];
+    const list = $('#vol-list', root);
+    if (!list) return;
+    list.innerHTML = volumesHtml();
+    bindChapterRows(root);
+    bindVolumeToggles(root);
+  }));
+  $$('[data-vol-more]', root).forEach((b) => b.addEventListener('click', () => {
+    const n = Number(b.dataset.volMore);
+    outlineLimits[n] = (outlineLimits[n] || 0) + 160;
     const list = $('#vol-list', root);
     if (!list) return;
     list.innerHTML = volumesHtml();

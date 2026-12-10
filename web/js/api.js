@@ -34,6 +34,10 @@ export const api = {
   namingInstant: (b, opts = {}) => request('/naming/instant', { method: 'POST', body: b, ...opts }),
   namingTrend: (b) => request('/naming/trend', { method: 'POST', body: b }),
   namingPool: () => request('/naming/pool'),
+  namingSearch: (params = {}) => {
+    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null));
+    return request(`/naming/search?${qs.toString()}`);
+  },
   platforms: () => request('/platforms'),
   models: () => request('/models'),
   fetchModels: (b) => request('/models/fetch', { method: 'POST', body: b }),

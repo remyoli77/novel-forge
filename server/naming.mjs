@@ -164,6 +164,73 @@ export function namingCounts() {
   return counts;
 }
 
+/**
+ * 命名库实时搜索（本地字面匹配，不调模型）。
+ * 书名/例句权重最高，其次是主题、骨架；无关键词时按使用次数与质量分排序。
+ * 结果带 match 字段说明命中哪儿，方便用户判断"为什么这条相关"。
+ */
+export function searchNamingCards({ q = '', genre = '', platform = '', source = '', limit = 30 } = {}) {
+  const query = String(q || '').trim().toLowerCase();
+  const lim = Math.max(1, Math.min(100, Number(limit) || 30));
+  let items = listNamingItems({ source });
+  if (genre) {
+    items = items.filter((x) =>
+      (x.affinity?.genres || []).includes(genre)
+      || (x.tags || []).includes(genre)
+      || (x.motifs || []).join('').includes(genre));
+  }
+  if (platform) {
+    items = items.filter((x) => !(x.affinity?.platforms || []).length || (x.affinity.platforms || []).includes(platform));
+  }
+  const hay = (x) => [
+    { field: '书名', weight: 5, text: (x.examples || []).map((e) => e.title).join(' ') },
+    { field: '设定', weight: 3, text: (x.examples || []).map((e) => e.premise).join(' ') },
+    { field: '主题', weight: 3, text: x.theme || '' },
+    { field: '骨架', weight: 2, text: x.shape || '' },
+    { field: '冲突', weight: 2, text: x.conflict || '' },
+    { field: '意象', weight: 2, text: (x.motifs || []).join(' ') },
+    { field: '标签', weight: 2, text: (x.tags || []).join(' ') },
+    { field: '语气', weight: 1, text: x.tone || '' },
+  ];
+  const scored = items.map((x) => {
+    if (!query) {
+      return { ...x, score: Number(x.score) || 0, match: '', usage: Number(x.usage) || 0 };
+    }
+    let best = 0;
+    let match = '';
+    for (const h of hay(x)) {
+      const text = String(h.text || '').toLowerCase();
+      if (!text) continue;
+      const hits = text.split(query).length - 1;
+      if (hits > 0) {
+        const s = h.weight + Math.min(3, hits - 1) * 0.5;
+        if (s > best) { best = s; match = h.field; }
+      }
+    }
+    // 字面没命中时给一次模糊兜底，避免错别字/语序差异搜不到
+    if (!best) {
+      const sim = similarity(`${x.theme || ''}${x.shape || ''}${(x.examples || []).map((e) => e.title).join('')}`, query);
+      if (sim >= 0.28) { best = sim * 2; match = '近似'; }
+    }
+    return { ...x, score: best, match, usage: Number(x.usage) || 0 };
+  }).filter((x) => (query ? x.score > 0 : true));
+
+  scored.sort((a, b) => (b.score - a.score) || (b.usage - a.usage));
+  return {
+    q: query,
+    total: scored.length,
+    items: scored.slice(0, lim).map((x) => ({
+      id: x.id, source: x.source, kind: x.kind,
+      theme: x.theme, shape: x.shape, conflict: x.conflict, tone: x.tone,
+      motifs: x.motifs, tags: x.tags,
+      examples: (x.examples || []).slice(0, 2),
+      score: Math.round(x.score * 100) / 100,
+      match: x.match,
+      usage: x.usage,
+    })),
+  };
+}
+
 export function purgeExpiredNaming() {
   const now = Date.now();
   let removed = 0;

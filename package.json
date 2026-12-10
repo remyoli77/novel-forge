@@ -30,6 +30,7 @@
     "installer": "node scripts/build-installer.mjs",
     "smoke": "node scripts/smoke.mjs",
     "eval:agent": "node scripts/eval-agent.mjs",
-    "bench:longrun": "node scripts/longrun-bench.mjs"
+    "bench:longrun": "node scripts/longrun-bench.mjs",
+    "goldset": "node scripts/goldset.mjs"
   }
 }

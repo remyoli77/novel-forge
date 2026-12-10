@@ -68,9 +68,26 @@ function chapterRow(c) {
   </div>`;
 }
 
+/**
+ * 长书侧栏分页：500 章一次性渲染会卡（每行还有状态点/字数）。
+ * 每次渲染一个批次，点“显示更多”再加一批；当前章所在批次自动包含当前章。
+ */
+const SIDE_PAGE = 80;
+const sideLimits = {}; // key: 'all' 或卷号，value: 已渲染上限
+
+function pagedRows(rows, key) {
+  const limit = Math.max(SIDE_PAGE, sideLimits[key] || 0);
+  const shown = rows.slice(0, limit);
+  const rest = rows.length - shown.length;
+  const more = rest > 0
+    ? `<button class="btn tiny ghost" data-side-more="${key}" style="width:100%;margin:2px 0">显示更多（还有 ${rest} 章）</button>`
+    : '';
+  return shown.map(chapterRow).join('') + more;
+}
+
 function sidebarChapters() {
   const vols = S.project?.volumes || [];
-  if (!vols.length) return S.chapters.map(chapterRow).join('');
+  if (!vols.length) return pagedRows(S.chapters, 'all');
   const longBook = S.chapters.length > 120;
   if (!S.expandedWriteVols) S.expandedWriteVols = {};
   return vols.map((v) => {
@@ -78,10 +95,14 @@ function sidebarChapters() {
     if (!rows.length) return '';
     const containsCurrent = S.n >= v.fromChapter && S.n <= v.toChapter;
     const collapsed = longBook && !containsCurrent && !S.expandedWriteVols[v.n];
+    // 当前章所在卷：保证当前章落在首批里，避免展开后还得翻半天
+    const ordered = containsCurrent
+      ? [...rows.filter((c) => c.n <= S.n).slice(-SIDE_PAGE), ...rows.filter((c) => c.n > S.n)]
+      : rows;
     return `<div class="side-vol"><span>${esc(v.title || `第${v.n}卷`)}</span><span>${v.fromChapter}–${v.toChapter}${longBook ? ` · ${rows.length}章` : ''}</span></div>`
       + (collapsed
         ? `<button class="btn tiny ghost" data-expand-side-vol="${v.n}" style="width:100%;margin:2px 0">展开本卷 ${rows.length} 章</button>`
-        : rows.map(chapterRow).join('') + (longBook && !containsCurrent ? `<button class="btn tiny ghost" data-expand-side-vol="${v.n}" style="width:100%;margin:2px 0">收起本卷</button>` : ''));
+        : pagedRows(ordered, v.n) + (longBook && !containsCurrent ? `<button class="btn tiny ghost" data-expand-side-vol="${v.n}" style="width:100%;margin:2px 0">收起本卷</button>` : ''));
   }).join('');
 }
 
@@ -95,6 +116,12 @@ function bindSideChapters(root) {
     if (!S.expandedWriteVols) S.expandedWriteVols = {};
     const n = Number(b.dataset.expandSideVol);
     S.expandedWriteVols[n] = !S.expandedWriteVols[n];
+    const box = $('#side-chapters', root);
+    if (box) { box.innerHTML = sidebarChapters(); bindSideChapters(root); }
+  }));
+  $$('[data-side-more]', root).forEach((b) => b.addEventListener('click', () => {
+    const key = b.dataset.sideMore;
+    sideLimits[key] = (sideLimits[key] || 0) + SIDE_PAGE * 2;
     const box = $('#side-chapters', root);
     if (box) { box.innerHTML = sidebarChapters(); bindSideChapters(root); }
   }));

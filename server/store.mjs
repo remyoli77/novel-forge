@@ -707,6 +707,8 @@ export function emptyProject(fields = {}) {
       autoRebuildOutline: true,
       lockOnApprove: true,
       streamCheckpointChars: 200,
+      // 允许调用方（脚本/导入/测试）覆盖项目级开关，例如 goldset 要单轮审校
+      ...(fields.settings || {}),
     },
     materialTags: [],
     reviewRules: { items: [], removed: [] },
@@ -861,8 +863,10 @@ export function createProject(fields = {}) {
   return p;
 }
 
-export function settingsFingerprint(p) {
-  return shortHash(JSON.stringify({
+function fingerprintFields(p, { withTitle = true } = {}) {
+  return JSON.stringify({
+    // 书名是圣经的硬锚点：书名变了还沿用旧圣经，等于整本书名/设定错位
+    ...(withTitle ? { title: p?.title || '' } : {}),
     premise: p?.premise || '',
     genre: p?.genre || '',
     styles: p?.styles || [],
@@ -870,7 +874,16 @@ export function settingsFingerprint(p) {
     tense: p?.tense || '',
     platform: p?.platform || '',
     archetypes: p?.archetypes || [],
-  }));
+  });
+}
+
+export function settingsFingerprint(p) {
+  return shortHash(fingerprintFields(p, { withTitle: true }));
+}
+
+/** 旧算法（不含 title）：只用于兼容已存在的项目，避免加字段就把全部圣经判成过期。 */
+export function legacySettingsFingerprint(p) {
+  return shortHash(fingerprintFields(p, { withTitle: false }));
 }
 
 /* ---------------- 全局主题池 ---------------- */
@@ -945,7 +958,15 @@ export function deleteThemePool({ ids = [], source = '' } = {}) {
 
 export function bibleSettingsStale(p) {
   if (!p?.bible) return false;
-  return !p.bibleSourceHash || p.bibleSourceHash !== settingsFingerprint(p);
+  if (!p.bibleSourceHash) return true;
+  if (p.bibleSourceHash === settingsFingerprint(p)) return false;
+  // 兼容：指纹算法本次新增了 title。存量项目存的是旧算法结果，
+  // 只要其它设定没变就按"未过期"处理，同时在下次保存时自然升级成新指纹。
+  if (p.bibleSourceHash === legacySettingsFingerprint(p)) {
+    p.bibleSourceHash = settingsFingerprint(p);
+    return false;
+  }
+  return true;
 }
 
 export function deleteProject(id) {

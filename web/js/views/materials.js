@@ -13,6 +13,7 @@ let sourceUsage = new Map();
 let rankings = [];
 let rankingPreview = null;
 let namingPreview = null;
+let namingSearch = null; // { q, items } 上次搜索结果
 let hits = [];
 let pasteHandler = null;
 let craftFilter = 'all';
@@ -102,6 +103,7 @@ export async function render(root) {
     </div>
     <div id="tech-lib">${techniquesHtml()}</div>
     <div id="rk-lib">${rankingHtml()}</div>
+    <div id="naming-search">${namingSearchHtml()}</div>
     <div class="section-head"><h2 style="font-size:15px">参考拆解</h2><span class="sub">${references.length} 本</span></div>
     ${references.length ? `<div class="mat-list">${references.map(referenceHtml).join('')}</div>`
       : emptyState('拆', '还没有参考拆解', '输入公开小说 URL 或粘贴正文，提炼核心内容、观点和爆点。')}
@@ -310,6 +312,60 @@ function rankingHtml() {
         <div class="ci-body muted small">${esc((e.items || []).slice(0, 6).map((x) => x.title).join('、'))}${(e.items || []).length > 6 ? ' 等' : ''}</div>
       </div>`).join('')}</div>` : ''}
   </details>`;
+}
+
+function namingSearchHtml() {
+  const r = namingSearch;
+  const genreLabelOf = { mystery: '悬疑', xuanhuan: '玄幻', xianxia: '仙侠', urban: '都市', scifi: '科幻', romance: '言情', history: '历史', infinite: '无限流', cthulhu: '克苏鲁', farming: '种田', palace: '宫斗' };
+  const sourceLabel = { classic: '经典', llm: 'AI', trend: '趋势', material: '素材', import: '导入' };
+  return `<details class="card mb" style="padding:12px" ${r ? 'open' : ''}>
+    <summary class="serif" style="cursor:pointer">命名库搜索（本地字面匹配 · 不调模型）</summary>
+    <div class="tiny muted mt">搜书名、设定、主题、骨架、意象、标签。写新书卡壳时先来这里翻已有基因，比重新抽一遍省额度。</div>
+    <div class="row wrap mt" style="gap:6px">
+      <input class="input" id="ns-q" placeholder="例如：当铺 记忆 代价" style="flex:2;min-width:200px" value="${esc(r?.q || '')}" />
+      <select class="input" id="ns-genre" style="flex:0 0 120px">
+        <option value="">全部题材</option>
+        ${Object.entries(genreLabelOf).map(([k, l]) => `<option value="${k}" ${r?.genre === k ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+      <button class="btn sm" id="ns-search">搜索</button>
+      <button class="btn sm ghost" id="ns-clear">清空</button>
+    </div>
+    ${r ? (r.items?.length ? `<div class="col mt" style="gap:6px">
+      <div class="tiny muted">命中 ${r.total} 条${r.total > r.items.length ? `，显示前 ${r.items.length} 条` : ''}</div>
+      ${r.items.map((x) => `<div class="canon-item">
+        <div class="ci-head">
+          <span class="ci-title">${esc(x.examples?.[0]?.title || x.theme || '未命名基因')}</span>
+          <span class="chip plain tiny">${esc(sourceLabel[x.source] || x.source || '')}</span>
+          ${x.match ? `<span class="chip ok tiny">命中${esc(x.match)}</span>` : ''}
+          <span class="tiny muted" style="margin-left:auto">相关度 ${x.score}</span>
+        </div>
+        <div class="ci-body muted small">
+          ${esc(x.shape || x.theme || '')}
+          ${(x.motifs || []).slice(0, 4).map((m) => `<span class="chip plain tiny">${esc(m)}</span>`).join('')}
+          ${(x.tags || []).slice(0, 3).map((t) => `<span class="chip plain tiny">${esc(genreLabelOf[t] || t)}</span>`).join('')}
+        </div>
+        ${x.examples?.[0]?.premise ? `<div class="tiny muted" style="padding:0 2px 4px">${esc(x.examples[0].premise)}</div>` : ''}
+      </div>`).join('')}
+    </div>` : '<div class="small muted mt">没有命中。换个更短的词，或先到「市场扫榜」提炼一批命名基因。</div>') : ''}
+  </details>`;
+}
+
+function bindNamingSearch(root) {
+  const box = $('#naming-search', root);
+  if (!box) return;
+  const rerender = () => { box.innerHTML = namingSearchHtml(); bindNamingSearch(root); };
+  const run = async () => {
+    const q = $('#ns-q', box)?.value.trim() || '';
+    const genre = $('#ns-genre', box)?.value || '';
+    try {
+      const r = await api.namingSearch({ q, genre, limit: 30 });
+      namingSearch = { ...r, genre };
+      rerender();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#ns-search', box)?.addEventListener('click', run);
+  $('#ns-q', box)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  $('#ns-clear', box)?.addEventListener('click', () => { namingSearch = null; rerender(); });
 }
 
 function bindRanking(root) {
@@ -638,6 +694,7 @@ function bind(root) {
   };
   bindTechFilters();
   bindRanking(root);
+  bindNamingSearch(root);
   const bindUsage = () => {
     $$('[data-usage-id]', root).forEach((b) => b.addEventListener('click', () => {
       openUsage(b.dataset.usageKind, b.dataset.usageId, b.dataset.usageTitle);

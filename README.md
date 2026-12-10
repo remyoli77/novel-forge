@@ -22,6 +22,8 @@ node server/index.mjs
 - 换端口：`PORT=8080 node server/index.mjs`
 - 演示数据：`node scripts/seed-demo.mjs`
 - 端到端自检：`node scripts/smoke.mjs`（会在结束时自动清理测试项目）
+- 长跑基准：`npm run bench:longrun -- --chapters 30`（故障注入，Mock 即可跑）
+- 真实模型基线：`npm run goldset -- --api http://127.0.0.1:4477/api --chapters 2 --label 模型名`（固定设定跨次对比综合分/字数/耗时，结果写 `data/goldset-runs/`）
 - 旧数据：首次启动读取 `data/projects/*.json` 写入 `data/novel-forge.db`，JSON 原样保留作备份
 
 > 服务只监听 `127.0.0.1`。

@@ -956,6 +956,84 @@ await test('定点修复分批：每批后跑确定性校验，改坏整批回�
   assert(/batches: batchAudit/.test(body), '结果里缺少分批审计');
 });
 
+await test('书名进指纹：改书名让圣经过期，旧指纹平滑升级', async () => {
+  const p = makeProject('书名指纹');
+  p.bible = { logline: '测试', protagonist: { name: '林砚' }, worldRules: [], cast: [] };
+  p.bibleSourceHash = store.settingsFingerprint(p);
+  assert(store.bibleSettingsStale(p) === false, '刚保存的圣经不应过期');
+  // 改书名 → 圣经必须过期（书名是硬锚点，不能沿用旧圣经）
+  p.title = '书名已改';
+  assert(store.bibleSettingsStale(p) === true, '改书名后圣经未过期');
+  // 旧算法（不含 title）的存量指纹要平滑升级，不能把所有老项目一次性判过期
+  const q = makeProject('旧指纹兼容');
+  q.bible = { logline: '测试', protagonist: { name: '林砚' }, worldRules: [], cast: [] };
+  q.bibleSourceHash = store.legacySettingsFingerprint(q);
+  assert(store.bibleSettingsStale(q) === false, '旧指纹未平滑升级');
+});
+
+await test('命名库实时搜索：书名优先、题材过滤、无命中给模糊兜底', async () => {
+  const N = await importFile('server/naming.mjs');
+  N.addNamingItems([
+    {
+      theme: '记忆典当', shape: '一座只收记忆的当铺', conflict: '赎回记忆的代价',
+      motifs: ['死当票', '铜牌'], tags: ['悬疑'],
+      examples: [{ title: '第七位递来他的签名', premise: '当铺只收记忆，第七位客人递来一张死当票。' }],
+      source: 'llm', score: 0.8,
+      affinity: { genres: ['mystery'], platforms: ['fanqie'] },
+    },
+    {
+      theme: '末世超市', shape: '末日里的补给站', conflict: '物资与人心的取舍',
+      motifs: ['罐头', '收音机'], tags: ['都市'],
+      examples: [{ title: '我在末世开超市', premise: '末世第九年，超市还开着门。' }],
+      source: 'llm', score: 0.6,
+      affinity: { genres: ['urban'], platforms: ['fanqie'] },
+    },
+  ], { skipTrim: true });
+  // 按书名命中，且书名权重最高
+  const byTitle = N.searchNamingCards({ q: '第七位' });
+  assert(byTitle.items.length >= 1, `书名搜索无结果：${JSON.stringify(byTitle)}`);
+  assert(byTitle.items[0].examples?.[0]?.title?.includes('第七位'), '书名命中的不是第一条');
+  assert(byTitle.items[0].match === '书名', `命中字段不是书名：${byTitle.items[0].match}`);
+  // 按意象/主题命中
+  assert(N.searchNamingCards({ q: '铜牌' }).items.length >= 1, '意象搜索无结果');
+  // 题材过滤
+  const urban = N.searchNamingCards({ q: '末世', genre: 'urban' });
+  assert(urban.items.length >= 1 && urban.items.every((x) => (x.tags || []).includes('都市') || x.theme.includes('末世')), '题材过滤失效');
+  // 无关键词 = 按质量分排序，不是空结果
+  assert(N.searchNamingCards({ q: '' }).total >= 2, '空查询应返回全部');
+  // 搜不到时不应抛错
+  assert(N.searchNamingCards({ q: '完全不存在的词xyz' }).items.length === 0, '无关词不应命中');
+});
+
+await test('长书列表分批渲染：写作侧栏与大纲页都不一次铺完', async () => {
+  const writeSrc = fs.readFileSync(path.join(ROOT, 'web/js/views/write.js'), 'utf8');
+  assert(/const SIDE_PAGE = 80/.test(writeSrc), '写作侧栏缺少分页常量');
+  assert(/data-side-more/.test(writeSrc), '写作侧栏缺少“显示更多”');
+  assert(/pagedRows\(/.test(writeSrc), '写作侧栏未走分页函数');
+  // 当前章必须在首批里，不能展开后还要翻半天
+  assert(/c\.n <= S\.n/.test(writeSrc), '当前章未保证落在首批');
+  const outlineSrc = fs.readFileSync(path.join(ROOT, 'web/js/views/outline.js'), 'utf8');
+  assert(/outlineLimits/.test(outlineSrc), '大纲页缺少分批上限');
+  assert(/data-vol-more/.test(outlineSrc), '大纲页缺少“显示更多”');
+  assert(/containsCurrent \? curIdx \+ 1 : 0/.test(outlineSrc), '大纲页未保证渲染到当前章');
+});
+
+await test('建项目可覆盖项目级 settings（脚本/测试要用）', async () => {
+  // 曾经 emptyProject 完全不合并 fields.settings，API 传 autoLoop:false 被静默忽略，
+  // goldset 以为跑的是单轮审校，实际跑了完整闭环。
+  const p = store.createProject({
+    title: 'SETTINGS_OVERRIDE',
+    premise: '测试设置覆盖',
+    settings: { autoLoop: false, autoRepair: false, autoLoopRounds: 1 },
+  });
+  assert(p.settings.autoLoop === false, `autoLoop 未被覆盖：${p.settings.autoLoop}`);
+  assert(p.settings.autoRepair === false, `autoRepair 未被覆盖：${p.settings.autoRepair}`);
+  assert(p.settings.autoLoopRounds === 1, `autoLoopRounds 未被覆盖：${p.settings.autoLoopRounds}`);
+  // 没传的开关仍取默认
+  assert(p.settings.goldenThree === true, '未传的默认开关被误清');
+  store.deleteProject(p.id);
+});
+
 await test('单次调用总预算：超时后不再无限重试', async () => {
   const L = await importFile('server/llm.mjs');
   assert(typeof L.chat === 'function', 'chat 未导出');
