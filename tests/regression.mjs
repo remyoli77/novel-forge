@@ -487,6 +487,9 @@ await test('修稿可用 inserts 补写缺失（受回归门禁）', async () =>
   const r = await A.repairFromReview(p, 1, { maxIssues: 1 });
   assert(r.applied.some((x) => x.insert === true), `没有 insert：${JSON.stringify(r.applied)}`);
   assert(r.reverted === false || /确定性告警增加|high 问题增加|分数下降/.test(r.revertReason || ''), `回退原因不是真实回归：${r.revertReason}`);
+  // 分批修复：一次只喂给模型一小批问题（真实实测一次改 11 条会顾此失彼，3.5 分掉到 3.0）
+  assert(Array.isArray(r.batches) && r.batches.length >= 1, `缺少分批审计：${JSON.stringify(r.batches)}`);
+  assert(r.batches.every((b) => b.size <= 4), `单批问题数超过默认 4：${JSON.stringify(r.batches)}`);
 });
 
 console.log('\n[6] 审校与一次性修复');
@@ -929,6 +932,28 @@ await test('重写大纲必须过生成期校验，不过就退回原大纲', as
   assert(/ch\.outline = originalOutline/.test(body), '校验失败时未恢复原大纲');
   assert(/outlineOutcome/.test(body), '缺少 outlineOutcome 结果字段');
   assert(typeof A.rewriteChapterFromScratch === 'function', 'rewriteChapterFromScratch 未导出');
+});
+
+await test('闭环复审失败时可复用当前正文的审校结果', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  const fn = src.slice(src.indexOf('export async function autoLoopChapter'));
+  const body = fn.slice(0, fn.indexOf('export async function repairFromReview'));
+  // 真实跑测踩过：修完复审 fetch failed，整章被判 unknown，明明已 4.8 分
+  assert(/reusable/.test(body), '复审失败没有可复用判断');
+  assert(/reAt >= curAt/.test(body), '复用判断未校验审校晚于当前版本');
+  assert(/reviewed = \{ review: c\.review/.test(body), '未复用已有 review');
+});
+
+await test('定点修复分批：每批后跑确定性校验，改坏整批回退', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  assert(/function applyRepairPayload/.test(src), '缺少可复用的替换器');
+  assert(/function deterministicBadness/.test(src), '缺少确定性坏度计算');
+  const fn = src.slice(src.indexOf('export async function repairFromReview'));
+  const body = fn.slice(0, fn.indexOf('export async function rewriteChapterFromScratch'));
+  assert(/repairBatchSize/.test(body), '缺少分批大小配置');
+  assert(/candBadness > baselineBadness/.test(body), '每批未做确定性回归判断');
+  assert(/reverted: true/.test(body), '改坏时未标记整批回退');
+  assert(/batches: batchAudit/.test(body), '结果里缺少分批审计');
 });
 
 await test('单次调用总预算：超时后不再无限重试', async () => {

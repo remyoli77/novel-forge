@@ -2103,10 +2103,21 @@ export async function autoLoopChapter(project, n, {
     try {
       reviewed = await reviewChapter(project, n);
     } catch (e) {
-      return {
-        ok: false, verdict: 'unknown', rounds: round, stopReason: `审校失败：${e.message}`,
-        error: e.message, history, cost: totalCost, usage: totalUsage,
-      };
+      // 复审调用失败（网络/超时）时，如果章节上已有"就是针对当前这版正文"的审校结果，
+      // 直接复用，不要因为一次网络抖动把整章判成 unknown（真实跑测踩过 fetch failed）。
+      const c = getChapter(project.id, n);
+      const curAt = c?.versions?.[(c?.currentVersion || 1) - 1]?.at || '';
+      const reAt = c?.review?.at || '';
+      const reusable = c?.review && typeof c.review.composite === 'number'
+        && (!curAt || !reAt || reAt >= curAt);
+      if (reusable) {
+        reviewed = { review: c.review, flags: c.flags || [], usage: null, cost: 0 };
+      } else {
+        return {
+          ok: false, verdict: 'unknown', rounds: round, stopReason: `审校失败：${e.message}`,
+          error: e.message, history, cost: totalCost, usage: totalUsage,
+        };
+      }
     }
     lastReview = reviewed.review;
     lastFlags = reviewed.flags || [];
@@ -2249,7 +2260,52 @@ export async function autoLoopChapter(project, n, {
   return result;
 }
 
-export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
+/**
+ * 把修复返回的 replacements/inserts 应用到正文。
+ * 逐字定位、不唯一就跳过——不猜、不模糊匹配。
+ */
+function applyRepairPayload(text, data) {
+  const replacements = Array.isArray(data?.replacements) ? data.replacements : [];
+  const inserts = Array.isArray(data?.inserts) ? data.inserts : [];
+  const applied = [];
+  const skipped = [];
+  let out = text;
+  for (const item of replacements) {
+    const quote = String(item?.quote || '').trim();
+    const replacement = String(item?.replacement || '').trim();
+    if (!quote || !replacement) { skipped.push('空 quote/replacement'); continue; }
+    const first = out.indexOf(quote);
+    if (first < 0) { skipped.push(`找不到：${quote.slice(0, 24)}`); continue; }
+    if (out.indexOf(quote, first + quote.length) >= 0) { skipped.push(`不唯一：${quote.slice(0, 24)}`); continue; }
+    out = out.slice(0, first) + replacement + out.slice(first + quote.length);
+    applied.push({ quote, replacement, note: String(item?.note || '') });
+  }
+  // inserts：锚点后补一小段，解决“缺失/没落地”类问题（如信用变化没写出来）
+  for (const item of inserts) {
+    const anchor = String(item?.after || '').trim();
+    const insertText = String(item?.text || '').trim();
+    if (!anchor || !insertText) { skipped.push('空 insert'); continue; }
+    const first = out.indexOf(anchor);
+    if (first < 0) { skipped.push(`找不到锚点：${anchor.slice(0, 24)}`); continue; }
+    if (out.indexOf(anchor, first + anchor.length) >= 0) { skipped.push(`锚点不唯一：${anchor.slice(0, 24)}`); continue; }
+    out = out.slice(0, first + anchor.length) + '\n\n' + insertText + out.slice(first + anchor.length);
+    applied.push({ insert: true, quote: anchor, replacement: insertText, note: String(item?.note || '') });
+  }
+  return { text: out, applied, skipped };
+}
+
+/** 确定性检查的“坏度”：high/medium 告警 + 硬契约未命中加重计权。用于判断某批替换是否把稿子改坏。 */
+function deterministicBadness(flags = []) {
+  let score = 0;
+  for (const f of flags) {
+    if (f.severity === 'high') score += 3;
+    else if (f.severity === 'medium') score += 1;
+    if (['must_regex', 'state_not_shown', 'fact', 'must_avoid'].includes(f.type)) score += 2;
+  }
+  return score;
+}
+
+export async function repairFromReview(project, n, { maxIssues = 30, batchSize } = {}) {
   const chapter = getChapter(project.id, n);
   if (!chapter?.text?.trim()) throw new Error('本章还没有正文');
   const review = chapter.review;
@@ -2289,30 +2345,6 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
     .map((f) => `· ${f.subject}｜${f.predicate}：${f.object}（第${f.chapter}章）`)
     .join('\n');
   const repairMaxTokens = Math.max(5000, Number(getConfig().maxTokens) || 0);
-
-  const res = await chatJSON({
-    messages: P.repairMessages({
-      project,
-      chapter,
-      text: truncate(chapter.text, 14000),
-      issues,
-      flags: fixableFlags,
-      bibleBlock: truncate(bibleBlock(project), 2000),
-      characterBlock: charBlock,
-      factBlock,
-      templateBlock: tpl.block,
-      styleBlock: stylePromptBlock(project.styleProfile),
-      authorBlock: authorProfileBlock(getConfig().authorProfile),
-    }),
-    role: 'writer', task: 'repair',
-    ctx: { project, chapter, extra: { issues, flags: fixableFlags, text: chapter.text } },
-    temperature: 0.3,
-    maxTokens: repairMaxTokens,
-  });
-  account(project, res);
-
-  const replacements = Array.isArray(res.data?.replacements) ? res.data.replacements : [];
-  const plan = Array.isArray(res.data?.plan) ? res.data.plan : [];
   const originalText = chapter.text;
   const originalStatus = chapter.status;
   const originalReview = chapter.review;
@@ -2323,31 +2355,88 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
   const originalMeta = meta0 ? {
     status: meta0.status, wordCount: meta0.wordCount, scores: meta0.scores, composite: meta0.composite,
   } : null;
+
+  /**
+   * 分批替换：一次性让模型改十几条会顾此失彼（真实实测：11 条一次改完，3.5 分掉到 3.0）。
+   * 按批处理，每批后跑确定性检查，本批把稿子改坏就整批回退，不污染下一批。
+   */
+  const batchSizeEff = Math.max(1, Math.min(8, Number(batchSize) || Number(project.settings?.repairBatchSize) || 4));
+  const jobs = [
+    ...issues.map((it) => ({ kind: 'issue', item: it })),
+    ...fixableFlags.map((f) => ({ kind: 'flag', item: f })),
+  ];
+  const batches = [];
+  for (let i = 0; i < jobs.length; i += batchSizeEff) batches.push(jobs.slice(i, i + batchSizeEff));
+
   let text = chapter.text;
   const applied = [];
   const skipped = [];
-  for (const item of replacements) {
-    const quote = String(item?.quote || '').trim();
-    const replacement = String(item?.replacement || '').trim();
-    if (!quote || !replacement) { skipped.push('空 quote/replacement'); continue; }
-    const first = text.indexOf(quote);
-    if (first < 0) { skipped.push(`找不到：${quote.slice(0, 24)}`); continue; }
-    if (text.indexOf(quote, first + quote.length) >= 0) { skipped.push(`不唯一：${quote.slice(0, 24)}`); continue; }
-    text = text.slice(0, first) + replacement + text.slice(first + quote.length);
-    applied.push({ quote, replacement, note: String(item?.note || '') });
+  const plan = [];
+  const batchAudit = [];
+  let usage = { prompt: 0, completion: 0 };
+  let cost = 0;
+  let baselineBadness = deterministicBadness(runChecks({ project, chapter, text, memory }).flags);
+
+  for (let bi = 0; bi < batches.length; bi++) {
+    const batch = batches[bi];
+    const batchIssues = batch.filter((x) => x.kind === 'issue').map((x) => x.item);
+    const batchFlags = batch.filter((x) => x.kind === 'flag').map((x) => x.item);
+    let res;
+    try {
+      res = await chatJSON({
+        messages: P.repairMessages({
+          project,
+          chapter,
+          text: truncate(text, 14000),
+          issues: batchIssues,
+          flags: batchFlags,
+          bibleBlock: truncate(bibleBlock(project), 2000),
+          characterBlock: charBlock,
+          factBlock,
+          templateBlock: tpl.block,
+          styleBlock: stylePromptBlock(project.styleProfile),
+          authorBlock: authorProfileBlock(getConfig().authorProfile),
+        }),
+        role: 'writer', task: 'repair',
+        ctx: { project, chapter, extra: { issues: batchIssues, flags: batchFlags, text, batch: bi + 1 } },
+        temperature: 0.3,
+        maxTokens: repairMaxTokens,
+      });
+    } catch (e) {
+      // 单批失败不影响其他批；记下来继续
+      batchAudit.push({ batch: bi + 1, size: batch.length, applied: 0, reverted: false, error: e.message });
+      skipped.push(`第${bi + 1}批失败：${e.message}`);
+      continue;
+    }
+    account(project, res);
+    usage = addUsage(usage, res.usage || { prompt: 0, completion: 0 });
+    cost += res.cost || 0;
+    if (Array.isArray(res.data?.plan)) plan.push(...res.data.plan);
+
+    const r = applyRepairPayload(text, res.data);
+    if (!r.applied.length) {
+      batchAudit.push({ batch: bi + 1, size: batch.length, applied: 0, reverted: false, skipped: r.skipped.length });
+      skipped.push(...r.skipped);
+      continue;
+    }
+    // 本批确定性校验：坏度上升就整批回退，保留上一批的成果
+    const candidate = runChecks({ project, chapter, text: r.text, memory });
+    const candBadness = deterministicBadness(candidate.flags);
+    if (candBadness > baselineBadness) {
+      batchAudit.push({
+        batch: bi + 1, size: batch.length, applied: 0, reverted: true,
+        reason: `确定性告警变差 ${baselineBadness} → ${candBadness}`,
+      });
+      skipped.push(`第${bi + 1}批回退：确定性告警变差 ${baselineBadness} → ${candBadness}`);
+      continue;
+    }
+    text = r.text;
+    baselineBadness = candBadness;
+    applied.push(...r.applied);
+    skipped.push(...r.skipped);
+    batchAudit.push({ batch: bi + 1, size: batch.length, applied: r.applied.length, reverted: false });
   }
-  // inserts：锚点后补一小段，解决“缺失/没落地”类问题（如信用变化没写出来）
-  const inserts = Array.isArray(res.data?.inserts) ? res.data.inserts : [];
-  for (const item of inserts) {
-    const anchor = String(item?.after || '').trim();
-    const insertText = String(item?.text || '').trim();
-    if (!anchor || !insertText) { skipped.push('空 insert'); continue; }
-    const first = text.indexOf(anchor);
-    if (first < 0) { skipped.push(`找不到锚点：${anchor.slice(0, 24)}`); continue; }
-    if (text.indexOf(anchor, first + anchor.length) >= 0) { skipped.push(`锚点不唯一：${anchor.slice(0, 24)}`); continue; }
-    text = text.slice(0, first + anchor.length) + '\n\n' + insertText + text.slice(first + anchor.length);
-    applied.push({ insert: true, quote: anchor, replacement: insertText, note: String(item?.note || '') });
-  }
+
   if (!applied.length) {
     throw new Error(`定点修复没有产生可用替换${skipped.length ? `（${skipped.slice(0, 2).join('；')}）` : ''}`);
   }
@@ -2355,10 +2444,11 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
   const before = review?.composite ?? null;
   chapter.versions = chapter.versions || [];
   const v = chapter.versions.length + 1;
+  const revertedBatches = batchAudit.filter((b) => b.reverted).length;
   chapter.versions.push({
     v, at: nowISO(), source: 'review-fix',
-    note: `按审校问题全量修复 ${applied.length} 处`,
-    text, words: countWords(text),
+    note: `分批修复 ${applied.length} 处（${batchAudit.length} 批${revertedBatches ? `，回退 ${revertedBatches} 批` : ''}）`,
+    text, words: countWords(text), batches: batchAudit,
   });
   chapter.currentVersion = v;
   chapter.text = text;
@@ -2451,6 +2541,7 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
       applied: applied.length,
       skipped: skipped.length,
       plan: plan.length,
+      batches: batchAudit,
       reviewError,
     };
     chapter.review = rr.review;
@@ -2470,11 +2561,12 @@ export async function repairFromReview(project, n, { maxIssues = 30 } = {}) {
     applied,
     skipped,
     plan: plan.length,
+    batches: batchAudit,
     reviewError,
     version: reverted ? originalVersion : v,
     review: reverted ? originalReview : (rr?.review || null),
-    usage: addUsage(res.usage, rr?.usage || { prompt: 0, completion: 0 }),
-    cost: (res.cost || 0) + (rr?.cost || 0),
+    usage: addUsage(usage, rr?.usage || { prompt: 0, completion: 0 }),
+    cost: cost + (rr?.cost || 0),
   };
 }
 

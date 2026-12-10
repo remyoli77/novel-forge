@@ -702,6 +702,8 @@ export function emptyProject(fields = {}) {
       // high 多但每条都能在原文唯一定位时，先试一轮定点修复而不是整章重写
       autoLoopPreferPolish: true,
       autoLoopPolishTryHighCount: 5,
+      // 定点修复分批大小：一次改太多条会顾此失彼，每批后跑确定性校验兜底
+      repairBatchSize: 4,
       autoRebuildOutline: true,
       lockOnApprove: true,
       streamCheckpointChars: 200,
