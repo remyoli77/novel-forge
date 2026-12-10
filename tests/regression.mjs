@@ -1257,9 +1257,11 @@ await test('超长压缩：超过 1.3 倍才压，压后必须守住契约与坏
   assert(/words > target \* 1\.3/.test(body), '缺少超长阈值判断');
   assert(/compressOverlong !== false/.test(body), '缺少 compressOverlong 开关');
   assert(/task: 'compress'/.test(body), '缺少压缩任务');
-  // 压后必须同时满足：字数落区间、坏度不升、mustRegex 仍命中
+  // 压后必须同时满足：字数落区间、硬伤不升、mustRegex 仍命中
   assert(/cw >= target \* 0\.75 && cw <= target \* 1\.15/.test(body), '缺少压后字数区间校验');
   assert(/afterBad <= beforeBad/.test(body), '缺少坏度回退保护');
+  assert(/compressionBadness/.test(body), '压缩未使用专用坏度（会被 cast/rhythm 噪声误拒）');
+  assert(/COMPRESSION_HARD_TYPES/.test(src) && /'length'/.test(src), '压缩坏度未包含 length 等硬类型');
   assert(/mustRegex/.test(body) && /contractOk/.test(body), '缺少硬契约保护');
   // 最多两轮：一次常压不到目标（实测 809 字稿要求 690 仍给 800+）
   assert(/attempt <= 2/.test(body), '缺少压缩轮次上限');

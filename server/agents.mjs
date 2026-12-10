@@ -1562,7 +1562,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
   if (!res.truncated && words > target * 1.3 && project.settings?.compressOverlong !== false) {
     const lo = Math.round(target * 0.85);
     const hi = Math.round(target * 1.05);
-    const beforeBad = deterministicBadness(runChecks({ project, chapter: ctx.chapter, text, memory: ctx.memory }).flags);
+    const beforeBad = compressionBadness(runChecks({ project, chapter: ctx.chapter, text, memory: ctx.memory }).flags);
     const patterns = Array.isArray(ctx.chapter?.outline?.mustRegex) ? ctx.chapter.outline.mustRegex : [];
     let base = text;
     let guardHint = '';
@@ -1606,7 +1606,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
         if (!compressed || compress.truncated) break;
         const within = cw >= target * 0.75 && cw <= target * 1.15;
         if (within) {
-          const afterBad = deterministicBadness(runChecks({ project, chapter: ctx.chapter, text: compressed, memory: ctx.memory }).flags);
+          const afterBad = compressionBadness(runChecks({ project, chapter: ctx.chapter, text: compressed, memory: ctx.memory }).flags);
           const contractOk = patterns.every((raw) => {
             try { return new RegExp(String(raw)).test(compressed); } catch { return true; }
           });
@@ -2401,6 +2401,26 @@ function deterministicBadness(flags = []) {
     if (f.severity === 'high') score += 3;
     else if (f.severity === 'medium') score += 1;
     if (['must_regex', 'state_not_shown', 'fact', 'must_avoid'].includes(f.type)) score += 2;
+  }
+  return score;
+}
+
+/**
+ * 压缩专用坏度：只看“内容硬伤”（账本/契约/设定/事实/beat/长度），
+ * 不看 cast/rhythm/pov/style 这类文风噪声。
+ * 真实实测：压缩把 809 字删到 653（-19%）、length 告警消失，
+ * 只因多出一条“疑似未登记人名”就被判定改坏，压缩永远无法落地。
+ */
+const COMPRESSION_HARD_TYPES = new Set([
+  'state_not_shown', 'state_number_missing', 'must_regex', 'must_avoid',
+  'rule', 'fact', 'narrative', 'beat', 'ledger', 'length', 'outline_logic',
+]);
+function compressionBadness(flags = []) {
+  let score = 0;
+  for (const f of flags) {
+    if (!COMPRESSION_HARD_TYPES.has(f.type)) continue;
+    if (f.severity === 'high') score += 3;
+    else if (f.severity === 'medium') score += 1;
   }
   return score;
 }
