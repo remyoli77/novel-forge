@@ -1559,7 +1559,7 @@ async function handle(req, res, url) {
       const cost = (inTok / 1e6) * pricing.inputPerM + (outTok / 1e6) * pricing.outputPerM;
       // 时长按本项目最近的实测耗时估（usageLog 里有每次调用的 ms），没有足够样本才退回固定常数。
       // 真实模型一次正文 50–110 秒、固定常数 35 秒会把 20 分钟的批量说成 6 分钟。
-      const medianSeconds = (re, fallback, lo, hi, minSamples = 3) => {
+      const medianSeconds = (re, fallback, lo, hi, minSamples = 2) => {
         const vals = (p.usageLog || [])
           .filter((e) => re.test(String(e.task || '')) && Number(e.ms) > 0)
           .slice(-80)
@@ -1571,7 +1571,8 @@ async function handle(req, res, url) {
       };
       const draftM = medianSeconds(/^(prose|prose_draft|prose_ab|continue)$/, 35, 15, 300);
       const judgeM = medianSeconds(/^judge_drafts$/, 12, 5, 120);
-      const reviewM = medianSeconds(/^(review|adversary)$/, 18, 5, 120);
+      // 双审校两次调用是并行跑的，墙钟 ≈ 慢的那次；调用数/费用仍按两次算
+      const reviewM = medianSeconds(/^(review|adversary|third_vote)$/, 18, 5, 120);
       const chronicleM = medianSeconds(/^chronicle$/, 12, 5, 90);
       const outlineM = medianSeconds(/^outline$/, 28, 10, 180);
       const fixedSeconds = 4;
@@ -1581,7 +1582,7 @@ async function handle(req, res, url) {
         : missingOutlines * outlineM.seconds + range.length * (
           draftM.seconds * drafts
           + (drafts > 1 ? judgeM.seconds : 0)
-          + reviewCalls * reviewM.seconds
+          + (review ? reviewM.seconds : 0)
           + (chronicle ? chronicleM.seconds : 0)
           + fixedSeconds
         );

@@ -1613,14 +1613,15 @@ await test('大纲逻辑修复提示词：按问题类型给合法出路，不�
   assert(/第 2 次修复/.test(body), '第二次修复未放宽到可换等价物证');
 });
 
-await test('批量预演时长：优先按本项目实测耗时，缺大纲也计时，双审校算两次', async () => {
+await test('批量预演时长：优先按本项目实测耗时，缺大纲也计时，双审校并行按一次墙钟', async () => {
   const src = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
   assert(/medianSeconds/.test(src) && /usageLog/.test(src), 'batch-plan 未按 usageLog 实测耗时估算');
   assert(/missingOutlines \* outlineM\.seconds/.test(src), '写章预演未把缺大纲的时间算进去');
-  assert(/reviewCalls \* reviewM\.seconds/.test(src), '双审校时长未按两次调用计');
+  assert(/\(review \? reviewM\.seconds : 0\)/.test(src), '双审校墙钟被按调用次数翻倍');
+  assert(/reviewCalls \* reviewTokens|reviewCalls \* u\.reviewTokens/.test(src + fs.readFileSync(path.join(ROOT, 'web/js/batch.js'), 'utf8')), '调用数/费用仍应按两次审校计');
   assert(/secondsSource/.test(src) && /latencySamples/.test(src), '缺少估算来源与样本数');
   const ui = fs.readFileSync(path.join(ROOT, 'web/js/batch.js'), 'utf8');
-  assert(/reviewCalls \* u\.reviewSeconds/.test(ui), '前端时长未按审校调用数计');
+  assert(/\(review \? u\.reviewSeconds : 0\)/.test(ui), '前端时长口径与后端不一致');
   assert(/missingOutlines \|\| 0\) \* \(u\.outlineSeconds/.test(ui), '前端未把缺大纲时间算进去');
   assert(/!u \|\| !u\.draftTokens/.test(ui), '大纲预演会走进写章公式（unit 无 draftTokens 时应跳过）');
 });

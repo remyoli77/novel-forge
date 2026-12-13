@@ -19,11 +19,11 @@ function estimate(plan, { drafts, review, chronicle }) {
   const outTok = tokens - inTok;
   const cost = (inTok / 1e6) * (plan.pricing?.inputPerM || 0)
     + (outTok / 1e6) * (plan.pricing?.outputPerM || 0);
-  // 时长与服务端口径一致：缺大纲也要算时间；双审校是两次调用
+  // 时长与服务端口径一致：缺大纲也要算时间；双审校并行，墙钟按一次审校计
   const seconds = (plan.missingOutlines || 0) * (u.outlineSeconds || 0) + chapters * (
     u.draftSeconds * drafts
     + (drafts > 1 ? u.judgeSeconds : 0)
-    + reviewCalls * u.reviewSeconds
+    + (review ? u.reviewSeconds : 0)
     + (chronicle ? u.chronicleSeconds : 0)
     + u.fixedSeconds
   );
