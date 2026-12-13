@@ -1601,7 +1601,7 @@ async function handle(req, res, url) {
           } : {
             outlineSeconds: outlineM.seconds,
           },
-          secondsSource: [draftM, judgeM, reviewM, chronicleM, outlineM].every((x) => x.samples > 0) ? 'history' : 'default',
+          secondsSource: (draftM.samples > 0 && reviewM.samples > 0 && chronicleM.samples > 0 && outlineM.samples > 0 && (drafts > 1 ? judgeM.samples > 0 : true)) ? 'history' : 'default',
           latencySamples: { draft: draftM.samples, review: reviewM.samples, chronicle: chronicleM.samples, outline: outlineM.samples },
           approved: range.filter((m) => m.status === 'approved').length,
           written: range.filter((m) => m.wordCount > 0).length,
