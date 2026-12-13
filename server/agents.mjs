@@ -418,7 +418,8 @@ export async function relabelRulebook(project) {
     const u = updates.get(s.key);
     if (!u) return { ...s };
     const next = { ...s };
-    const label = clean(u.label, 6);
+    // 去掉书名号/引号；以「的/之」开头的标签是切词切坏的，往后修
+    const label = clean(u.label, 6).replace(/^[的之]/, '');
     if (label && [...label].length >= 2) next.label = label;
     const unit = clean(u.unit, 2);
     if (unit) next.unit = unit;

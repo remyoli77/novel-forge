@@ -1656,6 +1656,7 @@ await test('规则卡整理：短标签 + 仅程度类状态加表现词，key/�
   assert((byKey.get('privacy').cues || []).length === 0, '可数状态不应有表现词');
   assert((byKey.get('credit').cues || []).length > 0, '程度类状态应有表现词');
   assert(r.changed.length >= 2, `应有标签变化：${JSON.stringify(r.changed)}`);
+  assert(!r.rulebook.state.some((s) => /^[的之]/.test(s.label)), `标签不应以「的/之」开头：${r.rulebook.state.map((s) => s.label).join('、')}`);
   const keys = r.rulebook.state.map((s) => s.key).join();
   const r2 = await A2.relabelRulebook(p);
   assert(r2.rulebook.state.map((s) => s.key).join() === keys, '整理改变了 key');

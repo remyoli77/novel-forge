@@ -1402,7 +1402,11 @@ export function mockJSON(task, ctx = {}) {
         let label = String(s.label || s.key)
           .replace(/(剩余|累计|当前|目标|已)/g, '')
           .replace(/(总数|数量|数|值)$/, '');
-        if ([...label].length > 5) label = [...label].slice(-5).join('');
+        if ([...label].length > 5) {
+          const tail = label.split('的').pop();
+          const tailLen = [...tail].length;
+          label = tailLen >= 2 && tailLen <= 5 ? tail : [...label].slice(-5).join('');
+        }
         if (!label) label = String(s.key);
         return {
           key: s.key,
