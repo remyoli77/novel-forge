@@ -10,7 +10,7 @@ const sys = (role) => `你是「墨炉」小说创作系统中的${role}。你�
 export function themeInstantMessages({ theme, genre, platform, themeGenre = '', mustWords = [], repair = '', titleStyle = '' }) {
   const shortStyle = titleStyle === 'shortdrama' || titleStyle === 'hybrid';
   const titleRule = shortStyle
-    ? '起一个 10–24 字的短剧感书名：第一人称或直接对读者说话，带关系错位、身份反差、荒诞前提或数字钩子；可用一个逗号/冒号/问号断句，不要书名号，不要只堆网络热词'
+    ? '起一个 10–16 字的短剧感书名：第一人称或直接对读者说话；必须简单明了，读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”；最多一个逗号或冒号，问号/感叹号可用；禁止嵌套从句和设定堆叠'
     : '起一个 4–12 字的书名';
   return [
     { role: 'system', content: sys('书名与卖点策划') },
@@ -24,7 +24,7 @@ ${mustWords.length ? `主题核心词（必须保留，至少两个）：${mustW
 0. anchors：先写下主题里 2–4 个不可替换的核心词（人物、物件、规则、数字），例如“记忆、当铺、三笔”。
 1. reason：用 1–2 句判断这个主题的核心冲突/意象，以及它为什么应该叫某个名字。要说出“这个名字和主题的哪一点咬合”，不要泛泛夸好。
 2. title：${titleRule}。必须来自主题里的一个具体意象、物件、动作或反转；不要用“命运/救赎/秘密/重生/逆袭”这类空词，不要书名号。
-3. premise：写一句 40 字内的一句话设定。必须同时写清：主角处境 + 核心冲突 + 书名里的那个意象/钩子。
+3. premise：写一句 40 字内的一句话设定。必须同时写清：主角处境 + 核心冲突 + 书名里的那个意象/钩子；只保留一个核心规则 + 一个代价/反差，不要堆三个以上设定名词。
 
 硬性自检：
 ${mustWords.length ? `- title + premise 必须原样包含「主题核心词」里的至少两个：${mustWords.join('、')}；不能偷换或只写其中一个。\n` : ''}- anchors 必须是主题原句里出现过的词，不能自己发明；第 1 个 anchor 必须是主题最独特的核心（不是“当夜/三笔”这类通用数量或时间），并且必须在 title 或 premise 里原样出现。
@@ -48,14 +48,17 @@ ${repair ? `\n【上一版未通过】${repair}\n必须重写，不要解释。`
 /** 三种命名档位只改书名气质，不改题材、视角与设定真实性。 */
 function titleStyleRule(titleStyle, count) {
   if (titleStyle === 'shortdrama') {
-    return `- 书名风格=短剧爆点：书名 10–24 字，第一人称或直接对读者说话，优先“关系错位、身份反差、荒诞前提、数字钩子”；允许无厘头、搞怪、夸张，但必须同时带悬念，不能只堆网络热词。
-- 可借用的结构（只学骨架，必须换成你自己的词，禁止照抄）："我都X了，你跟我说Y"、"X的我，遇上了Y"、"我比X高N个Y"、"开局X，结果Y"。
-- 每个书名都要有“具体处境 + 反差/悬念”，让读者一眼知道谁在什么荒诞局面里；不要写成抽象情绪或普通短句。`;
+    return `- 书名风格=短剧爆点：书名 10–16 字，第一人称或直接对读者说话；允许无厘头、夸张、自嘲，但必须简单明了——读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”。
+- 优先结构（只学骨架，必须换成你自己的词，禁止照抄）：被X后，我Y / 重生或穿越到X，我Y / 题材：我在X干Y / 开局X，我Y / 说好X，结果Y / 让你X，你Y / 我都X了，还Y？ / 全X都以为我Y / 数字反差（300斤、一个亿、三百年）。
+- 最多一个逗号或冒号；问号、感叹号可用；禁止嵌套从句（如“他恨你那年”）、禁止把两条规则/两个数字/三个设定塞进书名；不要抽象情绪词。
+- 好骨架是“具体处境 + 一个反差结果”，例如“被退婚当天，我捡到了魔尊的崽”“我在仙门卖奶茶，掌门天天赊账”；坏例子是设定堆叠（“我替人补全天穹传授，每补一枚被除名账勾一笔寿”）和嵌套指代（“我替你抹掉他恨你那年”）。`;
   }
   if (titleStyle === 'hybrid') {
     const long = Math.max(1, Math.round((count * 2) / 3));
     const short = Math.max(1, count - long);
-    return `- 书名风格=混合偏短剧：本批 ${count} 个候选里，约 ${long} 个用短剧长书名（10–24 字，关系/身份/反转/数字钩子），${short} 个用古典短书名（4–9 字，含蓄、具体意象）。长短两种必须来自不同候选，不能全部一个样。`;
+    return `- 书名风格=混合偏短剧：本批 ${count} 个候选里，约 ${long} 个用短剧长书名（10–16 字，具体处境 + 一个荒诞钩子），${short} 个用古典短书名（4–9 字，含蓄、具体意象）。
+- 长书名同样最多一个逗号或冒号，禁止嵌套从句（如“他恨你那年”）和设定堆叠；读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”，做不到就换一个。
+- 优先结构：被X后，我Y / 重生或穿越到X，我Y / 题材：我在X干Y / 开局X，我Y / 说好X，结果Y / 数字反差。长短两种必须来自不同候选，不能全部一个样。`;
   }
   return `- 书名风格=古典克制：书名 4–12 字，用一个具体意象、物件、动作或反转留白；不要网络热词、长句、问号或夸张口号。`;
 }
@@ -64,10 +67,16 @@ export function namingInstantMessages({
   genre = '', platform = '', pov = '', style = [], seeds = [], recipes = [], recent = [],
   mode = 'full', current = {}, count = 5, repair = '', titleStyle = 'hybrid',
 } = {}) {
+  const genreLabel = {
+    xuanhuan: '玄幻', xianxia: '仙侠', urban: '都市', scifi: '科幻', suspense: '悬疑',
+    mystery: '推理', history: '历史', palace: '宫斗', farming: '种田', infinite: '无限流',
+    cthulhu: '克苏鲁', romance: '言情',
+  }[genre] || genre;
   const seedBlock = seeds.map((s, i) => `${i + 1}. seedId=${s.id}
    命名骨架：${s.shape || '—'}
    意象碎片：${(s.motifs || []).join('、') || '—'}
    语气：${s.tone || '—'}
+   题材：${(s.genres || []).join('/') || '通用'}
    标签：${(s.tags || []).join('、') || '—'}`).join('\n');
   const recipeBlock = recipes.length
     ? recipes.map((r) => `候选${r.index}：${(r.parts || []).map((p) => `${p.use}=${p.seedId}`).join(' + ')}`).join('\n')
@@ -88,7 +97,7 @@ export function namingInstantMessages({
       content: `你在做“碎片组合”，不是改写旧主题，也不是直接抽主题。
 命名库里只有命名骨架、意象碎片、语气；这里不会给你旧主题句，禁止猜旧主题，禁止复用示例书名/设定。
 
-本次约束：题材=${genre || '不限'}；平台=${platform || '不限'}；视角=${pov || '不限'}；文风=${style.join('、') || '不限'}
+本次约束：题材=${genreLabel || '不限'}；平台=${platform || '不限'}；视角=${pov || '不限'}；文风=${style.join('、') || '不限'}
 ${modeBlock}
 
 命名碎片（只是零件，不是主题；不要把它们直接拼成一句话）：
@@ -98,13 +107,16 @@ ${recipeBlock ? `\n本批组合配方（每个候选必须按配方跨卡取碎�
 ${recentBlock}
 
 硬性要求：
-${mode === 'premise' ? '- 本轮 title 锁定，书名风格要求只用于理解现有书名，不要改书名。\n' : `${titleStyleRule(titleStyle, count)}\n`}- 一句话设定 20–60 字。
+${mode === 'premise' ? '- 本轮 title 锁定，书名风格要求只用于理解现有书名，不要改书名。\n' : `${titleStyleRule(titleStyle, count)}\n`}- 一句话设定 20–50 字；只保留一个核心规则 + 一个代价/反差，最多两个专有名词，禁止把三条以上设定/数字塞进一句。
 ${mode === 'full' ? `- 每个候选必须至少使用 3 张不同卡的碎片，并在 usedSeedIds 中列出；不能只改一张卡的词，也不能只替换同义词。
 - theme 是新组合出来的完整主题句：要写清“谁 + 在什么处境 + 被什么规则/关系卡住 + 付出什么代价”，不是把碎片直接拼接。
 - 候选之间 theme 的冲突引擎必须明显不同；不能三个都是同一件事换人物名。
-` : ''}- 书名和设定必须符合本次题材、平台腔调、视角与文风；碎片卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
+` : ''}- 题材是硬约束：所有候选必须是「${genreLabel || '本次题材'}」；种子若标注了其他题材，只能借命名骨架/语气，世界观、人物、意象必须改写成「${genreLabel || '本次题材'}」语境；tags 不得出现末世、星际、宫斗、无限流、克苏鲁等其它题材标签。
+- 书名和设定必须符合本次题材、平台腔调、视角与文风；碎片卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
 - 视角要落到设定里：第一人称必须能由“我”亲历；第三人称限知不能写成全知；双视角要能说清两个视角各看到什么。
 - 书名必须落在一个具体意象、物件、动作或反转上；不要用"命运/救赎/秘密/重生/逆袭/宿命/真相"这类空词。
+- 书名只取一个最具体、最有反差的钩子；三张种子卡的其余设定放在 premise/theme 背景，不要把规则链、代价链、三个名词都压进书名。
+- 书名必须简单明了：读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”；短剧/混合长名 10–16 字，最多一个逗号或冒号，问号/感叹号可用；禁止嵌套从句和 20 字以上长句。
 - 不要照抄最近用过的主题/书名/设定；也不要只替换同义词。
 - 候选之间、候选与最近已用之间，核心意象和冲突引擎必须明显不同；不要三个都用同一种句式开头。
 - premise 必须写清：主角处境 + 核心冲突 + 代价/钩子；必须和书名是同一个故事。
@@ -272,7 +284,7 @@ ${retryNote ? `
  "rulebook":{
    "principles":["不可违背的公理"],
    "terms":[{"name":"破","definition":"...","cost":"...","exception":"...","effects":[{"key":"years","delta":-1,"dynamic":false,"note":"每破一笔"}]}],
-   "state":[{"key":"years","label":"岁数","initial":"47","type":"number","unit":"年","notes":"..."}],
+   "state":[{"key":"years","label":"岁数","initial":"47","type":"number","unit":"年","notes":"...","cues":[]}],
    "turnRule":"条件 → 结果 → 代价 → 次数",
    "open":["允许发散的点"]
  }
@@ -299,6 +311,7 @@ ${bibleBlock}
    - effects 写这个操作真正改变的数值状态：固定扣减写 {"key":"状态key","delta":-1}；数量取决于被改对象时写 {"key":"...","delta":null,"dynamic":true}；
    - 多分支代价只把主分支写进 effects，其余放 exception；不要把“折一年”和“折三年”同时相加。
 3. state 2–8 个可追踪状态，key 用英文小写，label 写中文，initial 写初始值或“未定”，type 写 number/text，数值状态必须有 unit；不要编造圣经里没有的状态。凡会被计数或扣减的状态（层数、格数、次数、张数、年数）必须用 number + 数字 initial + unit，不要用“亮/灭/有/无”代替。
+   - cues：只有当这个状态是**程度类、无法在正文里报数**（病情稳定档、信任度、士气）时才填 3–6 个正文里体现它的具体词（名词/动词/征兆，如 "咳","药","脸色"）；这种状态的 unit 只能是 档/级/层/度/成/分/率。可数、读者要对账的状态（张数、次数、人数、段数、层数、响数）**必须留空数组 []**，不要填操作名或状态名。拿不准就留空。
 4. turnRule 写主角走到绝境时的合法转机：必须包含“条件 → 结果 → 代价 → 次数”，不能是无代价开挂。
 5. open 2–4 条允许后续发散的空白，不要把剧情写死。
 6. 如果圣经本身有矛盾或缺失，不要替它掩盖；在 open 或对应 term 的 exception 里写明“待作者确认”。
@@ -307,7 +320,7 @@ ${bibleBlock}
 {
  "principles":["..."],
  "terms":[{"name":"破","definition":"...","cost":"...","exception":"...","effects":[{"key":"years","delta":-1,"dynamic":false,"note":"每破一笔"}]}],
- "state":[{"key":"years","label":"岁数","initial":"47","type":"number","unit":"年","notes":"..."}],
+ "state":[{"key":"years","label":"岁数","initial":"47","type":"number","unit":"年","notes":"...","cues":[]}],
  "turnRule":"...",
  "open":["..."]
 }
@@ -464,7 +477,8 @@ ${volumeProgressBlock ? `\n${volumeProgressBlock}\n` : ''}
 - purpose 必须写"本章推进了哪个新事件/哪一级阶梯"，禁止写"再次说破/再次降级/再次拒签"。
 - 黄金三章规则也要服从本条：第2章写第1章选择的后果，第3章写新的反转，不得把第1章的事件换个说法再演一遍。
 - 篇幅：本项目计划每章 ${planWords} 字。输出里的 "targetWords" 必须原样写 ${planWords}，不得自行改成 3200 / 2400 等其它数字；正文会按这个字数校验与压缩。
-${project?.bible?.rulebook ? `- 规则账本：本章必须至少声明一条 ruleOps 或 stateDelta。若本章确实不触碰任何规则状态，也必须写一条 change 为 "0" 的 stateDelta 并说明原因（表示“本章不动账”），不能留空数组——留空会被视为漏记账本。` : ''}
+${project?.bible?.rulebook ? `- 规则账本：本章必须至少声明一条 ruleOps 或 stateDelta。若本章确实不触碰任何规则状态，也必须写一条 change 为 "0" 的 stateDelta 并说明原因（表示“本章不动账”），不能留空数组——留空会被视为漏记账本。
+- 拒收票/人时，只有本夜配额确实用尽（已办到第三笔、第四张票起）才能引用「第四笔」规则；否则写「不认」，不得把第二张递上柜台的票写成第四笔。` : ''}
 
 ${contextBlock}
 
@@ -500,6 +514,9 @@ ${project?.bible?.rulebook ? `
 【规则操作（本章真正触及规则时才填，1–3 条；不触及就留空数组）】
 - ruleOps：op 必须引用规则系统 terms 里的操作名；写清 rule / op / target / cost / state。
 - op 必须严格匹配 term.definition：查资料/翻账本/看公共库不是「读」（读=用仪器或手感提取暗纹并上传，代价是私密-1）；签合同/口头承诺/递话不是「保」（保=用窑口信用为器物背书）。没有真正触及时留空数组，不要为了写"调查/谈判"就挂一个 op。
+- **不许发明操作**：剧情里出现规则卡没定义的动作（如「抵债」「索命」「抢」）时，不要把它写成 ruleOps；只登记 terms 里已有的操作名。
+- **逐项对齐**：term.effects 里每个固定数值变化都必须在 stateDelta 里写出来（如 op=认 的 effects 是 愿线+1、执念+1，stateDelta 两项都要写 +1），不能只登记其中一个。
+- **例外分支不算操作**：如果剧情走的是 term.exception（规则卡写明「无效/落空/反噬」）或这次操作没有成功，就不要登记这条 op：ruleOps 里不写它，stateDelta 相关状态写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；需要追踪的例外代价写进 openQuestions 请作者确认。
 - stateDelta：只写本章实际改变的状态，key 必须来自规则系统的 state；没有变化就留空。
 - stateDelta 必须和 beats 里实际付出的代价一致：beat 写“不付/不扣/没有减少/例外不适用”，就不能在 stateDelta 扣；beat 写“付一年/掉一层/少一格”，就必须有对应变化。不能一边写“不付代价”一边在 stateDelta 扣数。
 - mustAvoid 也必须和 stateDelta/ruleOps 一致：stateDelta 扣了某状态，就不能把该扣减写进 mustAvoid；mustAvoid 写“某状态仍为 X/不变”，stateDelta 就不能改它。
@@ -550,7 +567,16 @@ ${ruleRepairBlock}
 
 /* ---------------- 5. 正文 ---------------- */
 
+const povContract = (pov) => ({
+  first: ['第一人称', '全篇使用“我”，叙述者只能知道、看到、听到其视角内的信息。'],
+  'third-limited': ['第三人称限知', '每章锁定一个 POV 人物的感官与认知，不越界写他人内心。'],
+  'third-omniscient': ['第三人称全知', '可进入多人内心，但每次切换需有明确段落分隔。'],
+  dual: ['双视角交替', '按章或按节交替两位主角视角，切换处必须标注时间锚点。'],
+}[pov] || ['第三人称限知', '每章锁定一个 POV 人物的感官与认知，不越界写他人内心。']);
+
 export function writeMessages({ project, bibleBlock, volumeBlock, outlineBlock, contextBlock, prevTail, fingerprintBlock, templateBlock, extraInstruction, targetWords, goldenThree = false, styleBlock = '', antiAiBlock = '' }) {
+  const povId = project?.pov || 'third-limited';
+  const [povLabel, povRule] = povContract(povId);
   return [
     { role: 'system', content: sys('执笔者') },
     {
@@ -579,11 +605,12 @@ ${extraInstruction ? `【本章特别要求】\n${extraInstruction}\n` : ''}
 5. 不用"心中五味杂陈""说不出话来""不由得"等套话；不解释情绪，用动作与物象。
 6. 目标篇幅 ${targetWords} 字（±15%）；每个 beat 至少 450 字，不要提前收束或跳过 beat。**这是硬约束**：超过目标 1.3 倍会被系统自动压缩（多写的描写会被删掉），低于 0.8 倍会被判长度问题并要求重写；写完请自己核对字数。分自然段，段落之间空一行。
 7. 直接输出正文，不要输出章节标题、不要任何标记、不要 markdown。
-${project?.bible?.rulebook ? `8. 本章大纲若含 ruleOps，必须按声明的操作执行：op=补全就不能写成“破”，op=破就必须写出对应代价；stateDelta 必须在正文里真实发生，不能只在旁白里提一句。**凡 stateDelta 有变化的项，正文必须有一句同时写出「状态名 + 变化后的数值」**（例：“在册当票增至四张”“本夜剩余笔数归零”）；只写“又少了一截”“变了”这类模糊表达会被判为账本未落地。信用/等级类变化必须通过可见的行业界面（行业后台、信用页、掌柜终端）或他人反应让读者看见；禁止用系统弹窗直接报答案（不要写“系统提示：信用降为4级”，改写成“掌柜把平板转过来，信用页上5后面那道杠变成了4”）。手感只能写物理细节（温度、阻力、纹路走向、收刀手感），不能直接给“手不干净/人心/真假/该不该说”的结论；结论必须由角色根据细节推断，或由行业/他人反应确认。
-9. 规则系统里的公理优先于任何临时解释；不得为了本章爽点临时新增规则或让代价凭空消失。` : ''}
+${project?.bible?.rulebook ? `8. 本章大纲若含 ruleOps，必须按声明的操作执行：op=补全就不能写成“破”，op=破就必须写出对应代价；stateDelta 必须在正文里真实发生，不能只在旁白里提一句。**凡 stateDelta 有变化的项，正文必须有一句同时写出「状态名 + 变化后的数值」**（例：“在册当票增至四张”“本夜剩余笔数归零”）；只写“又少了一截”“变了”这类模糊表达会被判为账本未落地。信用/等级类变化必须通过可见的行业界面（行业后台、信用页、掌柜终端）或他人反应让读者看见；禁止用系统弹窗直接报答案（不要写“系统提示：信用降为4级”，改写成“掌柜把平板转过来，信用页上5后面那道杠变成了4”）。手感只能写物理细节（温度、阻力、纹路走向、收刀手感），不能直接给“手不干净/人心/真假/该不该说”的结论；结论必须由角色根据细节推断，或由行业/他人反应确认。状态落地要落在人物的视角里：让人物自己数、自己翻账/册/牌，或从别人嘴里听到，不要用叙述者旁白整句念账本，也不要直接写规则系统的术语。大纲给状态标了「表现词」的，用那些具体征兆写（如咳得轻了、药不苦了），不必强行报数字。
+9. 规则系统里的公理优先于任何临时解释；不得为了本章爽点临时新增规则或让代价凭空消失。另外，大纲里的「留问：」「主题动作：」「出章钩子：」是给你看的写作提示，禁止把这些字样或标签写进正文；结尾用画面收，不要加解释或总结。` : `8. 大纲里的「留问：」「主题动作：」「出章钩子：」是给你看的写作提示，禁止把这些字样或标签写进正文；结尾用画面收，不要加解释或总结。`}
 ${project?.craftCards?.length ? `10. 上下文若提供参考技法卡，只借鉴结构、节奏和观点，禁止照搬原句或连续复用同一桥段。` : ''}
 ${project?.bible?.themeCard ? `11. 本章必须按 themeMove 执行：让主角在选择和代价里测试“谎言”，不要用角色台词直接讲主题；母题要出现并发生变化。` : ''}
 ${outlineBlock && outlineBlock.includes('必须命中') ? `12. 大纲里的「必须命中（正则硬契约）」必须原样连续出现一次：不能在两句话之间插入动作、标点或换行；动作只能放在完整台词前后。写完后逐字核对一遍。` : ''}
+13. 叙述视角是硬约束：${povLabel}。${povRule}${povId === 'third-limited' ? '禁止用“我/我们”作叙述者（人物对话中的自称不算）。' : ''}
 ${styleBlock ? `${styleBlock}
 ` : ''}${antiAiBlock ? `${antiAiBlock}
 ` : ''}
@@ -601,6 +628,8 @@ ${goldenThree && (project.chapterN || 0) <= 3 ? `
 }
 
 export function continueMessages({ project, lastText, outlineBlock, contextBlock, templateBlock, targetWords }) {
+  const povId = project?.pov || 'third-limited';
+  const [povLabel, povRule] = povContract(povId);
   return [
     { role: 'system', content: sys('执笔者') },
     {
@@ -617,6 +646,7 @@ ${contextBlock}
 ${lastText}
 
 要求：
+- 保持本章叙述视角：${povLabel}。${povRule}${povId === 'third-limited' ? '禁止用“我/我们”作叙述者（人物对话中的自称不算）。' : ''}
 - 从上一句的情绪与动作直接接续，不要重新开场、不要重复已有情节。
 - 按剩余 beat 推进；若 beat 已走完，则写出章钩子作为收束。
 - 目标再写 ${targetWords} 字左右。
@@ -766,7 +796,7 @@ export function repairMessages({ project, chapter, text, issues, flags = [], bib
   const issueText = issues.map((it, i) =>
     `${i + 1}. 原文片段：「${it.quote}」\n   问题：${it.why || ''}\n   改法：${it.fix || ''}`).join('\n\n');
   const flagText = flags.length
-    ? `\n【确定性检查未通过（属于“缺失/没落地”，优先用 inserts 补写）】\n${flags.map((f, i) => `${i + 1}. ${f.detail || f.type}`).join('\n')}\n`
+    ? `\n【确定性检查未通过（“缺失/没落地”的用 inserts 补写；“脚手架文字”用 replacements 删掉）】\n${flags.map((f, i) => `${i + 1}. ${f.detail || f.type}`).join('\n')}\n`
     : '';
   return [
     { role: 'system', content: sys('定点修订者。只改审校指出的片段或补必要的一小段，不改事实、不改人物关系、不扩写整章。') },

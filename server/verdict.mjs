@@ -111,7 +111,7 @@ export function decideVerdict({
   if (blockingRules.length) polishReasons.push(`阻断规则：${blockingRules.map((r) => r.name).join('、')}`);
   if (composite != null && composite < acceptScore) polishReasons.push(`综合分 ${composite} 低于 ${acceptScore}`);
   const fixableFlags = (flags || []).filter((f) =>
-    ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'narrative', 'rule'].includes(f.type));
+    ['state_not_shown', 'state_number_missing', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'narrative', 'rule', 'scaffold_leak'].includes(f.type));
   if (fixableFlags.length) polishReasons.push(`确定性告警 ${fixableFlags.length} 条可补写`);
   if (polishReasons.length) {
     return {

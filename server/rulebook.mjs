@@ -302,6 +302,48 @@ function parseDeclaredMap(model, deltas = []) {
 
 /* ---------------- 操作推演 ---------------- */
 
+const NEG_WORD = '(?:不付|不扣|不减|不变|不消耗|免去|无需|不用付|没有减少)';
+
+/** op 的 state/cost 文案是否把这个状态写成「不变/不付/不扣」 */
+function deniesState(st, opText = '') {
+  const aliases = [
+    st.key,
+    st.label,
+    String(st.label || '').replace(/剩余|总|数量|数|状态|值/g, '').trim(),
+  ].filter(Boolean);
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return aliases.some((alias) => {
+    const a = esc(alias);
+    return new RegExp(`(?:${NEG_WORD})[^。；，\\n]{0,12}${a}|${a}[^。；，\\n]{0,12}(?:${NEG_WORD})`).test(opText);
+  });
+}
+
+/**
+ * 这条 ruleOps 是否「没有真正生效」，返回可直接展示的原因；正常生效返回空串。
+ * 用于大纲重建：这类操作允许直接删掉（而不是硬改成主分支效果）。
+ * - 操作名不在规则卡 terms 里（剧情事件没有对应的规则操作）；
+ * - state/cost 写明走例外分支、无效、落空（例：「愿主已死，认愿无效」）；
+ * - 把该操作的全部固定效果都写成「不变/不付/不扣」。
+ */
+export function voidOpReason(project, op = {}) {
+  const model = buildRuleModel(project);
+  if (!model) return '';
+  const name = String(op.op || '').trim();
+  const term = model.terms.find((t) => t.name === name)
+    || model.terms.find((t) => t.name && String(op.rule || '').includes(t.name));
+  if (!term) return name ? `操作「${name}」不在规则卡的操作里` : '规则操作缺少 op';
+  const text = `${op.state || ''} ${op.cost || ''}`;
+  if (/(例外|无效|未生效|不生效|没生效|落空)/.test(text)) return `操作「${term.name}」写明走例外分支或没有生效`;
+  const fixed = (term.effects || []).filter((e) => !e.dynamic && Number(e.delta));
+  if (fixed.length && fixed.every((e) => {
+    const st = model.byKey.get(e.key);
+    return st && deniesState(st, text);
+  })) {
+    return `操作「${term.name}」的固定效果全被写成不变/不付`;
+  }
+  return '';
+}
+
 function applyOps(model, state, ops = [], declared = new Map()) {
   const next = { ...state };
   const applied = [];
@@ -445,14 +487,7 @@ export function validateOutlineRuleMath(project, chapter, { memory, prior: prior
       }
       // op 的 state/cost 文案不能和规则卡 effects 打架：如 effects=years -1，却写「years 不变」
       if (!e.dynamic && Number(e.delta)) {
-        const opText = `${op.state || ''} ${op.cost || ''}`;
-        const aliases = [st.key, st.label, String(st.label || '').replace(/剩余|总|数量|数|状态|值/g, '').trim()].filter(Boolean);
-        const negWord = '(?:不付|不扣|不减|不变|不消耗|免去|无需|不用付|没有减少)';
-        const hitNeg = aliases.some((alias) => {
-          const re = new RegExp(`(?:${negWord})[^。；，\\n]{0,12}${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^。；，\\n]{0,12}(?:${negWord})`);
-          return re.test(opText);
-        });
-        if (hitNeg) {
+        if (deniesState(st, `${op.state || ''} ${op.cost || ''}`)) {
           issues.push(issue('error', 'outline.ruleOps',
             `操作「${op.op}」的规则效果是「${st.label}」${e.delta > 0 ? '+' : ''}${e.delta}，但大纲写成「不变/不付/不扣」；代价不能换到别的状态或凭空消失`));
         }
@@ -603,6 +638,8 @@ export function validateOutlineNarrative(project, chapter, { prior: priorOverrid
       st.label,
       String(st.label || '').replace(/^.*?(?=(剩余|数量|总数|层数|段数|标记数|积分|倒计时))/, ''),
       String(st.label || '').replace(/(剩余|层数|数量|标记数|段数|积分|倒计时)$/g, ''),
+      // 去掉结尾的量词类字：「认得的亲人数」在正文里常写作「认得的亲人还剩五位」
+      String(st.label || '').replace(/[数量值度]$/, ''),
     ].filter((x) => x && String(x).length >= 2))];
     for (const { where, text } of texts) {
       let hit = false;
@@ -621,12 +658,20 @@ export function validateOutlineNarrative(project, chapter, { prior: priorOverrid
         if (idx < 0) continue;
         // 只在“状态别名所在的小句”里找数字，避免把同段里别的名词（如“灯剩一格”）
         // 误算到当前状态（如“记忆年数”）。跨小句的数字宁可漏报，也不能误拦写作。
-        const stops = ['，', '。', '；', ';', '！', '？', '\n', '—', '：', ':'];
+        // 「、」也算小句边界：模型常把多个状态并列写成「a 1→2、b 6→5、c 3→4」，
+        // 不切开的话后两个状态会被拿去和第一个状态的数字比，整章大纲被误判不合格。
+        const stops = ['，', '。', '；', ';', '！', '？', '\n', '—', '：', ':', '、', '/'];
         const clauseStart = Math.max(...stops.map((p) => text.lastIndexOf(p, idx))) + 1;
         const nextStops = stops.map((p) => text.indexOf(p, idx + alias.length)).filter((x) => x >= 0);
         const clauseEnd = nextStops.length ? Math.min(...nextStops) : text.length;
-        const win = text.slice(clauseStart, clauseEnd);
-        const arrow = win.match(new RegExp(`([${NA_NUM}]+)\s*(?:→|->|变成|变为|降到|升到|剩到|到)\s*([${NA_NUM}]+)`));
+        // 数字可能紧跟在别名后面（「kinKnown 6→5」），也可能在别名前面（「还剩 5 位亲人」）：
+        // 两边都找，取离别名最近的那一个
+        const arrowRe = new RegExp(`([${NA_NUM}]+)\\s*(?:→|->|变成|变为|降到|升到|剩到|到)\\s*([${NA_NUM}]+)`, 'g');
+        const afterText = text.slice(idx + alias.length, clauseEnd);
+        const beforeText = text.slice(clauseStart, idx);
+        const afterArrows = [...afterText.matchAll(arrowRe)];
+        const beforeArrows = [...beforeText.matchAll(arrowRe)];
+        const arrow = afterArrows[0] || beforeArrows.at(-1);
         if (arrow) {
           hit = true;
           const before = parseCnNumber(arrow[1]);
@@ -638,7 +683,8 @@ export function validateOutlineNarrative(project, chapter, { prior: priorOverrid
             add(where, st.key, `叙事数字「${arrow[1]}→${arrow[2]}」与写后账本「${st.label}=${next[st.key]}」不一致`);
           }
         }
-        const rem = win.match(/(?:还剩|只剩|还有|余下|剩下?)\s*(?:这|那)?\s*([0-9零〇一二三四五六七八九十百千万两半]+)/);
+        const remRe = new RegExp(`(?:还剩|只剩|还有|余下|剩下?)\\s*(?:这|那)?\\s*([${NA_NUM}]+)`, 'g');
+        const rem = [...beforeText.matchAll(remRe)].at(-1) || [...afterText.matchAll(remRe)][0];
         if (rem) {
           hit = true;
           const val = parseCnNumber(rem[1]);
@@ -872,9 +918,13 @@ export function validateRulebook(project, { strict = false } = {}) {
     seenTerms.add(name);
     if (!t.definition) issues.push(issue('warning', `rulebook.terms.${name}`, `操作「${name}」缺少定义`));
     if (!t.cost) issues.push(issue('warning', `rulebook.terms.${name}`, `操作「${name}」缺少代价`));
-    const mt = model?.terms.find((x) => x.name === name);
-    for (const e of mt?.effects || []) {
-      if (!model.byKey.has(e.key)) issues.push(issue('error', `rulebook.terms.${name}`, `操作「${name}」的效果引用了不存在的状态「${e.key}」`));
+    // 必须查原始 effects：buildRuleModel 会把解析不到状态的 effect 直接丢掉，
+    // 查模型里的 effects 永远发现不了“引用了不存在的状态”（模型把 key 写错时这条效果会静默失效）
+    for (const e of t.effects || []) {
+      const key = String(e?.key || '').trim();
+      if (key && !resolveState(model, key)) {
+        issues.push(issue('error', `rulebook.terms.${name}`, `操作「${name}」的效果引用了不存在的状态「${key}」`));
+      }
     }
   }
 

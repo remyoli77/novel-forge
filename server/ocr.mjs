@@ -6,11 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DATA } from './store.mjs';
+import { DATA, ROOT } from './store.mjs';
 import { uid } from './util.mjs';
 
 const execFileAsync = promisify(execFile);
-const SCRIPT = path.join(DATA, '..', 'scripts', 'ocr.ps1');
+// 脚本跟着程序目录走，不能跟着数据目录：自定义 NOVEL_DATA_DIR 时，数据目录的上级并不是程序目录
+const SCRIPT = path.join(ROOT, 'scripts', 'ocr.ps1');
 const TMP_DIR = path.join(DATA, 'tmp');
 
 function normalize(text = '') {
@@ -55,6 +56,13 @@ export async function ocrDataUrl(dataUrl) {
       throw new Error('没有识别到文字；请确认截图清晰、包含文本');
     }
     return { text, chars: text.replace(/\s/g, '').length };
+  } catch (e) {
+    // PowerShell 的 stderr 是本机代码页，直接透传会是一串乱码；只取第一行有内容的提示
+    if (e?.code === 'ENOENT' || /没有识别到文字/.test(e.message)) throw e;
+    const detail = String(e?.stderr || e?.stdout || '')
+      .split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+    const err = new Error(`截图识别失败：${e?.killed ? '识别超时（45 秒）' : `Windows OCR 脚本没有正常结束${detail ? `（${detail.slice(0, 120)}）` : ''}`}`);
+    throw err;
   } finally {
     try { fs.unlinkSync(img); } catch {}
     try { fs.unlinkSync(out); } catch {}

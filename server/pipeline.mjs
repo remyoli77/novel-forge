@@ -10,6 +10,8 @@ import { validateOutlineContinuity } from './continuity.mjs';
 class PauseSignal extends Error { constructor() { super('__paused__'); } }
 class CancelSignal extends Error { constructor() { super('__cancelled__'); } }
 class AutoStopError extends Error { constructor(reason) { super(reason); this.name = 'AutoStopError'; } }
+/** 需要人处理（规则冲突修不好、前文账本越界等）：任务转为「暂停」而不是「失败」，修好后点继续从这里接着跑 */
+class HumanNeededError extends Error { constructor(reason) { super(reason); this.name = 'HumanNeededError'; this.humanNeeded = true; } }
 
 const running = new Map(); // jobId -> { pause:false, cancel:false, controller }
 const queue = [];          // jobIds waiting
@@ -254,10 +256,22 @@ export class JobRunner {
           break;
         } catch (e) {
           if (e.name === 'AutoStopError') { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'paused', e.message); }
+          if (e.humanNeeded) {
+            // 步骤保持 failed（恢复时会被重置重跑），任务状态转「暂停」：人修好之后点「继续」即可，从这一步接着跑
+            this.update(jobId, (j) => {
+              j.steps[i].status = 'failed';
+              j.steps[i].error = e.message;
+              j.steps[i].endedAt = nowISO();
+            });
+            this.emit('job_log', { projectId, jobId, level: 'warn', message: `需要人工处理：${e.message}` });
+            await this.flushDeferred(jobId);
+            return this.finish(projectId, jobId, 'paused', e.message);
+          }
           if (e.message === '__paused__') { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'paused'); }
           if (e.message === '__cancelled__') { await this.flushDeferred(jobId); return this.finish(projectId, jobId, 'cancelled'); }
           lastErr = e;
           this.emit('job_log', { projectId, jobId, level: 'warn', message: `步骤「${step.label}」失败（第${attempt + 1}次）：${e.message}` });
+          if (e.noRetry) break;
           if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
         }
       }
@@ -417,7 +431,7 @@ export class JobRunner {
           if (errors.length) {
             const repaired = await A.regenerateOutlineForRuleConflict(check, n, { maxAttempts: 2 });
             if (!repaired.fixed) {
-              throw new Error(`第${n}章大纲规则冲突，已自动重建 ${repaired.attempts} 次仍未通过：${formatRuleIssues(repaired.issues || errors)}。请到大纲页点「一键按规则重建大纲」或手工修正。`);
+              throw new HumanNeededError(`第${n}章大纲规则冲突，已自动重建 ${repaired.attempts} 次仍未通过：${formatRuleIssues(repaired.issues || errors)}。请到大纲页点「一键按规则重建大纲」或手工修正，然后点任务上的「继续」。`);
             }
             r.outline = repaired.outline;
             r.cost = (r.cost || 0) + (repaired.cost || 0);
@@ -435,8 +449,28 @@ export class JobRunner {
         const to = Number(step.params.to);
         const ns = [];
         for (let n = from; n <= to; n++) ns.push(n);
-        const r = await A.generateOutlineBatch(projectId, ns, { concurrency: step.params.concurrency || 3 });
-        return { ...r, summary: `第${from}–${to}章大纲完成（并行 ${Math.min(3, ns.length)} 路）` };
+        const concurrency = step.params.concurrency || 3;
+        // 任务被人工恢复（第 2 次及以后）：已通过规则校验的章不再重生成，只补没过的
+        const retryMode = (step.attempt || 0) > 1;
+        let r;
+        try {
+          r = await A.generateOutlineBatch(projectId, ns, { concurrency, skipValid: retryMode });
+        } catch (e) {
+          if (!/^部分章节大纲失败/.test(e.message || '')) throw e;
+          // 部分章节没过规则校验：已通过的保留，只给没过的章再一次机会（不连带重做已通过的）
+          this.emit('job_log', { projectId, jobId, level: 'warn', message: `${e.message}；正在只重做未通过的章节` });
+          try {
+            r = await A.generateOutlineBatch(projectId, ns, { concurrency, skipValid: true });
+            this.emit('job_log', { projectId, jobId, level: 'info', message: '未通过的章节第二次生成已通过' });
+          } catch (retryErr) {
+            if (!/^部分章节大纲失败/.test(retryErr.message || '')) throw retryErr;
+            const err = new HumanNeededError(`${retryErr.message}。已暂停，等待人工处理：请到大纲页修正这几章的大纲（或用「按规则重建大纲」），然后点任务上的「继续」。`);
+            err.noRetry = true;
+            throw err;
+          }
+        }
+        const doneText = `${r.chapters?.length || 0} 章完成${r.reused?.length ? `，${r.reused.length} 章复用已通过的大纲` : ''}`;
+        return { ...r, summary: `第${from}–${to}章大纲：${doneText}` };
       }
       case 'write': {
         checkGate();
@@ -464,9 +498,9 @@ export class JobRunner {
             if (breach) {
               const text = breach.states.map((s) => `${s.label}=${s.value}（下限 ${s.min}）`).join('，');
               if (breach.committed) {
-                throw new Error(`前文已登记账本在第${breach.n}章后越界：${text}。重建第${n}章大纲无效；请到大纲页点「重算规则账本」，再重试本章。`);
+                throw new HumanNeededError(`前文已登记账本在第${breach.n}章后越界：${text}。重建第${n}章大纲无效；请到大纲页点「重算规则账本」，再点任务上的「继续」。`);
               }
-              throw new Error(`第${breach.n}章大纲把账本扣到下限以下：${text}。重建第${n}章大纲无效；请先修第${breach.n}章大纲，再重试本章。`);
+              throw new HumanNeededError(`第${breach.n}章大纲把账本扣到下限以下：${text}。重建第${n}章大纲无效；请先修第${breach.n}章大纲，再点任务上的「继续」。`);
             }
           }
           let allIssues = [...audit.issues, ...(math.issues || [])];
@@ -474,7 +508,7 @@ export class JobRunner {
           if (errors.length) {
             const auto = project.settings?.autoRebuildOutline !== false;
             if (!auto) {
-              throw new Error(`大纲规则冲突：${formatRuleIssues(errors)}。请先修大纲，不要生成正文。`);
+              throw new HumanNeededError(`大纲规则冲突：${formatRuleIssues(errors)}。请先修大纲（修好后点任务上的「继续」再生成本章正文）。`);
             }
             this.emit('job_log', {
               projectId, jobId, level: 'warn',
@@ -487,7 +521,7 @@ export class JobRunner {
             if (!repaired.fixed) {
               const missing = (repaired.issues || []).filter((x) => /不在规则系统的 terms/.test(x.message));
               const hint = missing.length ? ` 规则卡缺少操作定义：${missing.map((x) => x.message).join('；')}；请先在构思页规则卡补充，或手工改用已有操作。` : '';
-              throw new Error(`大纲规则冲突，已自动重建 ${repaired.attempts} 次仍未通过：${formatRuleIssues(repaired.issues || [])}。${hint}请到大纲页点「一键按规则重建大纲」或手工修正。`);
+              throw new HumanNeededError(`大纲规则冲突，已自动重建 ${repaired.attempts} 次仍未通过：${formatRuleIssues(repaired.issues || [])}。${hint}请到大纲页点「一键按规则重建大纲」或手工修正，然后点任务上的「继续」。`);
             }
             this.emit('job_log', {
               projectId, jobId, level: 'info',
@@ -519,7 +553,7 @@ export class JobRunner {
             outlineRepairCost += repairedNarr.cost || 0;
             saveProject(project);
             if (!repairedNarr.fixed) {
-              throw new Error(`大纲叙事数字与账本冲突，已自动校正 ${repairedNarr.attempts} 次仍未通过：${formatRuleIssues(repairedNarr.issues || narrative.issues)}。请先到大纲页修正。`);
+              throw new HumanNeededError(`大纲叙事数字与账本冲突，已自动校正 ${repairedNarr.attempts} 次仍未通过：${formatRuleIssues(repairedNarr.issues || narrative.issues)}。请先到大纲页修正，然后点任务上的「继续」。`);
             }
             this.emit('job_log', {
               projectId, jobId, level: 'info',
@@ -561,7 +595,7 @@ export class JobRunner {
             if (!repaired.fixed) {
               const text = (repaired.issues || []).slice(0, 3)
                 .map((x) => `[${x.severity || 'high'}] ${x.where || 'outline'}：${x.why || x.message}`).join('；');
-              throw new Error(`大纲逻辑审校未通过，已自动修复 ${repaired.attempts} 次仍未解决：${text}。请到大纲页手工修正后再生成。`);
+              throw new HumanNeededError(`大纲逻辑审校未通过，已自动修复 ${repaired.attempts} 次仍未解决：${text}。请到大纲页手工修正，然后点任务上的「继续」。`);
             }
             this.emit('job_log', {
               projectId, jobId, level: 'info',
@@ -891,7 +925,16 @@ export class JobRunner {
       case 'drift': {
         checkGate();
         const n = step.params.n;
-        const r = await A.driftCheck(project, n);
+        // 主线贴合检测是辅助信号：网络/网关抖动不该把整章判失败（正文和审校已经落盘）。
+        let r;
+        try {
+          r = await A.driftCheck(project, n);
+        } catch (e) {
+          const transient = /fetch failed|terminated|aborted|timeout|ECONNRESET|socket/i.test(String(e.message || ''));
+          if (!transient) throw e;
+          this.emit('job_log', { projectId, jobId, level: 'warn', message: `第${n}章主线贴合检测失败，已跳过：${e.message}` });
+          return { summary: `主线贴合检测跳过：${e.message}`, cost: 0, usage: { prompt: 0, completion: 0 } };
+        }
         const meta = project.chapters.find((c) => c.n === n);
         if (meta && typeof r.score === 'number') {
           meta.drift = { score: r.score, reason: r.reason, fix: r.fix, at: nowISO() };

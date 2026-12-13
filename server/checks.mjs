@@ -1,4 +1,4 @@
-import { countWords, sentences, paragraphs, grams, minhash } from './util.mjs';
+import { countWords, sentences, paragraphs, grams, minhash, SCAFFOLD_LINE_RE } from './util.mjs';
 import { composeTemplate } from './templates.mjs';
 import { analyzeText, compareStyle, rhythmFlags } from './style.mjs';
 import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative } from './rulebook.mjs';
@@ -28,7 +28,11 @@ function numberForms(n) {
   const val = Number(n);
   if (!Number.isFinite(val)) return [];
   const out = new Set([String(val)]);
-  if (Number.isInteger(val) && val >= 0 && val <= 9999) out.add(cnNumber(val));
+  if (Number.isInteger(val) && val >= 0 && val <= 9999) {
+    out.add(cnNumber(val));
+    // 口语里 2 常写“两”（两处/两笔），不能只认“二”
+    if (val === 2) out.add('两');
+  }
   return [...out];
 }
 
@@ -66,13 +70,26 @@ export function runChecks({ project, chapter, text, memory }) {
   // 3. 未登记人名（"某某说/问/道/笑" 中的人名，至少出现 2 次才告警，避免误报）
   const known = new Set((memory.characters || []).map((c) => c.name));
   const found = new Map();
-  const re = /(?:^|[。！？…\n”"』」\s])([\u4e00-\u9fa5]{2,3})(?=说|问|答|道|笑|低声|抬头|点头|摇头)/g;
+  const re = /(?:^|[。！？…，；\n”"』」\s])([\u4e00-\u9fa5]{2,3})(?=说|问|答|道|笑|低声|抬头|点头|摇头)/g;
   let m;
+  // 代词开头的候选（他没说 / 她不答 / 她轻轻道）和动词重叠（想了想道 / 顿了顿）不是人名：
+  // 真实跑测里「他没」出现两次就被报成未登记人物，是这条检查最大的误报源。
+  const notAName = (s) => /^[他她它我你您这那谁哪某]/.test(s) || /[了着过]/.test(s)
+    || /^(轻轻|缓缓|淡淡|微微|悄悄|静静|默默|渐渐|稍稍|纷纷|频频|低低|细细|慢慢|重重|深深|紧紧|冷冷|急急|匆匆|连连|暗暗|怔怔|呆呆|悠悠|幽幽)$/.test(s);
+  const ADVERB_TAIL = /[又再也才便却还就都正仍刚只更已曾]$/;
   while ((m = re.exec(text))) {
-    const name = m[1];
+    let name = m[1];
+    if (notAName(name)) continue;
+    // 「沈九又问」「陈默又笑道」：名字后面跟了个副词再跟说话动词，尾字不是名字的一部分
+    if (name.length === 3) {
+      const trimmed = name.replace(ADVERB_TAIL, '');
+      if (trimmed.length === 2) name = trimmed;
+    }
     found.set(name, (found.get(name) || 0) + 1);
   }
-  const stop = new Set(['他', '她', '它', '我', '你', '众人', '有人', '那人', '这人', '对方', '自己', '大家', '谁', '什么', '怎么', '为何', '忽然', '于是', '然后', '接着', '片刻', '半晌', '一时', '这时', '此时', '那时', '闻言', '见状', '说完', '说完便']);
+  const stop = new Set(['他', '她', '它', '我', '你', '众人', '有人', '那人', '这人', '对方', '自己', '大家', '谁', '什么', '怎么', '为何', '忽然', '于是', '然后', '接着', '片刻', '半晌', '一时', '这时', '此时', '那时', '闻言', '见状', '说完', '说完便',
+    '轻声', '大声', '小声', '冷声', '沉声', '柔声', '笑问', '反问', '追问', '再问', '又问', '又道', '再道', '良久', '许久', '少顷', '片刻后',
+    '身后', '背后', '身旁', '一旁', '门口', '门外', '窗外', '屋外', '屋里', '屋内', '房中', '厅中', '殿内', '殿外', '街上', '街边', '巷口', '营中', '军中', '帐中', '床上', '床边', '榻上', '船头', '城头', '高处', '暗处', '人群']);
   const unknown = [...found.entries()]
     .filter(([name, count]) => count >= 2 && !known.has(name) && !stop.has(name))
     .map(([name]) => name);
@@ -316,7 +333,7 @@ export function runChecks({ project, chapter, text, memory }) {
     }
   }
 
-  // 9.9 规则代价落地：stateDelta 有非零变化时，正文必须出现对应状态（或其双字词），
+  // 9.9 规则代价落地：stateDelta 有非零变化时，正文必须出现对应状态（或其双字词 / 规则卡给的表现词），
   // 且账本能算出变化后数值时，正文必须有一句把「状态 + 变化后的数字」写在一起。
   // 只出现状态名、数字却写错（如账本 4 张写成“四张加旧票”）以前抓不到。
   const deltas = Array.isArray(chapter.outline?.stateDelta) ? chapter.outline.stateDelta : [];
@@ -330,15 +347,21 @@ export function runChecks({ project, chapter, text, memory }) {
     const core = label.replace(/(等级|存续|私密|数量|状态|值|数|总|剩余)/g, '').trim() || label;
     const needles = new Set([label, st.key, core].filter((x) => x && x.length >= 1));
     if (core.length > 2) needles.add(core.slice(-2));
-    const hitNeedle = [...needles].find((x) => x && text.includes(x));
+    // 表现词：抽象状态（如「妹妹病情稳定档」）不该在正文里报名字报数字，出现任一表现词就算落地；
+    // 可数、要对账的状态（当票张数）不配表现词，仍然要求「状态名 + 数字」出现在同一句。
+    const cues = (Array.isArray(st.cues) ? st.cues : []).map((c) => String(c || '').trim()).filter(Boolean);
+    const named = [...needles].some((x) => x && text.includes(x));
+    const hitNeedle = named || cues.find((c) => text.includes(c));
     if (!hitNeedle) {
+      const cueText = cues.length ? `或其表现词（${cues.slice(0, 6).join('、')}）` : '或其关键词';
       flags.push({
         type: 'state_not_shown', severity: 'high',
-        detail: `大纲声明「${label}」变化 ${change}，但正文没有出现「${label}」或其关键词；规则代价没有落地`,
+        detail: `大纲声明「${label}」变化 ${change}，但正文没有出现「${label}」${cueText}；规则代价没有落地`,
       });
       continue;
     }
     // 数字落地：能不能在包含状态词的那一句里同时读到变化后的数值
+    if (!named && cues.length) continue; // 表现词型状态不强制报数
     const expected = nextMap && Object.prototype.hasOwnProperty.call(nextMap, d.key) ? Number(nextMap[d.key]) : null;
     if (expected == null || !Number.isFinite(expected)) continue;
     const forms = numberForms(expected);
@@ -352,6 +375,17 @@ export function runChecks({ project, chapter, text, memory }) {
         evidence: [{ key: d.key, expected, sample: withState.slice(0, 2) }],
       });
     }
+  }
+
+  // 9.92 大纲脚手架漏进正文：「留问：…」「主题动作：…」是提示，不是小说文字。
+  // 生成时已自动删行（writeChapter），这里兜住导入/手改/修复插入带进来的情况。
+  const scaffoldLeaks = String(text).split('\n').filter((line) => SCAFFOLD_LINE_RE.test(line)).map((l) => l.trim().slice(0, 60));
+  if (scaffoldLeaks.length) {
+    flags.push({
+      type: 'scaffold_leak', severity: 'high',
+      detail: `正文里出现 ${scaffoldLeaks.length} 处大纲脚手架文字（${scaffoldLeaks.slice(0, 2).map((s) => `「${s}」`).join('、')}）；「留问/主题动作/出章钩子」这类提示不能出现在小说正文里，应整行删除`,
+      evidence: scaffoldLeaks.slice(0, 4),
+    });
   }
 
   // 9.95 mustAvoid 硬约束：抽取条目里的关键实体/动作，正文出现组合即视为触犯。
@@ -451,6 +485,33 @@ function escapeRegExp(s = '') {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const DQ_CHARS = '"“”「」『』〝〞';
+const SQ_CHARS = "'‘’＇";
+const EVEN_RUN = '…—–-';
+
+/**
+ * 引文核对的宽松分词：审校模型常把正文的 “” 抄成 「」，省略号/破折号长度也不一致。
+ * 每个 token 是一段正则；调用方用 \s* 把它们连起来（顺便容忍换行与排版差异）。
+ */
+function lenientTokens(quote = '') {
+  const chars = [...String(quote || '').replace(/\s+/g, '')];
+  const tokens = [];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    if (DQ_CHARS.includes(c)) { tokens.push(`[${DQ_CHARS}]`); continue; }
+    if (SQ_CHARS.includes(c)) { tokens.push(`[${SQ_CHARS}]`); continue; }
+    if (EVEN_RUN.includes(c)) {
+      let j = i;
+      while (j < chars.length && EVEN_RUN.includes(chars[j])) j++;
+      tokens.push(`[${EVEN_RUN}]+`);
+      i = j - 1;
+      continue;
+    }
+    tokens.push(escapeRegExp(c));
+  }
+  return tokens;
+}
+
 function paragraphAt(text, offset) {
   return String(text).slice(0, Math.max(0, offset)).split(/\n+/).length;
 }
@@ -476,10 +537,17 @@ export function verifyQuote(text, quote) {
   const compact = q.replace(/\s+/g, '');
   if (compact.length >= 8) {
     const re = new RegExp(compact.split('').map(escapeRegExp).join('\\s*'), 'g');
-    const matches = [...t.matchAll(re)];
+    let matches = [...t.matchAll(re)];
+    let match = 'whitespace';
+    if (!matches.length) {
+      // 再放宽：引号样式（“”↔「」）与省略号/破折号长度不算差异
+      const lenient = new RegExp(lenientTokens(q).join('\\s*'), 'g');
+      matches = [...t.matchAll(lenient)];
+      match = 'normalized';
+    }
     if (matches.length) {
       return {
-        verified: true, match: 'whitespace', quote: q, offset: matches[0].index,
+        verified: true, match, quote: q, offset: matches[0].index,
         paragraph: paragraphAt(t, matches[0].index), occurrences: matches.length, unique: matches.length === 1,
       };
     }

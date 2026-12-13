@@ -129,6 +129,17 @@ await test('mustAvoid 写“仍为 X”不能和账本扣减打架', async () =>
   assert(!r.ok && r.issues.some((x) => /mustAvoid|保持 47/.test(x.message)), `mustAvoid 矛盾未被发现：${r.issues.map((x) => x.message).join(' / ')}`);
 });
 
+await test('规则卡：操作效果指向不存在的状态必须报错（不能被建模时静默丢弃）', async () => {
+  const p = makeProject('悬空效果');
+  const dangling = JSON.parse(JSON.stringify(RULEBOOK));
+  dangling.terms[0].effects = [{ key: 'nope_state', delta: -1 }];
+  const bad = rb.validateRulebook({ ...p, bible: { ...p.bible, rulebook: dangling } }, { strict: true });
+  assert(!bad.ok && bad.issues.some((x) => /不存在的状态「nope_state」/.test(x.message)),
+    `悬空效果未报错：${bad.issues.map((x) => x.message).join(' / ') || '（无问题）'}`);
+  const good = rb.validateRulebook({ ...p, bible: { ...p.bible, rulebook: RULEBOOK } });
+  assert(!good.issues.some((x) => /不存在的状态/.test(x.message)), `合法效果被误报：${good.issues.map((x) => x.message).join(' / ')}`);
+});
+
 await test('状态没有可变更操作时只提示规则卡，不阻断大纲', async () => {
   const p = makeProject('孤儿状态');
   // RULEBOOK 里没有能改 privacy 的操作，但大纲声明了 privacy 变化
@@ -178,6 +189,33 @@ await test('叙事审计不把小句里别的“剩一格”误算到记忆年�
   });
   const r = rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
   assert(r.ok, `跨小句“灯剩一格”被误报：${r.issues.map((x) => x.message).join(' / ')}`);
+});
+
+await test('叙事审计：顿号并列多个状态时各算各的，不把后面的状态算到第一个数字上', async () => {
+  const p = makeProject('叙事顿号并列');
+  const build = (state, prior, next) => {
+    store.saveChapter(p.id, {
+      n: 1, title: '第1章', status: 'planned', text: '', versions: [], flags: [],
+      outline: {
+        title: '第1章', purpose: '测试', newEvent: '测试', beats: [],
+        ruleOps: [{ op: '破', target: '旧瓷', cost: '灯暗一格', state }], stateDelta: [],
+        ruleAudit: { prior, next },
+      },
+    });
+    return rb.validateOutlineNarrative(p, store.getChapter(p.id, 1));
+  };
+  const prior = { credit: 4, privacy: 3, years: 47 };
+  const next = { credit: 3, privacy: 2, years: 46 };
+  // 真实模型（DeepSeek）写出来的形状：三个状态用顿号并列，整串没有逗号句号
+  for (const sep of ['、', '，', ' / ']) {
+    const r = build(`credit 4→3${sep}privacy 3→2${sep}years 47→46`, prior, next);
+    assert(r.ok, `分隔符「${sep}」的并列写法被误报：${r.issues.map((x) => x.message).join(' / ')}`);
+  }
+  const bad = build('credit 4→5、privacy 3→2、years 47→46', prior, next);
+  assert(!bad.ok && bad.issues.length === 1 && /行业信用/.test(bad.issues[0].message),
+    `只应报写错的那个状态，实际：${bad.issues.map((x) => x.message).join(' / ') || '（无）'}`);
+  const rem = build('行业信用 4→3，暗纹私密还剩四份', prior, next);
+  assert(!rem.ok && rem.issues.some((x) => /暗纹私密/.test(x.message)), `「还剩四份」与写后账本 2 不一致却没报：${rem.issues.map((x) => x.message).join(' / ')}`);
 });
 
 await test('叙事写“不付记忆年数”但账本扣了一年应被拦截', async () => {
@@ -527,12 +565,35 @@ console.log('\n[7] 命名基因库');
 await test('种子迁移 + 打散采样', async () => {
   const seed = N.ensureNamingSeed();
   assert(seed.total >= 120, `种子总数=${seed.total}`);
+  const pool = N.listNamingItems().filter((x) => (x.affinity?.genres || []).includes('xuanhuan'));
   const sample = N.sampleNamingCards({ genre: 'xuanhuan', platform: 'qidian', count: 5 });
   assert(sample.length === 5, `采样数=${sample.length}`);
   assert(new Set(sample.map((x) => x.id)).size === 5, '采样出现重复卡');
-  assert(sample.some((x) => (x.affinity?.genres || []).includes('xuanhuan')), '题材优先采样没有同题材卡');
+  if (pool.length >= 5) {
+    assert(sample.every((x) => (x.affinity?.genres || []).includes('xuanhuan')),
+      `同题材基因够用时仍混入跨题材：${sample.map((x) => `${x.id}:${(x.affinity?.genres || []).join('/')}`).join(',')}`);
+  } else {
+    assert(sample.some((x) => (x.affinity?.genres || []).includes('xuanhuan')), '题材优先采样没有同题材卡');
+  }
   const stats = N.namingStats();
   assert(stats.total <= 500, `超过上限：${stats.total}`);
+});
+
+await test('跨题材闸门：末世/宫斗卡不能冒充玄幻', async () => {
+  const scifi = N.genreConflict({ title: '当铺不收活人，收影子', tags: ['末世', '当铺', '自我残影'] }, 'xuanhuan');
+  assert(scifi && scifi.genre === 'scifi', `末世未拦截：${JSON.stringify(scifi)}`);
+  const palace = N.genreConflict({ title: '内库账本记着我的空白', tags: ['内库账本', '抹痕'] }, 'xuanhuan');
+  assert(palace && palace.genre === 'palace', `宫斗/内库未拦截：${JSON.stringify(palace)}`);
+  assert(!N.genreConflict({ title: '三更账本第七页', tags: ['玄幻', '账本', '旧事'] }, 'xuanhuan'), '正常玄幻被误杀');
+  assert(!N.genreConflict({ title: '末世当铺', tags: ['末世', '当铺'] }, 'scifi'), '同题材被误杀');
+});
+
+await test('书名可读性：16 字上限、单逗号、拒绝嵌套从句', async () => {
+  assert(N.titleReadable('当铺不收活人，收影子'), '正常短书名被误杀');
+  assert(N.titleReadable('被退婚当天，我捡到了魔尊的崽'), '正常双句被误杀');
+  assert(!N.titleReadable('我替人补全天穹传授，每补一枚被除名账勾一笔寿'), '20+ 字设定堆叠未拦截');
+  assert(!N.titleReadable('我替你抹掉他恨你那年'), '嵌套时间从句未拦截');
+  assert(!N.titleReadable('我靠A，又靠B，还靠C'), '多个逗号未拦截');
 });
 
 await test('命名提示词带入视角与题材约束', async () => {
@@ -542,7 +603,7 @@ await test('命名提示词带入视角与题材约束', async () => {
   })[1].content;
   assert(content.includes('视角=first'), '提示词缺视角');
   assert(content.includes('第一人称'), '提示词缺第一人称约束');
-  assert(content.includes('题材=xuanhuan'), '提示词缺题材约束');
+  assert(content.includes('题材=玄幻'), '提示词缺题材约束');
 });
 
 await test('短剧档提示词带长书名与钩子约束', async () => {
@@ -552,10 +613,11 @@ await test('短剧档提示词带长书名与钩子约束', async () => {
     seeds: [{ id: 's1', theme: '刚当上掌门就被退婚', shape: '身份反差', motifs: ['掌门'], conflict: '退婚对象是魔尊', tone: '短剧' }],
     count: 3,
   })[1].content;
-  assert(content.includes('10–24 字'), '短剧档缺长度约束');
-  assert(content.includes('关系错位') && content.includes('数字钩子'), '短剧档缺钩子类型');
+  assert(content.includes('10–16 字'), '短剧档缺长度约束');
+  assert(content.includes('被X后，我Y') && content.includes('开局X，我Y'), '短剧档缺句式骨架');
   assert(content.includes('无厘头'), '短剧档缺无厘头/搞怪语气');
-  assert(content.includes('我都X了，你跟我说Y'), '短剧档缺句式骨架');
+  assert(content.includes('3 秒内能复述') && content.includes('禁止嵌套从句'), '短剧档缺可读性约束');
+  assert(content.includes('最多一个逗号或冒号'), '短剧档缺标点约束');
 });
 
 await test('抽题提示词只给碎片和组合配方，不给完整旧主题', async () => {
@@ -603,11 +665,11 @@ await test('Mock 生成 3 候选 + 趋势入库', async () => {
   assert(t.total <= 500, `趋势后超上限：${t.total}`);
 });
 
-await test('短剧档候选书名落在 10–24 字且不截断', async () => {
+await test('短剧档候选书名落在 10–16 字且不截断', async () => {
   const r = await N.generateNamingCandidates({ genre: 'xuanhuan', platform: 'fanqie', count: 3, titleStyle: 'shortdrama' });
   assert(r.candidates.length === 3, `候选数=${r.candidates.length}`);
   for (const c of r.candidates) {
-    assert(c.title.length >= 10 && c.title.length <= 24, `短剧书名长度=${c.title.length}：${c.title}`);
+    assert(c.title.length >= 10 && c.title.length <= 16, `短剧书名长度=${c.title.length}：${c.title}`);
     assert(!/^[《「『"“]|[\u300b」』"”]$/.test(c.title), `书名残留引号：${c.title}`);
   }
   assert(r.candidates.some((c) => /我|你/.test(c.title)), '短剧候选缺少第一/第二人称钩子');
@@ -618,6 +680,24 @@ await test('混合档同时给出长短书名', async () => {
   const lens = r.candidates.map((c) => c.title.length);
   assert(lens.some((n) => n >= 10), `混合档缺长书名：${lens.join('/')}`);
   assert(lens.some((n) => n <= 9), `混合档缺古典短书名：${lens.join('/')}`);
+});
+
+await test('旧主题池抽取时过滤跨题材卡', async () => {
+  store.db.prepare('DELETE FROM naming_themes').run();
+  const now = new Date().toISOString();
+  const bad = {
+    id: 'nt_bad_genre', title: '当铺不收活人，收影子',
+    theme: '末世里我在旧当铺收逃命者的自我残影换物资，每收一单破钟多走一格。',
+    premise: '末世当铺收影子换物资。', genre: 'xuanhuan', platform: 'fanqie',
+    titleStyle: 'hybrid', tags: ['末世', '当铺', '自我残影'], status: 'fresh',
+    score: 0.66, createdAt: now, lastUsedAt: '',
+  };
+  store.db.prepare(`INSERT INTO naming_themes (id, genre, platform, title_style, status, score, created_at, last_used_at, data)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    bad.id, bad.genre, bad.platform, bad.titleStyle, bad.status, bad.score, bad.createdAt, '', JSON.stringify(bad),
+  );
+  const picked = N.pickThemeCards({ genre: 'xuanhuan', count: 3 });
+  assert(!picked.some((c) => c.id === bad.id), '跨题材旧卡仍被抽出');
 });
 
 await test('主题池：生成后入库，下一批优先抽未用主题且不重复', async () => {
@@ -1230,6 +1310,28 @@ await test('账本数字落地：状态词与变化后数值必须在同一句�
   assert(!missing.some((f) => f.type === 'state_number_missing'), '未提状态不该再报数字缺失');
 });
 
+await test('中文数字「两」识别为 2：两处/两笔也算数字落地', async () => {
+  const C = await importFile('server/checks.mjs');
+  const p = makeProject('两字数字');
+  p.bible.rulebook.state = [...(p.bible.rulebook.state || []), {
+    key: 'holeCount', label: '账面空洞总数', initial: '1', type: 'number', unit: '处',
+  }];
+  store.saveProject(p);
+  const flags = C.runChecks({
+    project: p,
+    chapter: {
+      n: 1, text: '',
+      outline: {
+        stateDelta: [{ key: 'holeCount', change: '1' }],
+        ruleAudit: { prior: { holeCount: 1 }, next: { holeCount: 2 } },
+      },
+    },
+    text: '柜底那本总账，账面空洞总数一栏从一处记成两处。',
+    memory: store.getMemory(p.id),
+  }).flags;
+  assert(!flags.some((f) => f.type === 'state_number_missing'), `「两处」未被识别：${JSON.stringify(flags)}`);
+});
+
 await test('大纲字数锚定项目计划：模型乱写 3200 会被纠正', async () => {
   const P = await importFile('server/prompts.mjs');
   const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
@@ -1247,6 +1349,7 @@ await test('大纲字数锚定项目计划：模型乱写 3200 会被纠正', as
   assert(/"targetWords": 1400/.test(msg), '大纲 schema 示例未用计划字数');
   assert(/不得自行改成 3200/.test(msg), '缺少禁止改字数的约束');
   assert(/不能留空数组/.test(msg), '缺少账本必须声明的约束');
+  assert(/第四张票起/.test(msg), '缺少配额序号一致性约束（第二张票不能写成第四笔）');
 });
 
 await test('超长压缩：超过 1.3 倍才压，压后必须守住契约与坏度', async () => {
@@ -1280,6 +1383,223 @@ await test('超长压缩：超过 1.3 倍才压，压后必须守住契约与坏
   })[1].content;
   assert(/超过目标 1\.3 倍会被系统自动压缩/.test(msg), '正文提示词缺少超长硬约束');
   assert(/状态名 \+ 变化后的数值/.test(msg), '正文提示词缺少账本数字同句要求');
+  assert(/叙述视角是硬约束/.test(msg) && /第三人称限知/.test(msg), '正文提示词缺少视角硬约束');
+  assert(/禁止用“我\/我们”作叙述者/.test(msg), '第三人称限知未禁止第一人称叙述');
+  const cont = P.continueMessages({
+    project: { chapterN: 1, pov: 'third-limited' },
+    lastText: '上一句。', outlineBlock: '', contextBlock: '', templateBlock: '', targetWords: 600,
+  })[1].content;
+  assert(/保持本章叙述视角/.test(cont) && /禁止用“我\/我们”作叙述者/.test(cont), '续写提示词缺少视角硬约束');
+});
+
+/* ---------------- HTTP 层与 Mock 起名（全接口扫测补的回归） ---------------- */
+const { spawn } = await import('node:child_process');
+
+/** 另起一个干净的测试服务：独立数据目录/库/密钥，默认 Mock，不碰任何真实数据 */
+async function startTestServer() {
+  const port = 4500 + Math.floor(Math.random() * 400);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novel-forge-http-'));
+  const child = spawn(process.execPath, ['server/index.mjs'], {
+    cwd: ROOT,
+    stdio: 'ignore',
+    env: {
+      ...process.env, PORT: String(port), NOVEL_DATA_DIR: dataDir,
+      NOVEL_DB: path.join(dataDir, 'http.db'), NOVEL_SECRETS: path.join(dataDir, 'secrets.json'),
+    },
+  });
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    if (child.exitCode !== null) throw new Error(`测试服务提前退出（端口 ${port}）`);
+    try { if ((await fetch(`${base}/api/health`)).ok) return { child, base, dataDir }; } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  child.kill();
+  throw new Error('测试服务 15 秒内没有就绪');
+}
+// 直接走 http.request：fetch 会把 `//` 这类路径规范化掉，测不到真实请求行
+const rawRequest = (base, method, urlPath, body) => new Promise((resolve, reject) => {
+  const u = new URL(base);
+  const req = http.request({
+    host: u.hostname, port: u.port, method, path: urlPath,
+    headers: body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {},
+  }, (res) => {
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+  });
+  req.on('error', reject);
+  if (body) req.write(body);
+  req.end();
+});
+
+await test('畸形请求路径不再打死服务进程', async () => {
+  const srv = await startTestServer();
+  try {
+    const r = await rawRequest(srv.base, 'GET', '//');
+    assert(r.status === 400, `GET // 应返回 400，实际 ${r.status}`);
+    const bad = await rawRequest(srv.base, 'GET', '/%E0%A4%A');
+    assert(bad.status === 400, `坏转义路径应 400，实际 ${bad.status}`);
+    const h = await rawRequest(srv.base, 'GET', '/api/health');
+    assert(h.status === 200, `之后服务应仍可用，实际 ${h.status}`);
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('大体积中文请求体跨块不乱码（导入与项目包往返）', async () => {
+  const srv = await startTestServer();
+  try {
+    const unit = '夜雨落在当铺的青瓦上，掌柜把第三盏灯挑亮，柜台上多了一张没有署名的当票。';
+    const texts = Array.from({ length: 10 }, (_, i) => unit.repeat(300).slice(0, 10100 + i * 37));
+    const content = texts.map((t, i) => `第${i + 1}章 灯下${i + 1}\n\n${t}\n\n`).join('');
+    assert(Buffer.byteLength(content) > 3 * 64 * 1024, '样本要跨过至少 3 个 64KB 边界');
+    const readAll = async (pid) => Promise.all(texts.map((_, i) => fetch(`${srv.base}/api/projects/${pid}/chapters/${i + 1}`)
+      .then((r) => r.json()).then((d) => d.chapter?.text)));
+    const imp = JSON.parse((await rawRequest(srv.base, 'POST', '/api/import/text',
+      JSON.stringify({ title: '大包测试', content, autoMemory: false }))).text);
+    assert(imp.ok, `导入失败：${imp.error || ''}`);
+    (await readAll(imp.project.id)).forEach((t, i) => assert(t === texts[i],
+      `第${i + 1}章正文与原文不一致（乱码 ${(String(t).match(/\uFFFD/g) || []).length} 个）`));
+    const bundle = JSON.parse((await rawRequest(srv.base, 'GET', `/api/export/bundle/${imp.project.id}`)).text);
+    const imp2 = JSON.parse((await rawRequest(srv.base, 'POST', '/api/import/bundle', JSON.stringify({ bundle }))).text);
+    assert(imp2.ok, `项目包导入失败：${imp2.error || ''}`);
+    (await readAll(imp2.project.id)).forEach((t, i) => assert(t === texts[i], `副本第${i + 1}章正文与原文不一致`));
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('Mock 起名覆盖全部题材，反复抽取不重样', async () => {
+  const { mockJSON } = await importFile('server/mock.mjs');
+  for (const g of Object.keys(N.GENRE_LABELS)) {
+    for (const [style, [lo, hi], minDistinct] of [['classic', [4, 12], 6], ['shortdrama', [10, 16], 9]]) {
+      const titles = new Set();
+      for (let s = 0; s < 40; s++) {
+        const out = mockJSON('naming_instant', { genre: g, platform: 'fanqie', mode: 'full', count: 3, titleStyle: style, extra: { seed: s * 7919 } });
+        for (const c of out.candidates) {
+          titles.add(c.title);
+          assert(c.title.length >= lo && c.title.length <= hi && N.titleReadable(c.title), `${g}/${style}「${c.title}」不合书名规则`);
+          assert(!N.genreConflict(c, g), `${g} 抽到了其他题材的卡「${c.title}」`);
+          assert(c.premise.length >= 8 && c.theme.length >= 6, `「${c.title}」缺设定或主题`);
+        }
+      }
+      assert(titles.size >= minDistinct, `${g}/${style} 只有 ${titles.size} 种书名，换几批就重样`);
+    }
+  }
+  const th = mockJSON('theme_instant', { theme: '守着全城最后一家当铺的年轻人，每收一件当品就老一岁', genre: 'xuanhuan', titleStyle: 'shortdrama' });
+  assert(th.title && th.premise && th.anchors?.length >= 2, 'Mock 随机主题缺书名/设定/核心词');
+});
+
+await test('起名结果带淘汰审计，候选不足时说明被哪条规则筛掉', async () => {
+  const r = await N.generateNamingCandidates({ genre: 'urban', platform: 'fanqie', pov: 'third-limited', count: 3, titleStyle: 'shortdrama', recent: [] });
+  assert(r.candidates.length === 3, `Mock 起名应给 3 个候选，实际 ${r.candidates.length}：${r.warning}`);
+  assert(r.audit && Number.isInteger(r.audit.raw), '起名结果缺 audit');
+  const src = fs.readFileSync(path.join(ROOT, 'server/naming.mjs'), 'utf8');
+  assert(/function rejectSummary/.test(src) && /audit\.premise \+= 1/.test(src), '缺淘汰原因统计');
+  const ocr = fs.readFileSync(path.join(ROOT, 'server/ocr.mjs'), 'utf8');
+  assert(/path\.join\(ROOT, 'scripts', 'ocr\.ps1'\)/.test(ocr), 'OCR 脚本路径应跟程序目录而不是数据目录');
+});
+
+console.log('\n[12] 第二轮真实跑测修复');
+
+await test('未登记人名：代词/副词/动词重叠不再被当成人名', async () => {
+  const C = await importFile('server/checks.mjs');
+  const p = makeProject('人名误报');
+  const mk = (text) => C.runChecks({ project: p, chapter: { n: 1, outline: {} }, text, memory: store.getMemory(p.id) }).flags;
+  const noise = '他没说验出什么。他没问。她不答。他想了想道：“走吧。”她轻轻说：“好。”他笑了笑，没接话。';
+  const f1 = mk(noise);
+  assert(!f1.some((f) => f.type === 'cast'), `代词/副词被误报成人名：${JSON.stringify(f1.filter((f) => f.type === 'cast'))}`);
+  const real = '沈九说：“货在里头。”沈九又问了一句。';
+  const f2 = mk(real);
+  assert(f2.some((f) => f.type === 'cast' && /沈九/.test(f.detail)), `未登记人名「沈九」漏报：${JSON.stringify(f2)}`);
+});
+
+await test('状态落地支持规则卡表现词：抽象状态不必报账本术语', async () => {
+  const C = await importFile('server/checks.mjs');
+  const p = makeProject('表现词落地');
+  p.bible.rulebook.state.push({ key: 'sisterHealth', label: '妹妹病情稳定档', initial: '2', type: 'number', unit: '档', min: 0, notes: '押一件增一档', cues: ['药', '咳', '脸色'] });
+  store.saveProject(p);
+  const mk = (text) => C.runChecks({
+    project: p,
+    chapter: { n: 1, outline: { stateDelta: [{ key: 'sisterHealth', change: '1' }], ruleAudit: { prior: { sisterHealth: 3 }, next: { sisterHealth: 4 } } } },
+    text, memory: store.getMemory(p.id),
+  }).flags;
+  const ok = mk('陈宁捧着药碗，喝到第三口，说今天不苦。');
+  assert(!ok.some((f) => ['state_not_shown', 'state_number_missing'].includes(f.type)), `表现词落地被误报：${JSON.stringify(ok)}`);
+  const missing = mk('陈宁坐在床边，看着灶火发呆。');
+  assert(missing.some((f) => f.type === 'state_not_shown'), `连表现词都没有时应报未落地：${JSON.stringify(missing)}`);
+  p.bible.rulebook.state.find((s) => s.key === 'sisterHealth').cues = [];
+  store.saveProject(p);
+  const count = C.runChecks({
+    project: p,
+    chapter: { n: 1, outline: { stateDelta: [{ key: 'credit', change: '-1' }], ruleAudit: { prior: { credit: 5 }, next: { credit: 4 } } } },
+    text: '林砚破了这一笔。行业信用又低了一截。', memory: store.getMemory(p.id),
+  }).flags;
+  assert(count.some((f) => f.type === 'state_number_missing'), '没配表现词的可数状态仍应要求同句报数');
+  // 模型会给所有状态乱填 cues（真实跑测把操作名当表现词），可数状态的 cues 必须在归一化时丢掉
+  const { normalizeRulebook } = await importFile('server/util.mjs');
+  const dropped = normalizeRulebook({ state: [{ key: 'tickets', label: '当票张数', initial: '0', type: 'number', unit: '张', cues: ['当票', '票'] }] });
+  assert(dropped.state[0].cues.length === 0, `可数状态的 cues 应被丢弃：${JSON.stringify(dropped.state[0].cues)}`);
+  const kept = normalizeRulebook({ state: [{ key: 'trust', label: '信任度', initial: '3', type: 'number', unit: '度', cues: ['眼神', '沉默'] }] });
+  assert(kept.state[0].cues.length === 2, '程度类状态的 cues 应保留');
+});
+
+await test('审校引文核对：引号样式与省略号长度不算差异', async () => {
+  const C = await importFile('server/checks.mjs');
+  const text = '陈默回过头，问那老妇：“我祖母——姓什么？”老妇张着嘴，没答上来。';
+  const a = C.verifyQuote(text, '回过头，问那老妇：「我祖母——姓什么？」');
+  assert(a.verified && a.match === 'normalized', `「」应能对上 “”：${JSON.stringify(a)}`);
+  const b = C.verifyQuote(text, '老妇张着嘴，没答上来。');
+  assert(b.verified && b.match === 'exact', '逐字引文应精确命中');
+  const c = C.verifyQuote(text, '老妇摇摇头，什么也没说。');
+  assert(!c.verified, '不存在的引文不应核验通过');
+  const t2 = '他停在那里，很久没有说话……随后把灯吹熄了。';
+  const d = C.verifyQuote(t2, '他停在那里，很久没有说话…随后把灯吹熄了。');
+  assert(d.verified, '省略号「……」与「…」应视为同一处');
+});
+
+await test('大纲脚手架文字：判违规、阻断硬契约、生成时整行删除', async () => {
+  const C = await importFile('server/checks.mjs');
+  const { stripScaffoldLines, SCAFFOLD_LINE_RE } = await importFile('server/util.mjs');
+  const { FLAG_RULE, evaluateDeterministicRules, resolveReviewRules } = await importFile('server/rules.mjs');
+  const p = makeProject('脚手架泄漏');
+  const text = '陈宁喝完药，把碗递回来。“哥，吹灯吧。”\n留问：他停住，是因为忘了，还是因为不敢数下去？\n黑暗里，他听见妹妹翻身。';
+  const flags = C.runChecks({ project: p, chapter: { n: 1, outline: {} }, text, memory: store.getMemory(p.id) }).flags;
+  assert(flags.some((f) => f.type === 'scaffold_leak' && f.severity === 'high'), `脚手架文字未报：${JSON.stringify(flags)}`);
+  assert(FLAG_RULE.scaffold_leak === 'contract', '脚手架泄漏应归到硬契约');
+  assert(FLAG_RULE.state_number_missing === 'narrative', 'state_number_missing 应归到叙事数字（此前漏映射）');
+  const ev = evaluateDeterministicRules({ rules: resolveReviewRules(p), flags, styleIssues: [] });
+  const contract = ev.results.find((r) => r.id === 'contract');
+  assert(contract && contract.blocking, '脚手架泄漏应阻断硬契约');
+  const stripped = stripScaffoldLines(text);
+  assert(stripped.removed.length === 1 && !stripped.text.includes('留问'), `生成时应自动删行：${JSON.stringify(stripped)}`);
+  assert(stripped.text.includes('陈宁喝完药') && stripped.text.includes('黑暗里'), '删行不应伤到相邻正文');
+  assert(!SCAFFOLD_LINE_RE.test('“留问？”他问。'), '对话里的「留问」不应误判');
+});
+
+await test('例外分支与未知操作：允许在大纲重建时删掉操作', async () => {
+  const p = makeProject('例外分支');
+  p.bible.rulebook.terms.push({ name: '认', definition: '认下一愿', cost: '债增一笔', exception: '愿主已死则无效', effects: [{ key: 'debtLines', delta: 1 }, { key: 'obsession', delta: 1 }] });
+  p.bible.rulebook.state.push({ key: 'debtLines', label: '愿线', initial: '0', type: 'number', unit: '条', min: 0 });
+  p.bible.rulebook.state.push({ key: 'obsession', label: '执念', initial: '0', type: 'number', unit: '缕', min: 0 });
+  store.saveProject(p);
+  const eff = (op) => rb.voidOpReason(p, op);
+  assert(/例外/.test(eff({ op: '认', state: '认愿无效，不动账' })), '走例外分支应判为没生效');
+  assert(/不变/.test(eff({ op: '认', state: '愿线不变，执念不变' })), '固定效果全被写成不变应判为没生效');
+  assert(/不在规则卡/.test(eff({ op: '抵债', state: '香火气清零' })), '规则卡没有的操作应判为没生效');
+  assert(!eff({ op: '认', state: 'debtLines 0→1，obsession 0→1', cost: '债增一笔' }), `正常操作不应误判：${eff({ op: '认', state: 'debtLines 0→1，obsession 0→1' })}`);
+});
+
+await test('引文核验不过的模型 high 不再算规则阻断', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  assert(/verified: item\.quoteVerified !== false/.test(src), 'modelHits 未记录引文核验状态');
+  assert(/modelHits\.some\(\(h\) => h\.severity === 'high' && h\.verified\)/.test(src), '未核验的 high 仍在阻断规则');
+});
+
+await test('大纲冲突需人工时任务转暂停，重试只补未通过的章', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/pipeline.mjs'), 'utf8');
+  assert(/class HumanNeededError/.test(src), '缺少 HumanNeededError');
+  assert(/e\.humanNeeded/.test(src) && /'paused', e\.message/.test(src), '需人工的错误未让任务转暂停');
+  assert((src.match(/throw new HumanNeededError\(/g) || []).length >= 6, '仍有需人工的大纲报错被当成普通失败');
+  assert(/skipValid: true/.test(src), '重试未只补未通过的章');
+  const agents = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  assert(/skipValid && hasValidOutline\(n\)/.test(agents), 'generateOutlineBatch 未按 skipValid 跳过已通过的章');
 });
 
 console.log(`

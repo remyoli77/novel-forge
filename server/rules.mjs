@@ -47,7 +47,7 @@ export const DEFAULT_REVIEW_RULES = [
     severity: 'high',
     scope: 'chapter',
     enabled: true,
-    criteria: '大纲声明的 mustRegex / mustInclude / mustAvoid 必须逐条命中或不触犯。',
+    criteria: '大纲声明的 mustRegex / mustInclude / mustAvoid 必须逐条命中或不触犯；正文不得混入大纲脚手架文字（「留问：」「主题动作：」等提示语）。',
   },
   {
     id: 'forbidden',
@@ -271,6 +271,8 @@ export const FLAG_RULE = {
   must_include: 'contract',
   must_avoid: 'contract',
   state_not_shown: 'narrative',
+  state_number_missing: 'narrative',
+  scaffold_leak: 'contract',
   banned: 'forbidden',
   cliche: 'ai_tone',
   style: 'ai_tone',

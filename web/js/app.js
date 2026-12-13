@@ -297,7 +297,7 @@ async function openLibrary() {
           <span class="ci-title">${esc(p.title)}</span>
           ${statusOf(p.bibleReady ? (p.approved ? 'approved' : 'drafted') : 'new')}
           <span class="chip plain">${esc(genreLabel(p.genre))}</span>
-          <span class="tiny muted" style="margin-left:auto">${p.approved}/${p.chapterCount} 章 · ${timeAgo(p.updatedAt)}</span>
+          <span class="tiny muted" style="margin-left:auto">定稿 ${p.approved}/${p.chapterCount} 章 · ${timeAgo(p.updatedAt)}</span>
           <button class="btn tiny ghost" data-rename-project="${p.id}" data-current-title="${esc(p.title)}">改名</button>
           <button class="btn tiny ghost" data-del-project="${p.id}" data-del-name="${esc(p.title)}" style="color:var(--bad)">删除</button>
         </div>
@@ -403,7 +403,7 @@ function openNewProject() {
           <button class="style-chip on" type="button" data-title-style="hybrid">混合偏短剧</button>
           <button class="style-chip" type="button" data-title-style="shortdrama">短剧爆点</button>
         </div>
-        <div class="tiny muted mt">短剧档 10–24 字，关系/反转/数字钩子，可无厘头但要有悬念；混合档约 2 个短剧名 + 1 个古典名。</div>
+        <div class="tiny muted mt">短剧档 10–16 字：一个具体处境 + 一个反差结果，最多一个逗号或冒号，读一遍 3 秒内能复述；古典档 4–12 字；混合档约 2 个短剧名 + 1 个古典名。</div>
       </div>
       <div class="grid-3">
         <div class="field"><label>视角（必选）</label><select class="select" id="np-pov">
@@ -523,6 +523,11 @@ function openNewProject() {
         }
         updateBaseSummary();
       };
+      const GENRE_LABELS = {
+        xuanhuan: '玄幻', xianxia: '仙侠', urban: '都市', scifi: '科幻', suspense: '悬疑',
+        mystery: '推理', history: '历史', palace: '宫斗', farming: '种田', infinite: '无限流',
+        cthulhu: '克苏鲁', romance: '言情',
+      };
       const renderCards = (r, mode) => {
         candidates = Array.isArray(r.candidates) ? r.candidates : [];
         candidateMode = mode;
@@ -530,15 +535,19 @@ function openNewProject() {
         candidatesStale = false;
         if (staleEl) staleEl.style.display = 'none';
         updateBaseSummary();
-        cardsEl.innerHTML = candidates.map((c, i) => `
+        cardsEl.innerHTML = candidates.map((c, i) => {
+          const genreId = c.genre || (c.gene?.affinity?.genres || [])[0] || '';
+          const genreLabel = GENRE_LABELS[genreId] || (genreId && !/^[a-z]+$/.test(genreId) ? genreId : '');
+          return `
           <button class="card flat" data-np-cand="${i}" type="button"
             style="text-align:left;padding:10px;border:1px solid ${i === 0 ? 'var(--accent)' : 'var(--line)'};background:transparent;cursor:pointer">
             <div class="tiny muted">${mode === 'full' ? esc(c.theme || '') : mode === 'title' ? '新书名' : '新设定'}</div>
             <div style="font-weight:600;margin-top:3px">${esc(c.title || '')}</div>
             ${mode !== 'title' ? `<div class="tiny muted mt">${esc(c.premise || '')}</div>` : ''}
             ${c.reason ? `<div class="tiny muted mt">${esc(String(c.reason).slice(0, 60))}</div>` : ''}
-            <div class="row wrap mt" style="gap:4px">${(c.tags || []).map((t) => `<span class="chip tiny">${esc(t)}</span>`).join('')}</div>
-          </button>`).join('');
+            <div class="row wrap mt" style="gap:4px">${genreLabel ? `<span class="chip tiny" style="border-color:var(--accent);color:var(--accent)">${esc(genreLabel)}</span>` : ''}${(c.tags || []).map((t) => `<span class="chip tiny">${esc(t)}</span>`).join('')}</div>
+          </button>`;
+        }).join('');
         panel.style.display = '';
         const themes = r.library?.themes || {};
         libEl.textContent = `碎片 ${r.library?.total ?? '—'}/${r.library?.max ?? 500} · 主题池 ${themes.total ?? 0}（未用 ${themes.fresh ?? 0}） · ${r.fallback ? '本地兜底' : (r.fromPool ? '主题池抽取' : '碎片组合')}`;

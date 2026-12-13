@@ -13,9 +13,9 @@ import { chatJSON } from './llm.mjs';
 import { namingInstantMessages, namingTrendMessages } from './prompts.mjs';
 
 export const NAMING_MAX = 500;
-// 起名单次最多等 90 秒；单次模型调用 55 秒，超预算直接回主题池/本地兜底。
+// 起名单次最多等 90 秒；单次模型调用 75 秒（OpenCode 上长 prompt 偶发 55 秒不够），超预算直接回主题池/本地兜底。
 export const NAMING_BUDGET_MS = Math.max(30000, Number(process.env.NOVEL_NAMING_BUDGET_MS) || 90000);
-const NAMING_CALL_TIMEOUT_MS = Math.max(15000, Math.min(55000, NAMING_BUDGET_MS));
+const NAMING_CALL_TIMEOUT_MS = Math.max(20000, Math.min(75000, NAMING_BUDGET_MS - 10000));
 const NAMING_FULL_TOKENS = 3600;
 const NAMING_FIELD_TOKENS = 3000;
 const CLASSIC_MIN = 100;
@@ -24,8 +24,8 @@ const KINDS = new Set(['theme', 'gene', 'hybrid']);
 const TITLE_STYLES = new Set(['classic', 'hybrid', 'shortdrama']);
 const TITLE_RANGE = {
   classic: [4, 12],
-  hybrid: [4, 24],
-  shortdrama: [10, 24],
+  hybrid: [4, 16],
+  shortdrama: [10, 16],
 };
 
 const titleStyleOf = (value) => (TITLE_STYLES.has(value) ? value : 'hybrid');
@@ -34,9 +34,57 @@ const titleFitsStyle = (title, titleStyle) => {
   return title.length >= min && title.length <= max;
 };
 
+/**
+ * 书名可读性：参考 671 条榜单书名的结构——短、具体、一个钩子。
+ * 拒绝 20+ 字、嵌套时间从句（“他恨你那年”）、多个逗号/分号堆设定。
+ */
+export function titleReadable(title) {
+  const t = String(title || '').trim();
+  if (!t || t.length > 16) return false;
+  const clauseBreaks = (t.match(/[，,：:；;]/g) || []).length;
+  if (clauseBreaks > 1) return false;
+  const marks = (t.match(/[，,：:；;？?！!]/g) || []).length;
+  if (marks > 2) return false;
+  if (/(他|你|我).{0,6}(那年|那夜|那天|那时)/.test(t)) return false;
+  return true;
+}
+
 const clean = (s, max = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 const arr = (v, max = 6) => (Array.isArray(v) ? v : []).map((x) => clean(x, 24)).filter(Boolean).slice(0, max);
 const uniq = (list) => [...new Set(list)];
+
+export const GENRE_LABELS = {
+  xuanhuan: '玄幻', xianxia: '仙侠', urban: '都市', scifi: '科幻', suspense: '悬疑',
+  mystery: '推理', history: '历史', palace: '宫斗', farming: '种田', infinite: '无限流',
+  cthulhu: '克苏鲁', romance: '言情',
+};
+
+// 只收“强标记”：出现就基本可判定跨题材，避免把 都市修仙/玄幻悬疑 这类混血误杀。
+const GENRE_CONFLICT_MARKERS = {
+  scifi: ['末世', '星际', '太空', '机甲', '赛博朋克', '丧尸'],
+  cthulhu: ['克苏鲁', '旧日支配者', '理智值'],
+  infinite: ['无限流', '主神空间', '轮回副本'],
+  palace: ['宫斗', '宅斗', '后宫', '选秀', '争宠', '内库', '圣旨'],
+  farming: ['种田文', '分家', '开荒种地'],
+  urban: ['校园', '职场', '总裁', '豪门'],
+  mystery: ['刑侦', '破案', '推理小说'],
+  history: ['民国', '抗战'],
+};
+
+const genreFamily = (g) => (g === 'suspense' ? 'mystery' : g);
+
+/** 返回跨题材证据（题材 id / 标签 / 命中词）；没有冲突返回 null。 */
+export function genreConflict(card = {}, genre = '') {
+  if (!genre) return null;
+  const text = [card.title, card.theme, card.premise, card.reason, ...(card.tags || [])]
+    .filter(Boolean).join(' ');
+  for (const [g, markers] of Object.entries(GENRE_CONFLICT_MARKERS)) {
+    if (genreFamily(g) === genreFamily(genre)) continue;
+    const marker = markers.find((m) => text.includes(m));
+    if (marker) return { genre: g, label: GENRE_LABELS[g] || g, marker };
+  }
+  return null;
+}
 
 function normText(s) {
   return String(s || '').toLowerCase()
@@ -373,7 +421,7 @@ function weightedPick(pool) {
 }
 
 /**
- * 打散采样：题材/平台只做加权，不做硬过滤；最近用过的降权。
+ * 打散采样：题材优先填满，题材卡不够时才跨题材补位；最近用过的降权。
  * 选卡时尽量让冲突引擎不重复，避免三个候选又是同一件事。
  */
 export function sampleNamingCards({ genre = '', platform = '', count = 3, recentIds = [], recentTitles = [] } = {}) {
@@ -399,32 +447,29 @@ export function sampleNamingCards({ genre = '', platform = '', count = 3, recent
     return { card, w: Math.max(0.01, w) };
   });
   const picked = [];
-  // 题材是上游：先保证至少一张同题材卡，再用加权/跨题材补足。
+  const pickFrom = (source, targetTotal) => {
+    const available = source.filter((x) => !picked.some((p) => p.id === x.card.id));
+    while (picked.length < targetTotal && available.length) {
+      let chosen = null;
+      for (let attempt = 0; attempt < 24 && available.length; attempt++) {
+        const cand = weightedPick(available);
+        if (!cand) break;
+        const conflictText = `${cand.conflict || ''} ${cand.shape || ''}`;
+        const similar = picked.some((p) => tooClose(conflictText, [`${p.conflict || ''} ${p.shape || ''}`], 0.78));
+        if (similar) continue;
+        chosen = cand;
+        break;
+      }
+      if (!chosen && available.length) chosen = weightedPick(available);
+      if (chosen) picked.push(chosen);
+    }
+  };
+  // 题材是上游：同题材卡够用就全部从同题材里抽；不够才用加权跨题材补位。
   if (genre) {
     const genrePool = pool.filter((x) => (x.card.affinity?.genres || []).includes(genre));
-    if (genrePool.length) {
-      const first = weightedPick(genrePool);
-      if (first) {
-        const idx = pool.findIndex((x) => x.card.id === first.id);
-        if (idx >= 0) pool.splice(idx, 1);
-        picked.push(first);
-      }
-    }
+    if (genrePool.length) pickFrom(genrePool, Math.min(count, genrePool.length));
   }
-  for (let i = picked.length; i < count && pool.length; i++) {
-    let chosen = null;
-    for (let attempt = 0; attempt < 24 && pool.length; attempt++) {
-      const cand = weightedPick(pool);
-      if (!cand) break;
-      const conflictText = `${cand.conflict || ''} ${cand.shape || ''}`;
-      const similar = picked.some((p) => tooClose(conflictText, [`${p.conflict || ''} ${p.shape || ''}`], 0.78));
-      if (similar) continue;
-      chosen = cand;
-      break;
-    }
-    if (!chosen && pool.length) chosen = weightedPick(pool);
-    if (chosen) picked.push(chosen);
-  }
+  if (picked.length < count) pickFrom(pool, count);
   return picked;
 }
 
@@ -435,6 +480,7 @@ function safeSeeds(cards) {
     motifs: c.motifs || [],
     tone: c.tone || '',
     tags: c.tags || [],
+    genres: c.affinity?.genres || [],
     kind: c.kind || 'gene',
   }));
 }
@@ -445,7 +491,7 @@ function normalizeCandidate(raw, { mode, current, genre, platform, titleStyle = 
   const theme = clean(raw.theme || current.theme, 80);
   const finalTitle = mode === 'premise' ? clean(current.title, 30) : title;
   const finalPremise = mode === 'title' ? clean(current.premise, 100) : premise;
-  if (mode !== 'premise' && !titleFitsStyle(finalTitle, titleStyle)) return null;
+  if (mode !== 'premise' && (!titleFitsStyle(finalTitle, titleStyle) || !titleReadable(finalTitle))) return null;
   if (mode !== 'title' && finalPremise.length < 8) return null;
   if (!finalTitle || finalTitle.length < 2) return null;
   if (mode === 'full' && (!theme || theme.length < 6)) return null;
@@ -657,10 +703,12 @@ export function pickThemeCards({ count = 3, genre = '', platform = '', titleStyl
   const recentPremises = recent.map((r) => r.premise).filter(Boolean);
   const all = listThemeCards().filter((c) => {
     if (genre && c.genre && c.genre !== genre) return false;
+    if (genre && genreConflict(c, genre)) return false;
     if (platform && c.platform && c.platform !== platform) return false;
     if (titleStyle && c.titleStyle && c.titleStyle !== titleStyle) return false;
     if (tooClose(c.theme, recentThemes, 0.74)) return false;
     if (tooClose(c.title, recentTitles, 0.7)) return false;
+    if (!titleReadable(c.title)) return false;
     if (tooClose(c.premise, recentPremises, 0.6)) return false;
     return true;
   });
@@ -727,6 +775,21 @@ function authError(e) {
   return /401|403|API key|api key|authentication|unauthorized|未配置|鉴权/i.test(String(e?.message || ''));
 }
 
+const newAudit = () => ({ raw: 0, shape: 0, genre: 0, theme: 0, title: 0, premise: 0, batch: 0 });
+
+/** 模型候选被筛掉的原因汇总：既告诉用户“为什么只剩这几个”，也方便排查闸门是否过紧。 */
+function rejectSummary(a) {
+  if (!a || !a.raw) return '';
+  const parts = [];
+  if (a.shape) parts.push(`书名/设定不合风格 ${a.shape}`);
+  if (a.genre) parts.push(`跑到其他题材 ${a.genre}`);
+  if (a.theme) parts.push(`主题与已有卡过近 ${a.theme}`);
+  if (a.title) parts.push(`书名与已有卡过近 ${a.title}`);
+  if (a.premise) parts.push(`设定与已有卡过近 ${a.premise}`);
+  if (a.batch) parts.push(`同批互相过近 ${a.batch}`);
+  return parts.length ? `模型 ${a.raw} 个候选被筛掉：${parts.join('、')}` : '';
+}
+
 
 /** 新建长篇：mode=full 走“碎片组合 → 主题卡池 → 随机抽”；title/premise 只改单个字段。 */
 export async function generateNamingCandidates({
@@ -749,13 +812,21 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
   const usedTitles = [...existingTitles, ...recentList.map((r) => r.title).filter(Boolean)];
   const usedPremises = [...existingPremises, ...recentList.map((r) => r.premise).filter(Boolean)];
   const accepted = [];
+  const audit = newAudit();
   const accept = (item) => {
+    audit.raw += 1;
     const cand = normalizeCandidate(item, { mode, current, genre, platform, titleStyle: namingStyle });
-    if (!cand) return;
-    if (mode !== 'premise' && tooClose(cand.title, usedTitles, 0.7)) return;
-    if (mode !== 'title' && tooClose(cand.premise, usedPremises, 0.56)) return;
+    if (!cand) { audit.shape += 1; return; }
+    const genreCheck = mode === 'title'
+      ? { title: cand.title, tags: cand.tags, reason: cand.reason || item?.reason }
+      : mode === 'premise'
+        ? { premise: cand.premise, tags: cand.tags, reason: cand.reason || item?.reason }
+        : cand;
+    if (genre && genreConflict(genreCheck, genre)) { audit.genre += 1; return; }
+    if (mode !== 'premise' && tooClose(cand.title, usedTitles, 0.7)) { audit.title += 1; return; }
+    if (mode !== 'title' && tooClose(cand.premise, usedPremises, 0.56)) { audit.premise += 1; return; }
     if (accepted.some((x) => (mode !== 'premise' && tooClose(x.title, [cand.title], 0.72))
-      || (mode !== 'title' && tooClose(x.premise, [cand.premise], 0.6)))) return;
+      || (mode !== 'title' && tooClose(x.premise, [cand.premise], 0.6)))) { audit.batch += 1; return; }
     accepted.push(cand);
     usedTitles.push(cand.title);
     usedPremises.push(cand.premise);
@@ -814,7 +885,7 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
   } catch (e) {
     if (authError(e)) {
       return {
-        candidates: [], seeds: [], fallback: true, hardError: true, needsKey: true,
+        candidates: [], seeds: [], fallback: true, hardError: true, needsKey: true, audit,
         titleStyle: namingStyle,
         warning: '未配置可用的模型 API Key，无法进行 AI 起名。请在「模型设置」填写 Key，或切换到 Mock 演练模式。',
         usage: null, cost: 0, library: namingStats(),
@@ -824,7 +895,7 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
     return {
       candidates: fallback, seeds: [], fallback: true, titleStyle: namingStyle,
       warning: `模型调用失败，已用本地书名兜底：${e.message}`,
-      usage: null, cost: 0, library: namingStats(),
+      audit, usage: null, cost: 0, library: namingStats(),
     };
   }
 
@@ -832,8 +903,8 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
     const fallback = fallbackCandidates([], n, { mode, current, genre, platform, titleStyle: namingStyle });
     return {
       candidates: fallback, seeds: [], fallback: true, titleStyle: namingStyle,
-      warning: '模型返回的候选都与已有库/最近使用过近，已用本地书名兜底',
-      usage, cost, library: namingStats(),
+      warning: `${rejectSummary(audit) || '模型没有返回候选'}；已用本地书名兜底`,
+      audit, usage, cost, library: namingStats(),
     };
   }
 
@@ -844,8 +915,10 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
     titleStyle: namingStyle,
     warning: [
       accepted.length < n ? `只筛出 ${accepted.length} 个合格候选，可再换一批` : '',
+      rejectSummary(audit),
       warning,
     ].filter(Boolean).join('；'),
+    audit,
     usage,
     cost,
     library: namingStats(),
@@ -869,14 +942,17 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
   let freshPicked = picked.filter((c) => !c.lastUsedAt).length;
   if (freshPicked >= n) {
     markThemeCardsUsed(picked.map((c) => c.id));
-    return fullResult(picked, { n, namingStyle, usage: null, cost: 0, fromPool: true, warning: '' });
+    return fullResult(picked, { n, namingStyle, usage: null, cost: 0, fromPool: true, warning: '', audit });
   }
 
   let usage = null;
   let cost = 0;
   let warning = '';
   let lastError = null;
+  const audit = newAudit();
   let generated = 0;
+  let offGenre = 0;
+  const offGenreLabels = new Set();
   const allSeeds = [];
   const deadline = Date.now() + NAMING_BUDGET_MS;
   for (let attempt = 0; attempt < 2 && freshPicked < n; attempt++) {
@@ -929,18 +1005,26 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
       const raw = Array.isArray(res.data?.candidates) ? res.data.candidates
         : (Array.isArray(res.data?.items) ? res.data.items : []);
       const batch = [];
+      audit.raw += raw.length;
       for (let i = 0; i < raw.length; i++) {
         const card = normalizeThemeCard(raw[i], {
           genre, platform, titleStyle: namingStyle,
           seedIds: recipes[i]?.seedIds || [],
         });
-        if (!card) continue;
-        if (tooClose(card.theme, usedThemes, 0.74)) continue;
-        if (tooClose(card.title, usedTitles, 0.7)) continue;
-        if (tooClose(card.premise, usedPremises, 0.58)) continue;
+        if (!card) { audit.shape += 1; continue; }
+        const conflict = genre ? genreConflict(card, genre) : null;
+        if (conflict) {
+          offGenre++;
+          audit.genre += 1;
+          offGenreLabels.add(conflict.label || conflict.genre);
+          continue;
+        }
+        if (tooClose(card.theme, usedThemes, 0.74)) { audit.theme += 1; continue; }
+        if (tooClose(card.title, usedTitles, 0.7)) { audit.title += 1; continue; }
+        if (tooClose(card.premise, usedPremises, 0.58)) { audit.premise += 1; continue; }
         if (batch.some((x) => tooClose(card.theme, [x.theme], 0.74)
           || tooClose(card.title, [x.title], 0.7)
-          || tooClose(card.premise, [x.premise], 0.6))) continue;
+          || tooClose(card.premise, [x.premise], 0.6))) { audit.batch += 1; continue; }
         batch.push(card);
         usedThemes.push(card.theme);
         usedTitles.push(card.title);
@@ -951,7 +1035,9 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
         generated += added.added.length;
         if (!added.added.length) warning = '模型候选与主题池过近，已全部丢弃';
       } else {
-        warning = '模型候选都因风格、长度或去重被筛掉';
+        warning = offGenre
+          ? `模型有 ${offGenre} 个候选跑到了其他题材（${[...offGenreLabels].join('/')}），已丢弃`
+          : rejectSummary(audit) || '模型没有返回候选';
       }
     } catch (e) {
       lastError = e;
@@ -974,7 +1060,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
     const seedIds = uniq([...picked.flatMap((c) => c.seedIds || []), ...allSeeds.map((s) => s.id)]);
     touchNaming(seedIds);
     return fullResult(picked, {
-      n, namingStyle, usage, cost, fromPool: true,
+      n, namingStyle, usage, cost, fromPool: true, audit,
       warning: [
         picked.length < n ? `主题池只抽出 ${picked.length} 张，可再换一批` : '',
         generated ? '' : '本次没有新增主题卡，返回的是池中未用过的卡',
@@ -985,7 +1071,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
 
   return {
     candidates: [], seeds: safeSeeds(allSeeds), fallback: true, hardError: true,
-    needsKey: authError(lastError), titleStyle: namingStyle,
+    needsKey: authError(lastError), titleStyle: namingStyle, audit,
     warning: authError(lastError)
       ? '未配置可用的模型 API Key，无法生成主题卡。请在「模型设置」填写 Key，或切换到 Mock 演练模式；本次没有用本地旧主题冒充。'
       : `没有生成可用主题卡：${warning || lastError?.message || '模型没有返回合格候选'}`,
@@ -993,7 +1079,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
   };
 }
 
-function fullResult(candidates, { n, namingStyle, usage, cost, fromPool = false, warning = '' }) {
+function fullResult(candidates, { n, namingStyle, usage, cost, fromPool = false, warning = '', audit = null }) {
   const hasLong = candidates.some((c) => c.title.length >= 10);
   const hasShort = candidates.some((c) => c.title.length <= 9);
   const hybridMix = namingStyle !== 'hybrid' || candidates.length < 2 || (hasLong && hasShort);
@@ -1010,6 +1096,7 @@ function fullResult(candidates, { n, namingStyle, usage, cost, fromPool = false,
       !hybridMix ? '混合档没凑齐「短剧长名 + 古典短名」的搭配，可再换一批' : '',
       warning,
     ].filter(Boolean).join('；'),
+    audit,
     usage,
     cost,
     library: namingStats(),

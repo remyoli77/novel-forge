@@ -67,15 +67,32 @@ function send(res, status, data, headers = {}) {
 const ok = (res, data) => send(res, 200, { ok: true, ...data });
 const fail = (res, status, message, extra = {}) => send(res, status, { ok: false, error: message, ...extra });
 
+const BODY_LIMIT = 40 * 1024 * 1024;
+
 async function body(req) {
   return new Promise((resolve, reject) => {
-    let raw = '';
+    const chunks = [];
+    let size = 0;
+    let tooBig = false;
     req.on('data', (c) => {
-      raw += c;
-      if (raw.length > 40 * 1024 * 1024) { reject(new Error('内容过大（上限 40MB）')); req.destroy(); }
+      if (tooBig) return;
+      size += c.length;
+      if (size > BODY_LIMIT) {
+        tooBig = true;
+        chunks.length = 0;
+        reject(new Error('内容过大（上限 40MB）'));
+        // 继续把剩余请求体读掉再回错误，直接 destroy 会让客户端只看到连接重置
+        req.resume();
+        setTimeout(() => req.destroy(), 2000).unref();
+        return;
+      }
+      chunks.push(c);
     });
     req.on('end', () => {
-      if (!raw) return resolve({});
+      if (tooBig) return;
+      if (!chunks.length) return resolve({});
+      // 必须整体解码：逐块 toString 会把跨 64KB 边界的中文截成 U+FFFD
+      const raw = Buffer.concat(chunks).toString('utf8');
       try { resolve(JSON.parse(raw)); } catch { reject(new Error('JSON 解析失败')); }
     });
     req.on('error', reject);
@@ -119,7 +136,8 @@ const MIME = {
 };
 
 function serveStatic(req, res, urlPath) {
-  let rel = decodeURIComponent(urlPath.split('?')[0]);
+  let rel;
+  try { rel = decodeURIComponent(urlPath.split('?')[0]); } catch { return fail(res, 400, 'bad path'); }
   if (rel === '/' || rel === '') rel = '/index.html';
   const file = path.join(WEB, rel);
   if (!file.startsWith(WEB)) return fail(res, 403, 'forbidden');
@@ -1819,7 +1837,14 @@ function splitMaterial(content, size) {
 /* ---------------- server ---------------- */
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  // 解析必须包在 try 里：`GET //` 这类畸形路径会让 new URL 抛错，
+  // 放在 async 回调里没人接，Node 24 默认直接退出进程。
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    return fail(res, 400, 'bad request target');
+  }
   try {
     await handle(req, res, url);
   } catch (e) {

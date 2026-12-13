@@ -286,7 +286,7 @@ function bibleHtml() {
   const tc = b.themeCard || {};
   const motifsText = (tc.motifs || []).map((m) => `${m.name || ''}｜${m.setup || ''}｜${(m.recurrences || []).join('、')}｜${m.payoff || ''}｜${m.meaning || ''}`).join('\n');
   const principlesText = (rb.principles || []).join('\n');
-  const stateText = (rb.state || []).map((s) => `${s.key || ''}｜${s.label || ''}｜${s.initial || ''}｜${s.notes || ''}｜${s.type || ''}｜${s.unit || ''}｜${s.min ?? ''}`).join('\n');
+  const stateText = (rb.state || []).map((s) => `${s.key || ''}｜${s.label || ''}｜${s.initial || ''}｜${s.notes || ''}｜${s.type || ''}｜${s.unit || ''}｜${s.min ?? ''}｜${(s.cues || []).join('、')}`).join('\n');
   const termsText = (rb.terms || []).map((t) => `${t.name || ''}｜${t.definition || ''}｜${t.cost || ''}｜${t.exception || ''}｜${effectsText(t.effects)}`).join('\n');
   const openText = (rb.open || []).join('\n');
   return `<div class="section-head"><h2>全书圣经</h2>
@@ -397,8 +397,8 @@ function bibleHtml() {
       <div class="grid-2 mt">
         <div class="field"><label>公理（一行一条，真正不可违背）</label>
           <textarea class="input" id="rule-principles" rows="4" placeholder="规则必须以文字张贴，朗读才生效">${esc(principlesText)}</textarea></div>
-        <div class="field"><label>状态（key｜标签｜初始值｜备注｜type｜unit｜下限）</label>
-          <textarea class="input" id="rule-state" rows="4" placeholder="years｜岁数｜20｜每破一条 -1｜number｜年｜0">${esc(stateText)}</textarea></div>
+        <div class="field"><label>状态（key｜标签｜初始值｜备注｜type｜unit｜下限｜表现词）</label>
+          <textarea class="input" id="rule-state" rows="4" placeholder="years｜岁数｜20｜每破一条 -1｜number｜年｜0｜；抽象状态如：sisterHealth｜妹妹病情档｜2｜押一件增一档｜number｜档｜0｜咳、药、脸色">${esc(stateText)}</textarea></div>
       </div>
       <div class="field mt"><label>操作（名称｜定义｜代价｜例外｜effects，如 years:-1；gold:+1）</label>
         <textarea class="input" id="rule-terms" rows="4" placeholder="破｜读全并违反｜-1岁、掉对应部位｜补全可阻止本次扣除｜years:-1">${esc(termsText)}</textarea></div>
@@ -788,9 +788,10 @@ function parseRulebookFields(root) {
     return { name: name || '', definition: definition || '', cost: cost || '', exception: exception || '', effects: parseEffects(effects) };
   }).filter((t) => t.name || t.definition);
   const state = lines('#rule-state').map((line) => {
-    const [key, label, initial, notes, type, unit, min] = split(line);
+    const [key, label, initial, notes, type, unit, min, cues] = split(line);
     const floor = min !== '' && min != null && Number.isFinite(Number(min)) ? { min: Number(min) } : {};
-    return { key: key || '', label: label || '', initial: initial || '', notes: notes || '', type: type || '', unit: unit || '', ...floor };
+    const cueList = String(cues || '').split(/[、，,；;\s]+/).map((c) => c.trim()).filter(Boolean).slice(0, 8);
+    return { key: key || '', label: label || '', initial: initial || '', notes: notes || '', type: type || '', unit: unit || '', ...floor, cues: cueList };
   }).filter((s) => s.key || s.label);
   const turnRule = ($('#rule-turn', root)?.value || '').trim();
   const open = lines('#rule-open');
@@ -811,7 +812,7 @@ function fillThemeCardFields(root, tc = {}) {
 function fillRulebookFields(root, rb = {}) {
   const set = (sel, val) => { const el = $(sel, root); if (el) el.value = val; };
   set('#rule-principles', (rb.principles || []).join('\n'));
-  set('#rule-state', (rb.state || []).map((s) => `${s.key || ''}｜${s.label || ''}｜${s.initial || ''}｜${s.notes || ''}｜${s.type || ''}｜${s.unit || ''}｜${s.min ?? ''}`).join('\n'));
+  set('#rule-state', (rb.state || []).map((s) => `${s.key || ''}｜${s.label || ''}｜${s.initial || ''}｜${s.notes || ''}｜${s.type || ''}｜${s.unit || ''}｜${s.min ?? ''}｜${(s.cues || []).join('、')}`).join('\n'));
   set('#rule-terms', (rb.terms || []).map((t) => `${t.name || ''}｜${t.definition || ''}｜${t.cost || ''}｜${t.exception || ''}｜${effectsText(t.effects)}`).join('\n'));
   set('#rule-turn', rb.turnRule || '');
   set('#rule-open', (rb.open || []).join('\n'));

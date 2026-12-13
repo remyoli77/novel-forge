@@ -22,7 +22,7 @@ export function rulebookBlock(project) {
     return `· ${t.name}：${t.definition}${t.cost ? `；代价：${t.cost}` : ''}${t.exception ? `；例外：${t.exception}` : ''}${effects ? `；数值：${effects}` : ''}`;
   }).join('\n');
   const state = (r.state || []).map((s) =>
-    `· ${s.label || s.key}：${s.initial}${s.type ? `（${s.type}${s.unit ? `/${s.unit}` : ''}）` : ''}${s.notes ? `（${s.notes}）` : ''}`).join('\n');
+    `· ${s.label || s.key}：${s.initial}${s.type ? `（${s.type}${s.unit ? `/${s.unit}` : ''}）` : ''}${s.notes ? `（${s.notes}）` : ''}${Array.isArray(s.cues) && s.cues.length ? `；正文表现词：${s.cues.join('、')}` : ''}`).join('\n');
   const parts = [
     principles ? `【公理】\n${principles}` : '',
     terms ? `【操作】\n${terms}` : '',
@@ -144,7 +144,7 @@ export function outlineBlock(chapter, rulebook = null) {
   );
   const tm = o.themeMove;
   const themeLine = tm && (tm.beliefTested || tm.choice || tm.cost || tm.motif || tm.question)
-    ? `主题动作：检验「${tm.beliefTested || '—'}」；选择：${tm.choice || '—'}；代价：${tm.cost || '—'}；母题：${tm.motif || '—'}；留问：${tm.question || '—'}`
+    ? `主题提示（写作私有，禁止抄进正文）：检验「${tm.beliefTested || '—'}」；选择：${tm.choice || '—'}；代价：${tm.cost || '—'}；母题：${tm.motif || '—'}；给读者的余味：${tm.question || '—'}`
     : '';
   const ops = Array.isArray(o.ruleOps) ? o.ruleOps : [];
   const deltas = Array.isArray(o.stateDelta) ? o.stateDelta : [];
@@ -159,7 +159,11 @@ export function outlineBlock(chapter, rulebook = null) {
       const label = st.label || st.key || d.key;
       const core = label.replace(/(等级|存续|私密|数量|状态|值|数|总|剩余)/g, '').trim() || label;
       const word = core.length > 2 ? core.slice(-2) : core;
-      return `· ${label}（${d.key}）${d.change}${d.reason ? `：${d.reason}` : ''}。正文必须出现「${word}」或「${label}」，并用一个具体画面落地（信用页/行业后台/掌柜终端/他人转告），不要用系统弹窗直接报答案。`;
+      const cues = (Array.isArray(st.cues) ? st.cues : []).map((c) => String(c || '').trim()).filter(Boolean);
+      const how = cues.length
+        ? `正文用具体征兆落地即可（出现「${cues.slice(0, 6).join('」「')}」之一，让人物自己数/看账册/从他人反应里感到），不必报数字`
+        : `正文必须出现「${word}」或「${label}」，并用一个具体画面落地（人物自己数/看账册/他人转告），不要用系统弹窗直接报答案`;
+      return `· ${label}（${d.key}）${d.change}${d.reason ? `：${d.reason}` : ''}。${how}。`;
     });
   const prior = o.ruleAudit?.prior;
   const next = o.ruleAudit?.next;

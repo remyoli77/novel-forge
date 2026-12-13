@@ -104,6 +104,21 @@ export function normalizeIntro(input) {
   };
 }
 
+/**
+ * 大纲脚手架标签：「留问：…」「主题动作：…」这类是给作者/执笔者看的提示，不是小说文字。
+ * 真实跑测里 flash 模型把「留问：他停住，是因为忘了，还是因为不敢数下去？」原样写进了第3章正文。
+ */
+export const SCAFFOLD_LINE_RE = /^[ \t]*(?:\d+[.、][ \t]*)?(?:\[[^\]\n]{0,40}\][ \t]*)?(?:留问|主题动作|本章作用|本章新推进|出章钩子|章末钩子|母题|节拍|场景卡|价值变化)[ \t]*[：:]/;
+
+/** 删掉正文里混进来的脚手架行（只删整行，不动相邻文字） */
+export function stripScaffoldLines(text = '') {
+  const src = String(text || '');
+  const lines = src.split('\n');
+  const hit = lines.filter((line) => SCAFFOLD_LINE_RE.test(line));
+  if (!hit.length) return { text: src, removed: [] };
+  return { text: lines.filter((line) => !SCAFFOLD_LINE_RE.test(line)).join('\n'), removed: hit.map((l) => l.trim()) };
+}
+
 /** 统一主题卡结构：问题/谎言/真相/反题/代价/母题 */
 export function normalizeThemeCard(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
@@ -166,17 +181,37 @@ export function normalizeRulebook(input) {
         })),
     }))
     .filter((t) => t.name || t.definition);
+  // 状态的表现词：抽象状态（病情稳定档、信任度）不适合在正文里直接报名字报数字，
+  // 出现任一表现词（咳/药/脸色）就算落地；可数状态（张数/次数）留空，正文仍要「状态名 + 数字」对上账。
+  const cueList = (v) => (Array.isArray(v) ? v : String(v || '').split(/[、，,；;\s]+/))
+    .map((c) => String(c || '').trim())
+    .filter((c) => c && c.length <= 10)
+    .filter((c, i, arr) => arr.indexOf(c) === i)
+    .slice(0, 8);
+  // 模型会偷懒给所有状态都填 cues（甚至把操作名当表现词），那会把“可数状态必须报数”整条废掉。
+  // 只保留程度类状态的 cues：unit 是档/级/层/度… 或 label 本身是程度（稳定档/信任度/亲密度）。
+  const GAUGE_UNIT = /^(档|级|层|度|成|分|率|指数|星|品)$/;
+  const GAUGE_LABEL = /(档|等级|程度|稳定度|稳定|信任|亲密|士气|声望|疲劳|伤势|病情|气氛|指数)$/;
+  const keepCues = (s, list) => {
+    if (!list.length) return [];
+    if (s.type === 'number' && !GAUGE_UNIT.test(s.unit || '') && !GAUGE_LABEL.test(s.label || '')) return [];
+    return list;
+  };
   const state = (Array.isArray(input.state) ? input.state : [])
     .filter((x) => x && typeof x === 'object')
-    .map((s) => ({
-      key: String(s.key || '').trim(),
-      label: String(s.label || '').trim(),
-      initial: String(s.initial ?? '').trim(),
-      notes: String(s.notes || '').trim(),
-      type: ['number', 'text'].includes(s.type) ? s.type : '',
-      unit: String(s.unit || '').trim(),
-      min: Number.isFinite(Number(s.min)) ? Number(s.min) : null,
-    }))
+    .map((s) => {
+      const st = {
+        key: String(s.key || '').trim(),
+        label: String(s.label || '').trim(),
+        initial: String(s.initial ?? '').trim(),
+        notes: String(s.notes || '').trim(),
+        type: ['number', 'text'].includes(s.type) ? s.type : '',
+        unit: String(s.unit || '').trim(),
+        min: Number.isFinite(Number(s.min)) ? Number(s.min) : null,
+      };
+      st.cues = keepCues(st, cueList(s.cues));
+      return st;
+    })
     .filter((s) => s.key || s.label);
   const turnRule = String(input.turnRule || '').trim();
   const open = toStringList(input.open);

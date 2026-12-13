@@ -8,9 +8,9 @@ import { resolveReviewRules, rulesForPrompt, evaluateDeterministicRules, summari
 import { decideVerdict, shouldStopLoop, verdictLabel } from './verdict.mjs';
 import { computeStyleStats, styleStatsBlock, styleDeviations } from './stylestat.mjs';
 import { runChecks, compositeScore, verifyReviewQuotes, verifyQuote } from './checks.mjs';
-import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard } from './util.mjs';
+import { countWords, nowISO, truncate, uid, shortHash, normalizeOutline, normalizeRulebook, normalizeThemeCard, normalizeVoiceCard, stripScaffoldLines } from './util.mjs';
 import { mergeCharacters } from './importer.mjs';
-import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues } from './rulebook.mjs';
+import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, priorRuleState, commitRuleState, buildRuleModel, formatRuleIssues, voidOpReason } from './rulebook.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 import { outlineFingerprint, volumeFingerprint } from './chain.mjs';
 import { stylePromptBlock, antiAiBlock, analyzeText, compareStyle, findAiParagraphs, styleVarianceReport } from './style.mjs';
@@ -1006,6 +1006,17 @@ export async function regenerateOutlineForRuleConflict(project, n, { maxAttempts
       .filter(([, v]) => v !== '' && v != null)
       .map(([k, v]) => `${labels.get(k) || k}=${v}`).join('，');
     const issueText = issues.map((x, i) => `${i + 1}. [${x.where}] ${x.message}`).join('\n');
+    // 主书（暗纹/信用线）专用的补操作提示：只在规则卡真的有这些状态和操作时注入，别的书不沾
+    const rbStateLabels = (project.bible?.rulebook?.state || []).map((s) => s.label || s.key);
+    const rbTermNames = (project.bible?.rulebook?.terms || []).map((t) => t.name);
+    const hasState = (label) => rbStateLabels.some((x) => String(x).includes(label));
+    const hasTerm = (name) => rbTermNames.includes(name);
+    const bookHints = [
+      hasState('回声审查倒计时') && hasTerm('审') ? '- 如果 stateDelta 有「回声审查倒计时」非零变化：必须补一条 op="审" 的 ruleOps；' : '',
+      hasState('留痕标记数') && hasTerm('留') ? '- 如果 stateDelta 有「留痕标记数」非零变化：必须补一条 op="留" 的 ruleOps；' : '',
+      hasState('队伍积分') && hasTerm('兑') ? '- 如果 stateDelta 有「队伍积分」非零变化：必须补一条 op="兑" 的 ruleOps；' : '',
+      hasState('目标刻痕剩余层数') && hasTerm('补') ? '- 如果「目标刻痕剩余层数」会被扣到 0 以下：先补一条 op="补" 的 ruleOps（补刻/重刻，把层数补到足够），再执行读/擦；stateDelta 写本章净变化，不能为负。' : '',
+    ].filter(Boolean).join('\n');
     const repairBlock = `【规则冲突修复（最高优先级）】
 这是第 ${n} 章的重新生成，不是新章。必须保留原大纲的剧情意图、beat 数量和章末钩子；只修正与规则账本冲突的部分。
 当前规则账本（写本章前）：${stateText || '见规则卡'}
@@ -1016,13 +1027,12 @@ ${issueText || '（无结构错误，但需要重新核对）'}
 ${JSON.stringify(original, null, 2).slice(0, 9000)}
 
 要求：
-- 如果只是 stateDelta 数值写错，改成正确的累计值；
-- 如果 ruleOps 的操作/代价与规则卡不符，替换成规则卡允许的操作与代价；
+- 如果只是 stateDelta 数值写错，改成正确的累计值；term.effects 里每个固定变化都要在 stateDelta 里逐项写出。
+- 如果 ruleOps 的操作/代价与规则卡不符，替换成规则卡允许的操作与代价（保留这条规则操作）。
+- 如果原操作不在规则卡 terms 里（规则卡没为这类剧情事件定义操作），而本章账本状态实际不变：删掉这条 ruleOps，stateDelta 相关项写 0，并在 openQuestions 记一条「剧情涉及「X」，规则卡未定义对应操作，待作者确认」。
+- 如果原操作走的是 term.exception（例外分支：无效/落空/反噬）或这次操作没有成功：同样删掉该 ruleOps，stateDelta 写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；例外自带的代价不要自行扣数，写进 openQuestions。
 - 如果剧情动作本身违反公理，改成本章能合法成立的动作，保留转折、冲突与钩子；
-- 如果 stateDelta 有「回声审查倒计时」非零变化：必须补一条 op="审" 的 ruleOps；
-- 如果 stateDelta 有「留痕标记数」非零变化：必须补一条 op="留" 的 ruleOps；
-- 如果 stateDelta 有「队伍积分」非零变化：必须补一条 op="兑" 的 ruleOps；
-- 如果「目标刻痕剩余层数」会被扣到 0 以下：先补一条 op="补" 的 ruleOps（补刻/重刻，把层数补到足够），再执行读/擦；stateDelta 写本章净变化，不能为负；不要删除原 ruleOps 或 stateDelta；
+${bookHints}
 - 不得新增规则卡里没有的操作，不得让代价凭空消失，不得把累计状态直接重置为初值；
 - 输出完整大纲 JSON，不要解释。`;
     const prep = prepareOutline(project, n, { ruleRepairBlock: repairBlock });
@@ -1037,10 +1047,13 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
     cost += res.cost || 0;
     const { outline } = applyOutline(project, n, res.data, prep.existingTitles);
     issues = collectIssues();
-    if ((original.ruleOps || []).length && !(outline.ruleOps || []).length) {
+    // 删 ruleOps/stateDelta 只有在「原操作本来就没生效」时才是合法出路（操作不在规则卡里、
+    // 走例外分支、或固定效果全被写成不变）；正常生效的操作删掉就是靠删除规避冲突。
+    const voidable = (original.ruleOps || []).every((op) => voidOpReason(project, op));
+    if ((original.ruleOps || []).length && !(outline.ruleOps || []).length && !voidable) {
       issues.push({ level: 'error', where: 'outline.ruleOps', message: '重建时删除了原有规则操作；必须保留 ruleOps 并修正代价/数值，不能靠删除规避冲突' });
     }
-    if ((original.stateDelta || []).length && !(outline.stateDelta || []).length) {
+    if ((original.stateDelta || []).length && !(outline.stateDelta || []).length && !voidable) {
       issues.push({ level: 'error', where: 'outline.stateDelta', message: '重建时删除了原有状态变化；必须保留 stateDelta 并修正为正确累计值' });
     }
     if (!issues.length) {
@@ -1292,7 +1305,6 @@ async function mapPool(items, limit, fn) {
 }
 
 /** 批量生成大纲：有规则账本时逐章生成（后一章依赖前一章账本），否则并行 */
-
 /** 生成期大纲确定性校验：账本 + 叙事数字 + 连续性，一次跑全。 */
 function outlineRuleErrors(project, n) {
   const ch = getChapter(project.id, n);
@@ -1306,7 +1318,11 @@ function outlineRuleErrors(project, n) {
   ].filter((x) => x.level === 'error');
 }
 
-export async function generateOutlineBatch(projectId, chapters, { concurrency = 3 } = {}) {
+/**
+ * 批量生成大纲：有规则账本时逐章生成（后一章依赖前一章账本），否则并行。
+ * skipValid=true 用于「失败后重试/恢复任务」：已通过规则校验的章不重复生成，只补没过的。
+ */
+export async function generateOutlineBatch(projectId, chapters, { concurrency = 3, skipValid = false } = {}) {
   let project = getProject(projectId);
   if (!project) throw new Error('项目不存在');
   const ns = [...new Set(chapters.map(Number).filter(Boolean))].sort((a, b) => a - b);
@@ -1318,15 +1334,22 @@ export async function generateOutlineBatch(projectId, chapters, { concurrency = 
     .map((c) => c.title)
     .filter((t) => t && !/^第\d+章$/.test(t)));
   const done = [];
+  const reused = [];
   const failed = [];
   let cost = 0;
   let usage = { prompt: 0, completion: 0 };
+  const hasValidOutline = (n) => {
+    const ch = getChapter(projectId, n);
+    if (!ch?.outline || (!(ch.outline.beats || []).length && !ch.outline.title)) return false;
+    return outlineRuleErrors(project, n).length === 0;
+  };
 
   // 规则账本必须逐章推进：后一章的「当前账本」依赖前一章刚落盘的大纲。
   // 一次性 prepare 所有章节会让它们看到同一份旧账本，从而重复扣同一笔代价。
   if (project.bible?.rulebook) {
     for (const n of ns) {
       try {
+        if (skipValid && hasValidOutline(n)) { reused.push(n); continue; }
         const prep = prepareOutline(project, n);
         const res = await chatJSON({
           messages: prep.messages,
@@ -1365,12 +1388,18 @@ export async function generateOutlineBatch(projectId, chapters, { concurrency = 
     }
     saveProject(project);
     if (failed.length) {
-      throw new Error(`部分章节大纲失败（已完成 ${done.length}/${ns.length}）：${failed.slice(0, 3).join('；')}`);
+      throw new Error(`部分章节大纲失败（已完成 ${done.length + reused.length}/${ns.length}${reused.length ? `，复用 ${reused.join('、')}` : ''}）：${failed.slice(0, 3).join('；')}`);
     }
-    return { chapters: done, usage, cost, sequential: true };
+    return { chapters: done, reused, usage, cost, sequential: true };
   }
 
-  const preps = ns.map((n) => ({ n, ...prepareOutline(project, n) }));
+  const preps = ns
+    .filter((n) => {
+      if (!skipValid) return true;
+      if (hasValidOutline(n)) { reused.push(n); return false; }
+      return true;
+    })
+    .map((n) => ({ n, ...prepareOutline(project, n) }));
 
   const settled = await mapPool(preps, concurrency, async (prep) => {
     const res = await chatJSON({
@@ -1383,7 +1412,7 @@ export async function generateOutlineBatch(projectId, chapters, { concurrency = 
 
   project = getProject(projectId);
   settled.forEach((item, i) => {
-    const n = ns[i];
+    const n = preps[i].n;
     if (item.status === 'rejected') {
       failed.push(`第${n}章：${item.reason?.message || '失败'}`);
       return;
@@ -1399,9 +1428,9 @@ export async function generateOutlineBatch(projectId, chapters, { concurrency = 
 
   saveProject(project);
   if (failed.length) {
-    throw new Error(`部分章节大纲失败（已完成 ${done.length}/${ns.length}）：${failed.slice(0, 3).join('；')}`);
+    throw new Error(`部分章节大纲失败（已完成 ${done.length + reused.length}/${ns.length}${reused.length ? `，复用 ${reused.join('、')}` : ''}）：${failed.slice(0, 3).join('；')}`);
   }
-  return { chapters: done, usage, cost, sequential: false };
+  return { chapters: done, reused, usage, cost, sequential: false };
 }
 
 /* ---------------- 5. 正文 ---------------- */
@@ -1508,6 +1537,10 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
 
   let text = res.text.trim();
   if (!text) throw new Error('模型没有返回正文（可能是输出额度被推理占满或请求被截断）；请重试或换非推理模型');
+  // 大纲脚手架（「留问：…」「主题动作：…」这类给作者看的提示）偶尔会被原样写进正文：整行删掉
+  const scaffoldStrip = stripScaffoldLines(text);
+  if (scaffoldStrip.removed.length) text = scaffoldStrip.text.trim();
+  let scaffoldNote = scaffoldStrip.removed.length ? `，已删 ${scaffoldStrip.removed.length} 行大纲脚手架` : '';
   let usage = res.usage;
   let cost = res.cost || 0;
   let lengthRetried = false;
@@ -1637,7 +1670,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
     }
   }
 
-  const { flags, metrics } = saveChapterText(project, ctx, text, { source: 'generated', note: compressNote ? `模型生成（${compressNote}）` : '模型生成' });
+  const { flags, metrics } = saveChapterText(project, ctx, text, { source: 'generated', note: `模型生成${compressNote ? `（${compressNote}）` : ''}${scaffoldNote}` });
   if (res.truncated) {
     flags.push({ type: 'length', severity: 'high', detail: '正文达到输出上限被截断，结尾可能不完整；建议调高「单次最大 tokens」后重新生成本章' });
     ctx.chapter.flags = flags;
@@ -1968,11 +2001,17 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
       || (item.type === 'ai_tone' ? 'ai_tone' : FLAG_RULE_FOR_TYPE[item.type] || '');
     if (!ruleId) continue;
     if (!issueByRule.has(ruleId)) issueByRule.set(ruleId, []);
-    issueByRule.get(ruleId).push({ severity: item.severity, detail: item.why || item.quote || '', type: item.type || '' });
+    issueByRule.get(ruleId).push({
+      severity: item.severity,
+      detail: item.why || item.quote || '',
+      type: item.type || '',
+      // 与 verdict 同一口径：引文核验不过的 high 只是提示，不算规则阻断（审校模型会编造引文）
+      verified: item.quoteVerified !== false,
+    });
   }
   const ruleResults = ruleEvaluation.results.map((r) => {
     const modelHits = issueByRule.get(r.id) || [];
-    const modelBlocking = modelHits.some((h) => h.severity === 'high');
+    const modelBlocking = modelHits.some((h) => h.severity === 'high' && h.verified);
     return {
       ...r,
       pass: r.pass && modelHits.length === 0,
@@ -2391,7 +2430,12 @@ function applyRepairPayload(text, data) {
     out = out.slice(0, first + anchor.length) + '\n\n' + insertText + out.slice(first + anchor.length);
     applied.push({ insert: true, quote: anchor, replacement: insertText, note: String(item?.note || '') });
   }
-  return { text: out, applied, skipped };
+  // 修复插入有时会带进「留问：…」这类大纲脚手架，落库前统一删行
+  const scaffold = stripScaffoldLines(out);
+  if (scaffold.removed.length) {
+    applied.push({ remove: true, quote: scaffold.removed[0].slice(0, 40), replacement: '', note: `删除大纲脚手架 ${scaffold.removed.length} 行` });
+  }
+  return { text: scaffold.text, applied, skipped };
 }
 
 /** 确定性检查的“坏度”：high/medium 告警 + 硬契约未命中加重计权。用于判断某批替换是否把稿子改坏。 */
@@ -2400,7 +2444,7 @@ function deterministicBadness(flags = []) {
   for (const f of flags) {
     if (f.severity === 'high') score += 3;
     else if (f.severity === 'medium') score += 1;
-    if (['must_regex', 'state_not_shown', 'fact', 'must_avoid'].includes(f.type)) score += 2;
+    if (['must_regex', 'state_not_shown', 'state_number_missing', 'fact', 'must_avoid', 'scaffold_leak'].includes(f.type)) score += 2;
   }
   return score;
 }
@@ -2413,7 +2457,7 @@ function deterministicBadness(flags = []) {
  */
 const COMPRESSION_HARD_TYPES = new Set([
   'state_not_shown', 'state_number_missing', 'must_regex', 'must_avoid',
-  'rule', 'fact', 'narrative', 'beat', 'ledger', 'length', 'outline_logic',
+  'rule', 'fact', 'narrative', 'beat', 'ledger', 'length', 'outline_logic', 'scaffold_leak',
 ]);
 function compressionBadness(flags = []) {
   let score = 0;
@@ -2447,7 +2491,7 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
   const issues = (unique.length ? unique : candidates).slice(0, limit);
   // 确定性检查里的“缺失型”问题（信用没落地、mustRegex 没命中、事实冲突等）没有引文，用 inserts 补写
   const fixableFlags = (chapter.flags || [])
-    .filter((f) => ['state_not_shown', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'must_avoid'].includes(f.type))
+    .filter((f) => ['state_not_shown', 'state_number_missing', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'must_avoid', 'scaffold_leak'].includes(f.type))
     .slice(0, 20);
   if (!issues.length && !fixableFlags.length) {
     throw new Error('没有可定点修复的问题（审校引文均未通过逐字核验，也没有可补写的确定性告警）');
