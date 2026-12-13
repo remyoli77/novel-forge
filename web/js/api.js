@@ -93,6 +93,7 @@ export const api = {
   voiceTest: (id, n = 0) => request(`/projects/${id}/voice-test`, { method: 'POST', body: { n } }),
   generateVoiceCards: (id) => request(`/projects/${id}/voice-cards/generate`, { method: 'POST', body: {} }),
   checkRulebook: (id, b = {}) => request(`/projects/${id}/rulebook/check`, { method: 'POST', body: b }),
+  relabelRulebook: (id) => request(`/projects/${id}/rulebook/relabel`, { method: 'POST', body: {} }),
   recomputeRuleStates: (id) => request(`/projects/${id}/rulebook/recompute`, { method: 'POST', body: {} }),
   volumes: (id) => request(`/projects/${id}/volumes`, { method: 'POST' }),
 

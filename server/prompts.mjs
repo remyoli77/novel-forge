@@ -310,6 +310,7 @@ ${bibleBlock}
 2. terms 3–6 个操作，每个必须有 name / definition / cost / exception / effects。重点处理“破、补全、改、读、抹、转移”这类容易混用的词。
    - effects 写这个操作真正改变的数值状态：固定扣减写 {"key":"状态key","delta":-1}；数量取决于被改对象时写 {"key":"...","delta":null,"dynamic":true}；
    - 多分支代价只把主分支写进 effects，其余放 exception；不要把“折一年”和“折三年”同时相加。
+   - exception 里不要写「减半/加倍/抹零」这类无法计算的数值；例外若确实改变数值，用 note 写清「按作者裁定」，可计算的数值分支只能通过 effects 表达。
 3. state 2–8 个可追踪状态，key 用英文小写，label 写中文，initial 写初始值或“未定”，type 写 number/text，数值状态必须有 unit；不要编造圣经里没有的状态。凡会被计数或扣减的状态（层数、格数、次数、张数、年数）必须用 number + 数字 initial + unit，不要用“亮/灭/有/无”代替。
    - label 用 2–5 个字、正文里会自然出现的说法（如「记忆段数」「炉响」「余寿」「当票」），不要把限定词和归属全塞进去（不要写「剩余记忆段数」「丹炉累计响数」「妹妹病情稳定档」这类账本腔）；unit 用正文会用的量词（段/响/张/年/档）。
    - cues：只有当这个状态是**程度类、无法在正文里报数**（病情稳定档、信任度、士气）时才填 3–6 个正文里体现它的具体词（名词/动词/征兆，如 "咳","药","脸色"）；这种状态的 unit 只能是 档/级/层/度/成/分/率。可数、读者要对账的状态（张数、次数、人数、段数、层数、响数）**必须留空数组 []**，不要填操作名或状态名。拿不准就留空。
@@ -357,6 +358,32 @@ ${issues || '（未提供具体问题，请按下面要求自检）'}
 4. 不要新增圣经里没有的状态或操作；不要改动 principles / turnRule / open，除非它们与修复直接冲突。
 5. 输出完整规则系统 JSON（principles/terms/state/turnRule/open 全都要有）。
 
+只输出 JSON。`,
+    },
+  ];
+}
+
+/* 规则卡标签整理：只改 label / unit / notes / cues，让状态能在正文里自然出现 */
+export function rulebookRelabelMessages({ project, bibleBlock, rulebook }) {
+  const current = JSON.stringify(rulebook || {}, null, 1).slice(0, 6000);
+  return [
+    { role: 'system', content: sys('规则卡编辑。只整理状态标签与表现词，不改任何数值与操作。') },
+    {
+      role: 'user',
+      content: `把下面这本小说的规则卡状态标签整理成“正文里会自然出现的说法”。只改 label / unit / notes / cues。
+
+${bibleBlock}
+
+当前规则卡 JSON：
+${current}
+
+要求：
+1. label 改成 2–5 个字的短名词，必须是正文里会写的说法（如「记忆段数」「炉响」「余寿」「当票」）；不要「剩余记忆段数」「丹炉累计响数」这种把限定词和归属全塞进去的账本腔，不要书名号/引号。
+2. unit 改成正文会用的量词（段/响/张/年/档/人/次）；没有单位就留空。
+3. cues：只有当这个状态是程度类、正文里没法报数（病情稳定档、信任度、士气）时，才写 3–6 个体现它的具体词（名词/动词/征兆，如 "咳","药","脸色"）；可数状态（张数/次数/人数/段数/响数）必须留空数组 []，不要填操作名或状态名。
+4. notes 保留原意、压到 40 字内；不要新增/删除状态，不要改 key、initial、type、min、principles、terms、turnRule。
+5. state 数组与输入一一对应（按 key 对齐），只输出 JSON：
+{"state":[{"key":"...","label":"...","unit":"...","notes":"...","cues":[]}]}
 只输出 JSON。`,
     },
   ];
@@ -518,6 +545,7 @@ ${project?.bible?.rulebook ? `
 - **不许发明操作**：剧情里出现规则卡没定义的动作（如「抵债」「索命」「抢」）时，不要把它写成 ruleOps；只登记 terms 里已有的操作名。
 - **逐项对齐**：term.effects 里每个固定数值变化都必须在 stateDelta 里写出来（如 op=认 的 effects 是 愿线+1、执念+1，stateDelta 两项都要写 +1），不能只登记其中一个。
 - **例外分支不算操作**：如果剧情走的是 term.exception（规则卡写明「无效/落空/反噬」）或这次操作没有成功，就不要登记这条 op：ruleOps 里不写它，stateDelta 相关状态写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；需要追踪的例外代价写进 openQuestions 请作者确认。
+- **stateDelta 只能用规则卡能算的数**：每个变化必须等于 term.effects 的固定 delta（或 dynamic 分支的净变化）。exception 里写「减半/加倍/免除」但没有对应 effects 时，不要自己算（不要写 0.5、1.5 这类小数），按 0 处理并写进 openQuestions。
 - stateDelta：只写本章实际改变的状态，key 必须来自规则系统的 state；没有变化就留空。
 - stateDelta 必须和 beats 里实际付出的代价一致：beat 写“不付/不扣/没有减少/例外不适用”，就不能在 stateDelta 扣；beat 写“付一年/掉一层/少一格”，就必须有对应变化。不能一边写“不付代价”一边在 stateDelta 扣数。
 - mustAvoid 也必须和 stateDelta/ruleOps 一致：stateDelta 扣了某状态，就不能把该扣减写进 mustAvoid；mustAvoid 写“某状态仍为 X/不变”，stateDelta 就不能改它。
@@ -658,7 +686,7 @@ ${lastText}
 
 /* ---------------- 5.5 大纲逻辑审校（写正文前） ---------------- */
 
-export function outlineLogicMessages({ project, outline, knowledgeBlock = '', prevBlock = '', chapterN = 1 }) {
+export function outlineLogicMessages({ project, outline, knowledgeBlock = '', prevBlock = '', recentBlock = '', chapterN = 1 }) {
   const rule = project?.bible?.rulebook || {};
   const ruleBlock = JSON.stringify({
     principles: rule.principles || [],
@@ -680,6 +708,9 @@ ${knowledgeBlock || '（未提供）'}
 【前文摘要/上一章大纲】
 ${prevBlock || '（无）'}
 
+【最近章节的场景骨架】
+${recentBlock || '（无）'}
+
 【本章大纲 JSON】
 ${JSON.stringify(outline || {}, null, 1).slice(0, 9000)}
 
@@ -689,10 +720,11 @@ ${JSON.stringify(outline || {}, null, 1).slice(0, 9000)}
 3. 在场与感知：谁在场、能否看到/听到；不在场的人不能对现场细节作出反应。
 4. 因果与规则：不得临时新增规则救场；不得把代价换到规则卡没有的状态；不得靠隐藏信息制造反转。
 5. 前后自相矛盾：同一章内对同一事实（编号、人物、时间、地点、生死、持有）的表述必须一致。
+6. 场景同构（结构复读）：把本章的 beat 链与“最近章节的场景骨架”对比。如果又是同一套场景功能（例：押一件→去同一家当铺验货→街上遇到一个被遗忘的亲人；或每章都是“去同一个地方办同一类交易→代价揭示”），报一条 type="formula"：写明与第几章同构、哪几步重复、换成什么事件类型或场景（换冲突轴/换地点/换代价呈现），并保留该章的卷阶梯功能。
 
-严重度：high=会让读者明确发现硬伤；medium=动机/信息链跳步；low=可改可不改。
+严重度：high=会让读者明确发现硬伤；medium=动机/信息链跳步或明显同构；low=可改可不改。
 只输出 JSON：
-{"issues":[{"severity":"high|medium|low","type":"evidence|knowledge|timeline|logic|rule","where":"beats[2].turn","quote":"原文短句","why":"为什么矛盾","fix":"最小改法"}]}
+{"issues":[{"severity":"high|medium|low","type":"evidence|knowledge|timeline|logic|rule|formula","where":"beats[2].turn","quote":"原文短句","why":"为什么矛盾/为什么同构","fix":"最小改法"}]}
 没有硬伤就输出 {"issues":[]}。不要复述大纲，不要给写作建议。`,
     },
   ];

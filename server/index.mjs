@@ -1202,6 +1202,17 @@ async function handle(req, res, url) {
       });
     }
 
+    if (c === 'rulebook' && d === 'relabel' && method === 'POST') {
+      const p = requireProject(id);
+      if (!p.bible?.rulebook?.state?.length) return fail(res, 400, '还没有规则卡，先生成规则卡再整理');
+      const active = runner.list(id).find((j) => ['running', 'queued'].includes(j.status));
+      if (active) return fail(res, 409, `任务「${active.title}」正在进行，等它结束再整理规则卡（避免写到一半标签变了）`);
+      const r = await A.relabelRulebook(p);
+      p.bible.rulebook = r.rulebook;
+      saveProject(p);
+      return ok(res, r);
+    }
+
     if (c === 'rulebook' && d === 'recompute' && method === 'POST') {
       const p = requireProject(id);
       const r = recomputeRuleStates(p);

@@ -1398,24 +1398,37 @@ const { spawn } = await import('node:child_process');
 
 /** 另起一个干净的测试服务：独立数据目录/库/密钥，默认 Mock，不碰任何真实数据 */
 async function startTestServer() {
-  const port = 4500 + Math.floor(Math.random() * 400);
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novel-forge-http-'));
-  const child = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: ROOT,
-    stdio: 'ignore',
-    env: {
-      ...process.env, PORT: String(port), NOVEL_DATA_DIR: dataDir,
-      NOVEL_DB: path.join(dataDir, 'http.db'), NOVEL_SECRETS: path.join(dataDir, 'secrets.json'),
-    },
-  });
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 60; i++) {
-    if (child.exitCode !== null) throw new Error(`测试服务提前退出（端口 ${port}）`);
-    try { if ((await fetch(`${base}/api/health`)).ok) return { child, base, dataDir }; } catch {}
-    await new Promise((r) => setTimeout(r, 250));
+  // 随机端口可能撞上本机别的服务（实测撞过 Project Hub：它的 /api/health 也回 200，导致导入返回 UNAUTHORIZED）
+  // 所以：① 就绪判断必须认墨炉自己的 health 形状（ok+provider）；② 撞了换端口重试。
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const port = 4500 + Math.floor(Math.random() * 400);
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'novel-forge-http-'));
+    const child = spawn(process.execPath, ['server/index.mjs'], {
+      cwd: ROOT,
+      stdio: 'ignore',
+      env: {
+        ...process.env, PORT: String(port), NOVEL_DATA_DIR: dataDir,
+        NOVEL_DB: path.join(dataDir, 'http.db'), NOVEL_SECRETS: path.join(dataDir, 'secrets.json'),
+      },
+    });
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let i = 0; i < 60; i++) {
+      if (child.exitCode !== null) break;
+      try {
+        const r = await fetch(`${base}/api/health`);
+        const d = await r.json().catch(() => null);
+        if (r.ok && d?.ok === true && typeof d.provider === 'string') { ready = true; break; }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (ready) return { child, base, dataDir };
+    child.kill();
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+    lastErr = new Error(`测试服务 15 秒内没有就绪（端口 ${port}，可能被别的服务占用）`);
   }
-  child.kill();
-  throw new Error('测试服务 15 秒内没有就绪');
+  throw lastErr;
 }
 // 直接走 http.request：fetch 会把 `//` 这类路径规范化掉，测不到真实请求行
 const rawRequest = (base, method, urlPath, body) => new Promise((resolve, reject) => {
@@ -1624,6 +1637,49 @@ await test('批量预演时长：优先按本项目实测耗时，缺大纲也�
   assert(/\(review \? u\.reviewSeconds : 0\)/.test(ui), '前端时长口径与后端不一致');
   assert(/missingOutlines \|\| 0\) \* \(u\.outlineSeconds/.test(ui), '前端未把缺大纲时间算进去');
   assert(/!u \|\| !u\.draftTokens/.test(ui), '大纲预演会走进写章公式（unit 无 draftTokens 时应跳过）');
+});
+
+await test('规则卡整理：短标签 + 仅程度类状态加表现词，key/数值不变', async () => {
+  store.saveConfig({ provider: 'mock' });
+  const p = makeProject('规则卡整理');
+  p.bible.rulebook.state = p.bible.rulebook.state.map((s) => (
+    s.key === 'credit' ? { ...s, label: '行业信用的等级程度', unit: '度' }
+      : s.key === 'privacy' ? { ...s, label: '暗纹私密还剩的份数' }
+        : { ...s, label: '剩余手感存续年数' }));
+  store.saveProject(p);
+  const A2 = await importFile('server/agents.mjs');
+  const r = await A2.relabelRulebook(p);
+  const byKey = new Map(r.rulebook.state.map((s) => [s.key, s]));
+  assert(byKey.get('years').initial === '47' && byKey.get('years').min === 0, '整理不该改 initial/min');
+  assert([...byKey.get('years').label].length <= 5, `可数状态标签应压到 ≤5 字：${byKey.get('years').label}`);
+  assert((byKey.get('years').cues || []).length === 0, '可数状态不应有表现词');
+  assert((byKey.get('privacy').cues || []).length === 0, '可数状态不应有表现词');
+  assert((byKey.get('credit').cues || []).length > 0, '程度类状态应有表现词');
+  assert(r.changed.length >= 2, `应有标签变化：${JSON.stringify(r.changed)}`);
+  const keys = r.rulebook.state.map((s) => s.key).join();
+  const r2 = await A2.relabelRulebook(p);
+  assert(r2.rulebook.state.map((s) => s.key).join() === keys, '整理改变了 key');
+  const src = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
+  assert(/rulebook.*relabel/.test(src) && /任务「\$\{active\.title\}」正在进行/.test(src), '整理接口缺少“任务进行中”保护');
+});
+
+await test('大纲逻辑审校带上最近章节骨架，能识别场景同构', async () => {
+  const P2 = await importFile('server/prompts.mjs');
+  const msg = P2.outlineLogicMessages({ project: makeProject('公式化'), outline: { beats: [] }, recentBlock: '第1章《押一件》：1) 押一件 → 遇到老妇' });
+  const text = msg[1].content;
+  assert(/最近章节的场景骨架/.test(text) && /第1章《押一件》/.test(text), '提示词未带最近章节骨架');
+  assert(/场景同构/.test(text) && /formula/.test(text), '缺少场景同构检查项');
+  const agents = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  const fn = agents.slice(agents.indexOf('export async function reviewOutlineLogic'));
+  const body = fn.slice(0, fn.indexOf('export async function repairOutlineLogic'));
+  assert(/recentBlock/.test(body) && /getChapter\(project\.id, n - back\)/.test(body), 'reviewOutlineLogic 未汇总最近章节骨架');
+  const repair = agents.slice(agents.indexOf('export async function repairOutlineLogic'));
+  const rbody = repair.slice(0, repair.indexOf('export function applyOutlineDraft'));
+  assert(/场景同构/.test(rbody), '大纲修复提示词缺少场景同构的修法');
+  const pipeline = fs.readFileSync(path.join(ROOT, 'server/pipeline.mjs'), 'utf8');
+  assert(/logicAudit = \{ ok: true, issues: logic\.issues/.test(pipeline), '首轮通过时未落盘逻辑审校结果（medium 场景同构会丢）');
+  const ui = fs.readFileSync(path.join(ROOT, 'web/js/views/outline.js'), 'utf8');
+  assert(/写前逻辑审校/.test(ui) && /logicAudit/.test(ui), '大纲页没有展示逻辑审校/场景同构');
 });
 
 console.log(`

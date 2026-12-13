@@ -396,6 +396,64 @@ export async function generateRulebook(project) {
   return { rulebook, usage: res.usage, cost: res.cost };
 }
 
+/**
+ * 整理规则卡状态标签：短标签 + 表现词（只改 label/unit/notes/cues，数值与 key 原样保留）。
+ * 用于旧作品：规则卡是早期生成的，标签带账本腔、没有 cues，正文无法自然落地。
+ */
+export async function relabelRulebook(project) {
+  const rb = project?.bible?.rulebook;
+  if (!rb?.state?.length) throw new Error('还没有规则卡，先生成规则卡再整理');
+  const res = await chatJSON({
+    messages: P.rulebookRelabelMessages({ project, bibleBlock: bibleBlock(project), rulebook: rb }),
+    role: 'utility', task: 'rulebook_labels',
+    ctx: { project, extra: {} }, temperature: 0.2,
+  });
+  account(project, res);
+  const updates = new Map((Array.isArray(res.data?.state) ? res.data.state : [])
+    .filter((x) => x && x.key)
+    .map((x) => [String(x.key).trim(), x]));
+  const clean = (v, max) => String(v || '').replace(/[《》「」『』“”"'"]/g, '').replace(/\s+/g, '').trim().slice(0, max);
+  const merged = JSON.parse(JSON.stringify(rb));
+  merged.state = (rb.state || []).map((s) => {
+    const u = updates.get(s.key);
+    if (!u) return { ...s };
+    const next = { ...s };
+    const label = clean(u.label, 6);
+    if (label && [...label].length >= 2) next.label = label;
+    const unit = clean(u.unit, 2);
+    if (unit) next.unit = unit;
+    const notes = String(u.notes || '').replace(/\s+/g, ' ').trim();
+    if (notes) next.notes = notes.slice(0, 60);
+    if (Array.isArray(u.cues)) next.cues = u.cues;
+    return next;
+  });
+  const normalized = normalizeRulebook(merged) || rb;
+  const labels = new Set();
+  for (const s of normalized.state) {
+    const l = String(s.label || s.key);
+    if (labels.has(l)) throw new Error(`整理后状态标签重复：「${l}」，已放弃本次整理`);
+    labels.add(l);
+  }
+  const audit = validateRulebook({ ...project, bible: { ...project.bible, rulebook: normalized } });
+  if (!audit.ok) {
+    throw new Error(`整理后的规则卡校验未通过：${formatRuleIssues(audit.issues.filter((x) => x.level === 'error'))}`);
+  }
+  const changed = [];
+  for (const s of normalized.state) {
+    const before = (rb.state || []).find((x) => x.key === s.key) || {};
+    if (String(before.label || '') !== String(s.label || '') || String(before.unit || '') !== String(s.unit || '')) {
+      changed.push({ key: s.key, before: before.label || '', after: s.label || '', unit: s.unit || '' });
+    }
+  }
+  return {
+    rulebook: normalized,
+    changed,
+    cues: normalized.state.filter((s) => (s.cues || []).length).map((s) => ({ key: s.key, cues: s.cues })),
+    usage: res.usage,
+    cost: res.cost,
+  };
+}
+
 export async function generateThemeCard(project) {
   if (!project?.bible) throw new Error('先生成全书圣经，再抽主题卡');
   const res = await chatJSON({
@@ -1031,6 +1089,7 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
 - 如果 ruleOps 的操作/代价与规则卡不符，替换成规则卡允许的操作与代价（保留这条规则操作）。
 - 如果原操作不在规则卡 terms 里（规则卡没为这类剧情事件定义操作），而本章账本状态实际不变：删掉这条 ruleOps，stateDelta 相关项写 0，并在 openQuestions 记一条「剧情涉及「X」，规则卡未定义对应操作，待作者确认」。
 - 如果原操作走的是 term.exception（例外分支：无效/落空/反噬）或这次操作没有成功：同样删掉该 ruleOps，stateDelta 写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；例外自带的代价不要自行扣数，写进 openQuestions。
+- 如果冲突来自例外分支的「减半/加倍/免除」这类数值（effects 没定义）：把相关 stateDelta 改成 0，reason 写「例外数值未在规则卡定义，待作者确认」，并在 openQuestions 记一条；不要自造 0.5/1.5 这类小数。
 - 如果剧情动作本身违反公理，改成本章能合法成立的动作，保留转折、冲突与钩子；
 ${bookHints}
 - 不得新增规则卡里没有的操作，不得让代价凭空消失，不得把累计状态直接重置为初值；
@@ -1174,11 +1233,18 @@ export async function reviewOutlineLogic(project, n) {
     summary ? `上一章摘要：${summary}` : '',
     prev?.outline ? `上一章大纲：${JSON.stringify(prev.outline).slice(0, 5000)}` : '',
   ].filter(Boolean).join('\n\n');
+  // 最近 3 章的场景骨架（标题 + 每个 beat 的目标→转折→钩子），用于识别“结构复读”
+  const recentBlock = [2, 3].map((back) => {
+    const ch = getChapter(project.id, n - back);
+    if (!ch?.outline) return '';
+    const beats = (ch.outline.beats || []).map((b, i) => `${i + 1}) ${b.goal || ''} → ${b.turn || ''}${b.exit_hook ? `；钩子：${b.exit_hook}` : ''}`);
+    return `第${n - back}章《${ch.title || ''}》：${beats.join(' / ')}`.slice(0, 900);
+  }).filter(Boolean).join('\n');
   const knowledgeBlock = knowledgeBoundaryBlock(project, memory, n, new Set(castNames(project)));
   try {
     const res = await chatJSON({
       messages: P.outlineLogicMessages({
-        project, outline: chapter.outline, knowledgeBlock, prevBlock, chapterN: n,
+        project, outline: chapter.outline, knowledgeBlock, prevBlock, recentBlock, chapterN: n,
       }),
       role: 'critic', task: 'outline_logic_review',
       ctx: { project, chapter: { n }, cast: castNames(project), extra: { gate: 'outline_logic' } },
@@ -1238,6 +1304,7 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
   · beat 自相矛盾（同一 beat 写了两件互斥的事/时序颠倒）→ 只改这两句的时序与措辞，保留该 beat 的目标、转折和钩子；两个互斥事实不能同时保留；
   · 知识边界（角色知道未登记的信息）→ 补信息来源（亲眼看到/别人告知/文书），或删掉该知识细节、改成猜疑与试探；
   · 账目与叙事不符（标题/台词里的次数、响数、层数与账本对不上）→ 改叙事里的数字或 stateDelta，二者取一；
+  · 场景同构（formula，结构复读）→ 换事件类型或场景：不要又把“押一件→同一家当铺验货→街上遇到被遗忘的人”写一遍；保留本章的卷阶梯功能与章末钩子，换冲突轴/地点/代价呈现方式；
   · 物证链断（既缺失又使用）→ 换一个等价物证，或补一次“取出/移交”的动作，写清位置与持有人；
   · 某条 high 与主线无关、确实无法在不改剧情的前提下解决 → 允许换掉该 beat 的具体物证/手法（保留功能），并在 openQuestions 记一条“待作者确认”；
 - 不得新增规则卡没有的规则/操作，不得靠隐藏信息制造反转；
@@ -1265,7 +1332,7 @@ ${attempt > 1 ? '- 这是第 2 次修复：上一轮仍有问题，说明只改�
     if (!deterministic.length && !high.length && !logic.skipped) {
       const ch2 = getChapter(project.id, n);
       ch2.outline.logicAudit = {
-        ok: true, issues: [], at: nowISO(), source: '大纲逻辑修复',
+        ok: true, issues: logic.issues || [], at: nowISO(), source: '大纲逻辑修复',
       };
       saveChapter(project.id, ch2);
       return { fixed: true, attempts: attempt, outline, issues: [], usage, cost };

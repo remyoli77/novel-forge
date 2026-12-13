@@ -387,6 +387,7 @@ function bibleHtml() {
         </div>
         <div class="row" style="gap:6px;flex-shrink:0">
           <button class="btn tiny" type="button" id="gen-rulebook">从圣经生成规则卡</button>
+          <button class="btn tiny ghost" type="button" id="relabel-rulebook" title="把状态标签压成 2–5 字、程度类状态补表现词；不改数值与操作">整理标签/表现词</button>
           <button class="btn tiny ghost" type="button" id="check-rulebook">校验规则</button>
         </div>
       </div>
@@ -606,6 +607,21 @@ function bind(root) {
       fillRulebookFields(root, r.rulebook);
       bibleDirty = true;
       toast('规则卡已生成，检查后记得保存圣经');
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  const relabelRule = $('#relabel-rulebook', root);
+  if (relabelRule) relabelRule.addEventListener('click', async () => {
+    if (bibleDirty) await saveBibleEdits();
+    if (!S.project.bible?.rulebook?.state?.length) return toast('还没有规则卡，先生成规则卡', 'warn');
+    try {
+      const r = await progress.track('整理规则卡标签', () => api.relabelRulebook(S.project.id), {
+        detail: '短标签 + 表现词；不改 key、初始值、下限与操作',
+      });
+      S.project.bible.rulebook = r.rulebook;
+      fillRulebookFields(root, r.rulebook);
+      const cueCount = (r.cues || []).length;
+      toast(`已整理 ${(r.changed || []).length} 个状态标签${cueCount ? `，${cueCount} 个状态加了表现词` : ''}（已保存）`);
     } catch (e) { toast(e.message, 'err'); }
   });
 

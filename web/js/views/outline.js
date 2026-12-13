@@ -221,6 +221,17 @@ function editorHtml() {
       <div class="small">${audit.issues.slice(0, 5).map((x) => `<div>· ${esc(x.message)}</div>`).join('')}${audit.issues.length > 5 ? `<div class="muted">还有 ${audit.issues.length - 5} 条…</div>` : ''}</div>
     </div>
     ${canRepairRules ? `<div class="btn-row" style="margin-top:8px"><button class="btn sm primary" id="repair-outline">一键按规则重建大纲</button><span class="tiny muted">保留剧情意图，只修 ruleOps / stateDelta 与不合法动作</span></div>` : ''}` : '';
+  // 写前逻辑审校（含场景同构）：首轮通过时也会有 medium 级提示，必须在大纲页可见
+  const logicAudit = o.logicAudit;
+  const logicIssues = Array.isArray(logicAudit?.issues) ? logicAudit.issues : [];
+  const logicHtml = logicIssues.length ? `
+    <div class="flag-row mt" style="align-items:flex-start">
+      <span class="chip ${logicIssues.some((x) => x.severity === 'high') ? 'bad' : 'warn'} tiny">写前逻辑审校 · ${logicIssues.length} 条</span>
+      <div class="small">
+        ${logicIssues.slice(0, 4).map((x) => `<div>· [${esc(x.severity || '')}/${esc(x.type || 'logic')}] ${esc(x.where || '')}：${esc(x.why || '')}${x.fix ? `<span class="muted">（改法：${esc(x.fix)}）</span>` : ''}</div>`).join('')}
+        ${logicIssues.length > 4 ? `<div class="muted">还有 ${logicIssues.length - 4} 条…</div>` : ''}
+      </div>
+    </div>` : '';
   const themeBlock = `<div class="card-sub">
     <div class="row" style="justify-content:space-between;align-items:center">
       <div class="sub-title">主题动作</div>
@@ -242,6 +253,7 @@ function editorHtml() {
       <span class="chip ${audit && !audit.ok ? 'bad' : 'plain'}">${esc(audit && !audit.ok ? '规则/连续性冲突' : o.hookType || '')}</span>
     </div>
     ${auditHtml}
+    ${logicHtml}
     <div class="col mt">
       <div class="field"><label>标题</label><input class="input" id="o-title" value="${esc(o.title || '')}" /></div>
       <div class="field"><label>本章作用（如何服务卷目标）</label><input class="input" id="o-purpose" value="${esc(o.purpose || '')}" /></div>

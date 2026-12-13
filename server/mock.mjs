@@ -1392,6 +1392,29 @@ export function mockJSON(task, ctx = {}) {
     };
   }
 
+  if (task === 'rulebook_labels') {
+    // 模拟“短标签 + 表现词”：去掉账本腔前缀/后缀，程度类状态补 3 个征兆词
+    const states = project.bible?.rulebook?.state || [];
+    const gauge = (s) => /^(档|级|层|度|成|分|率|指数|星|品)$/.test(String(s.unit || ''))
+      || /(档|等级|程度|稳定|信任|亲密|士气|声望|疲劳|伤势|病情)$/.test(String(s.label || ''));
+    return {
+      state: states.map((s) => {
+        let label = String(s.label || s.key)
+          .replace(/(剩余|累计|当前|目标|已)/g, '')
+          .replace(/(总数|数量|数|值)$/, '');
+        if ([...label].length > 5) label = [...label].slice(-5).join('');
+        if (!label) label = String(s.key);
+        return {
+          key: s.key,
+          label,
+          unit: String(s.unit || '').slice(0, 2),
+          notes: String(s.notes || '').slice(0, 40),
+          cues: gauge(s) ? ['气色', '脸色', '眼神'] : [],
+        };
+      }),
+    };
+  }
+
   if (task === 'rulebook' || task === 'rulebook_repair') {
     return {
       principles: [

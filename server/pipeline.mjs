@@ -602,6 +602,14 @@ export class JobRunner {
               message: `第${n}章大纲逻辑硬伤已修复（第 ${repaired.attempts} 次尝试）`,
             });
           }
+          // 首轮就通过时也要落盘审校结果：medium 级问题（比如“场景同构”）需要在大纲页可见
+          if (!logic.skipped && logic.ok) {
+            const chNow = getChapter(projectId, n);
+            if (chNow?.outline) {
+              chNow.outline.logicAudit = { ok: true, issues: logic.issues || [], at: nowISO(), source: '写前逻辑审校' };
+              saveChapter(projectId, chNow);
+            }
+          }
         }
         const drafts = Number(step.params.drafts) || 1;
         // 跨章流水线：写本章时预取下一章大纲，正文落盘后再应用，避免并发写 project
