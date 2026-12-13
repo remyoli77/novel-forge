@@ -1,0 +1,8 @@
+.root { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: var(--grad-page); }
+.blob { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .45; will-change: transform; }
+.blob1 { top: -15%; left: -10%; width: 520px; height: 520px; background: radial-gradient(circle, rgba(178, 196, 193, .55), transparent 70%); animation: drift 38s ease-in-out infinite; }
+.blob2 { top: -10%; right: -14%; width: 560px; height: 560px; background: radial-gradient(circle, rgba(174, 105, 105, .28), transparent 70%); animation: drift 48s ease-in-out infinite; }
+.blob3 { bottom: -20%; right: 4%; width: 580px; height: 580px; background: radial-gradient(circle, rgba(184, 137, 67, .17), transparent 70%); animation: drift 44s ease-in-out infinite; animation-delay: -8s; }
+.vignette { position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 52%, rgba(37, 42, 43, .08) 100%); }
+.mountain { position: absolute; left: 3%; bottom: -8%; width: 42vw; height: 35vh; opacity: .09; background: linear-gradient(145deg, transparent 0 42%, var(--secondary) 43% 45%, transparent 46%), linear-gradient(35deg, transparent 0 54%, var(--secondary) 55% 57%, transparent 58%); filter: blur(1px); transform: rotate(-4deg); }
+:global([data-theme='dark']) .mountain { opacity: .15; }

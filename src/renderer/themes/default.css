@@ -1,0 +1,98 @@
+/* ============================================================
+   墨鸾·七七 — Modern Ink visual system
+   宣纸日间 + 夜读模式
+   ============================================================ */
+
+:root,
+:root[data-theme='default'],
+:root[data-theme='paper'] {
+  --primary: #9f3f45;
+  --primary-soft: rgba(159, 63, 69, 0.10);
+  --primary-glow: rgba(159, 63, 69, 0.20);
+  --primary-deep: #7f3037;
+  --secondary: #314b59;
+  --accent: #b88943;
+  --accent-soft: rgba(184, 137, 67, 0.12);
+  --accent-deep: #8d642d;
+
+  --bg-base: #e9e3d7;
+  --bg-mist: #f7f3ea;
+  --bg-deep: #dcd4c5;
+  --ink-900: #252a2b;
+  --ink-600: #5f6665;
+  --ink-400: #89908d;
+  --ink-300: #b8bdb8;
+
+  --glass-bg: rgba(247, 243, 234, 0.78);
+  --glass-bg-strong: rgba(250, 247, 240, 0.94);
+  --glass-bg-soft: rgba(247, 243, 234, 0.52);
+  --glass-border: rgba(68, 67, 61, 0.13);
+  --glass-border-soft: rgba(68, 67, 61, 0.08);
+  --glass-shadow: 0 8px 28px rgba(53, 47, 38, 0.08), inset 0 1px 0 rgba(255,255,255,0.72);
+  --glass-shadow-lg: 0 18px 48px rgba(53, 47, 38, 0.13), inset 0 1px 0 rgba(255,255,255,0.8);
+  --glass-inset: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --glass-blur: blur(18px) saturate(110%);
+
+  --destructive: #a33d3d;
+  --ring: #9f3f45;
+  --muted: #eee9df;
+  --border: #d8d0c2;
+  --color-bg: var(--bg-base);
+  --color-paper: var(--bg-mist);
+  --text-strong: var(--ink-900);
+  --text-soft: var(--ink-600);
+  --text-muted: var(--ink-400);
+  --grad-page: radial-gradient(at 12% 5%, rgba(255,255,255,.75) 0, transparent 36%), radial-gradient(at 90% 12%, rgba(168,185,183,.24) 0, transparent 38%), linear-gradient(135deg, #eee9df 0%, #ded7c9 100%);
+  --ease-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+:root[data-theme='dark'] {
+  --primary: #d17170;
+  --primary-soft: rgba(209, 113, 112, .14);
+  --primary-glow: rgba(209, 113, 112, .22);
+  --primary-deep: #ef9790;
+  --secondary: #9bb3b3;
+  --accent: #c5a55a;
+  --accent-soft: rgba(197, 165, 90, .14);
+  --accent-deep: #dfbf72;
+  --bg-base: #1e2526;
+  --bg-mist: #273031;
+  --bg-deep: #151b1c;
+  --ink-900: #eee9df;
+  --ink-600: #c0c5bf;
+  --ink-400: #899491;
+  --ink-300: #53605e;
+  --glass-bg: rgba(39, 48, 49, .82);
+  --glass-bg-strong: rgba(44, 54, 54, .96);
+  --glass-bg-soft: rgba(39, 48, 49, .62);
+  --glass-border: rgba(238, 233, 223, .12);
+  --glass-border-soft: rgba(238, 233, 223, .08);
+  --glass-shadow: 0 8px 28px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.05);
+  --glass-shadow-lg: 0 18px 48px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06);
+  --glass-inset: inset 0 1px 0 rgba(255,255,255,.06);
+  --destructive: #df7670;
+  --ring: #d17170;
+  --muted: #303a3a;
+  --border: #45504f;
+  --color-bg: var(--bg-base);
+  --color-paper: var(--bg-mist);
+  --text-strong: var(--ink-900);
+  --text-soft: var(--ink-600);
+  --text-muted: var(--ink-400);
+  --grad-page: radial-gradient(at 15% 0%, rgba(82, 111, 111, .28) 0, transparent 40%), radial-gradient(at 90% 20%, rgba(126, 53, 56, .18) 0, transparent 38%), linear-gradient(135deg, #222b2c 0%, #171e1f 100%);
+}
+
+:root {
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+  --space-3xl: 64px;
+  --shadow-sm: 0 1px 2px rgba(34, 34, 30, .05);
+  --shadow-md: 0 4px 12px rgba(34, 34, 30, .08);
+  --shadow-lg: 0 14px 28px rgba(34, 34, 30, .12);
+  --shadow-xl: 0 22px 44px rgba(34, 34, 30, .16);
+}

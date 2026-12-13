@@ -1,0 +1,89 @@
+.root { position: relative; width: 248px; flex: 0 0 248px; display: flex; flex-direction: column; min-height: 0; padding: 22px 14px 14px; border-radius: 18px; color: var(--ink-600); background: color-mix(in srgb, var(--glass-bg) 88%, transparent); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); backdrop-filter: var(--glass-blur); z-index: 2; }
+.logoWrap { display: flex; align-items: center; gap: 10px; padding: 0 8px 18px; }
+.logoMark { width: 36px; height: 36px; display: grid; place-items: center; flex: 0 0 auto; color: #f8f1e5; background: var(--ink-900); border-radius: 10px 10px 10px 3px; font-family: 'STKaiti','KaiTi',serif; font-size: 20px; box-shadow: 4px 4px 0 var(--primary); }
+.logoText { display: flex; flex-direction: column; gap: 2px; }
+.logoTitle { font-family: 'STKaiti','KaiTi','Songti SC',serif; color: var(--ink-900); font-size: 18px; font-weight: 700; letter-spacing: .08em; }
+.logoSub { font-size: 10px; color: var(--ink-400); letter-spacing: .08em; }
+.mobileClose { display: none; margin-left: auto; border: 0; background: transparent; color: var(--ink-400); font-size: 24px; }
+.newBtn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent); border-radius: 9px; background: var(--primary); color: #fff9f2; font-size: 12px; font-weight: 600; transition: 180ms ease; }
+.newBtn:hover { background: var(--primary-deep); transform: translateY(-1px); }
+.nav { display: flex; flex-direction: column; gap: 3px; margin-top: 20px; }
+.navItem { position: relative; display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 0 11px; border-radius: 8px; color: var(--ink-600); text-decoration: none; font-size: 12px; transition: 180ms ease; }
+.navItem:hover { background: var(--primary-soft); color: var(--ink-900); }
+.navActive { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.navActive::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--primary); }
+.navStamp { margin-left: auto; color: var(--primary); font-size: 10px; border: 1px solid currentColor; padding: 2px 3px; border-radius: 2px; transform: rotate(-8deg); }
+.navCount { margin-left: auto; color: var(--ink-400); font-size: 10px; }
+.divider { height: 1px; margin: 14px 10px 10px; background: var(--glass-border); }
+.sectionLabel, .sectionHeader { padding: 0 10px 7px; color: var(--ink-400); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+.section { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin-top: 16px; }
+.sectionHeader { display: flex; justify-content: space-between; }
+.sectionHeader span:last-child { letter-spacing: 0; }
+.scroll { overflow-y: auto; min-height: 0; }
+.item { display: flex; align-items: center; width: 100%; gap: 8px; min-height: 34px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-600); text-align: left; font-size: 11px; transition: 180ms ease; }
+.item:hover, .itemActive { color: var(--ink-900); background: color-mix(in srgb, var(--secondary) 9%, transparent); }
+.itemActive .itemDot { background: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.itemDot { width: 5px; height: 5px; border-radius: 50%; background: var(--ink-300); flex: 0 0 auto; }
+.itemTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.footer { margin-top: 16px; padding: 12px 8px 4px; border-top: 1px solid var(--glass-border); }
+.profile { display: flex; align-items: center; gap: 9px; }
+.avatar { width: 30px; height: 30px; object-fit: cover; border-radius: 50%; border: 1px solid var(--glass-border); }
+.profileInfo { display: flex; flex-direction: column; gap: 2px; }
+.profileName { color: var(--ink-900); font-size: 11px; font-weight: 600; }
+.profileHint { color: var(--ink-400); font-size: 10px; }
+.collapseBtn { position: absolute; right: -11px; top: 50%; width: 22px; height: 34px; display: grid; place-items: center; border: 1px solid var(--glass-border); border-radius: 0 8px 8px 0; background: var(--glass-bg-strong); color: var(--ink-400); transform: translateY(-50%); }
+.collapseBtn svg { transform: rotate(180deg); }
+.collapsed { width: 58px; flex-basis: 58px; align-items: center; padding: 18px 8px; gap: 12px; }
+.collapsed .logoMark { width: 34px; height: 34px; font-size: 18px; box-shadow: none; }
+.iconBtn { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink-600); text-decoration: none; }
+.iconBtn:hover { background: var(--primary-soft); color: var(--primary); }
+.spacer { flex: 1; }
+.mobileTrigger, .scrim { display: none; }
+.root { position: relative; width: 248px; flex: 0 0 248px; display: flex; flex-direction: column; min-height: 0; padding: 22px 14px 14px; border-radius: 18px; color: var(--ink-600); background: color-mix(in srgb, var(--glass-bg) 88%, transparent); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); backdrop-filter: var(--glass-blur); z-index: 2; }
+.logoWrap { display: flex; align-items: center; gap: 10px; padding: 0 8px 18px; }
+.logoMark { width: 36px; height: 36px; display: grid; place-items: center; flex: 0 0 auto; color: #f8f1e5; background: var(--ink-900); border-radius: 10px 10px 10px 3px; font-family: 'STKaiti','KaiTi',serif; font-size: 20px; box-shadow: 4px 4px 0 var(--primary); }
+.logoText { display: flex; flex-direction: column; gap: 2px; }
+.logoTitle { font-family: 'STKaiti','KaiTi','Songti SC',serif; color: var(--ink-900); font-size: 18px; font-weight: 700; letter-spacing: .08em; }
+.logoSub { font-size: 10px; color: var(--ink-400); letter-spacing: .08em; }
+.mobileClose { display: none; margin-left: auto; border: 0; background: transparent; color: var(--ink-400); font-size: 24px; }
+.newBtn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent); border-radius: 9px; background: var(--primary); color: #fff9f2; font-size: 12px; font-weight: 600; transition: 180ms ease; }
+.newBtn:hover { background: var(--primary-deep); transform: translateY(-1px); }
+.nav { display: flex; flex-direction: column; gap: 3px; margin-top: 20px; }
+.navItem { position: relative; display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 0 11px; border-radius: 8px; color: var(--ink-600); text-decoration: none; font-size: 12px; transition: 180ms ease; }
+.navItem:hover { background: var(--primary-soft); color: var(--ink-900); }
+.navActive { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.navActive::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--primary); }
+.navStamp { margin-left: auto; color: var(--primary); font-size: 10px; border: 1px solid currentColor; padding: 2px 3px; border-radius: 2px; transform: rotate(-8deg); }
+.navCount { margin-left: auto; color: var(--ink-400); font-size: 10px; }
+.divider { height: 1px; margin: 14px 10px 10px; background: var(--glass-border); }
+.sectionLabel, .sectionHeader { padding: 0 10px 7px; color: var(--ink-400); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+.section { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin-top: 16px; }
+.sectionHeader { display: flex; justify-content: space-between; }
+.sectionHeader span:last-child { letter-spacing: 0; }
+.scroll { overflow-y: auto; min-height: 0; }
+.item { display: flex; align-items: center; width: 100%; gap: 8px; min-height: 34px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-600); text-align: left; font-size: 11px; transition: 180ms ease; }
+.item:hover, .itemActive { color: var(--ink-900); background: color-mix(in srgb, var(--secondary) 9%, transparent); }
+.itemActive .itemDot { background: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.itemDot { width: 5px; height: 5px; border-radius: 50%; background: var(--ink-300); flex: 0 0 auto; }
+.itemTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.footer { margin-top: 16px; padding: 12px 8px 4px; border-top: 1px solid var(--glass-border); }
+.profile { display: flex; align-items: center; gap: 9px; }
+.avatar { width: 30px; height: 30px; display: grid; place-items: center; color: #fff9f2; background: var(--secondary); border-radius: 50%; border: 1px solid var(--glass-border); font-size: 12px; }
+.profileInfo { display: flex; flex-direction: column; gap: 2px; }
+.profileName { color: var(--ink-900); font-size: 11px; font-weight: 600; }
+.profileHint { color: var(--ink-400); font-size: 10px; }
+.collapseBtn { position: absolute; right: -11px; top: 50%; width: 22px; height: 34px; display: grid; place-items: center; border: 1px solid var(--glass-border); border-radius: 0 8px 8px 0; background: var(--glass-bg-strong); color: var(--ink-400); transform: translateY(-50%); }
+.collapseBtn svg { transform: rotate(180deg); }
+.collapsed { width: 58px; flex-basis: 58px; align-items: center; padding: 18px 8px; gap: 12px; }
+.collapsed .logoMark { width: 34px; height: 34px; font-size: 18px; box-shadow: none; }
+.iconBtn { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--ink-600); text-decoration: none; }
+.iconBtn:hover { background: var(--primary-soft); color: var(--primary); }
+.spacer { flex: 1; }
+.mobileTrigger, .scrim { display: none; }
+@media (max-width: 760px) {
+  .root:not(.collapsed) { position: fixed; inset: 10px auto 10px 10px; width: min(290px, calc(100vw - 20px)); z-index: 30; transform: translateX(-110%); transition: transform 220ms var(--ease-soft); }
+  .root:not(.collapsed).mobileOpen { transform: translateX(0); }
+  .mobileClose { display: block; }
+  .mobileTrigger { position: fixed; top: 16px; left: 14px; z-index: 12; width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--glass-border); border-radius: 9px; background: var(--glass-bg-strong); color: var(--ink-600); }
+  .scrim { position: fixed; inset: 0; z-index: 25; display: block; border: 0; background: rgba(22, 27, 28, .28); }
+}

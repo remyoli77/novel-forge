@@ -1,0 +1,20 @@
+.root { width: min(100% - 32px, 760px); margin: 16px auto; border: 1px solid var(--glass-border); border-radius: 10px; background: var(--glass-bg-soft); overflow: hidden; animation: fadeUp 380ms var(--ease-soft) both; }
+.header { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 0; background: transparent; color: var(--ink-900); text-align: left; }
+.eyebrow { display: block; margin-bottom: 4px; color: var(--primary); font-size: 9px; letter-spacing: .14em; text-transform: uppercase; }
+.header strong { font-size: 13px; font-weight: 600; }
+.headerRight { display: flex; align-items: center; gap: 14px; }
+.live { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-400); font-size: 10px; white-space: nowrap; }
+.live i { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); animation: pulseDot 1.8s ease-in-out infinite; }
+.chevron { color: var(--ink-400); font-size: 18px; }
+.body { padding: 2px 16px 14px; border-top: 1px solid var(--glass-border-soft); }
+.timeline { padding: 13px 0 3px; }
+.step { display: flex; gap: 12px; min-height: 48px; color: var(--ink-400); }
+.line { position: relative; width: 20px; display: flex; justify-content: center; }
+.line::after { content: ''; position: absolute; top: 22px; bottom: -2px; width: 1px; background: var(--glass-border); }
+.step:last-child .line::after { display: none; }
+.dot { position: relative; z-index: 1; width: 18px; height: 18px; display: grid; place-items: center; border: 1px solid var(--glass-border); border-radius: 50%; background: var(--bg-mist); font-size: 9px; }
+.step strong { display: block; color: var(--ink-600); font-size: 11px; font-weight: 600; }
+.step p { margin: 3px 0 0; font-size: 10px; }
+.done .dot { color: #fff9f2; border-color: var(--secondary); background: var(--secondary); }.done strong { color: var(--ink-900); }.active .dot { color: #fff9f2; border-color: var(--primary); background: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }.active strong { color: var(--primary); }
+.action { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 11px; border-top: 1px solid var(--glass-border-soft); color: var(--ink-400); font-size: 10px; }.action button { border: 1px solid var(--glass-border); border-radius: 6px; padding: 5px 9px; color: var(--primary); background: transparent; font-size: 10px; }
+@media (max-width: 560px) { .root { width: calc(100% - 20px); } .live { display: none; } }

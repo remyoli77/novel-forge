@@ -1,0 +1,62 @@
+.base {
+  position: relative;
+  border-radius: 20px;
+  isolation: isolate;
+}
+
+.panel {
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), var(--glass-inset);
+}
+
+.card {
+  background: var(--glass-bg-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), var(--glass-inset);
+}
+
+.chip {
+  background: var(--glass-bg);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid var(--glass-border-soft);
+  box-shadow: 0 2px 12px rgba(60, 50, 80, 0.05), var(--glass-inset);
+}
+
+.input {
+  background: var(--glass-bg-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-inset);
+  transition:
+    border-color 240ms var(--ease-soft),
+    box-shadow 240ms var(--ease-soft),
+    background 240ms var(--ease-soft);
+}
+
+.input:focus-within {
+  border-color: rgba(255, 138, 122, 0.55);
+  box-shadow:
+    var(--glass-inset),
+    0 0 0 4px rgba(255, 138, 122, 0.16),
+    0 8px 28px rgba(255, 138, 122, 0.18);
+}
+
+.floating {
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(40px) saturate(180%);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-lg), var(--glass-inset);
+}
+
+/* radii */
+.r-2xl { border-radius: 20px; }
+.r-3xl { border-radius: 28px; }
+.r-full { border-radius: 9999px; }

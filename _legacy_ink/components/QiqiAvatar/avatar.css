@@ -1,0 +1,27 @@
+/* 七七立绘动画 keyframes — 真实图片版本 */
+
+@keyframes qiqiBreath {
+  0%, 100% {
+    transform: scale(var(--qiqi-scale, 1.05)) translateY(0);
+  }
+  50% {
+    transform: scale(calc(var(--qiqi-scale, 1.05) * 1.012)) translateY(-2px);
+  }
+}
+
+@keyframes glowPulse {
+  0%, 100% {
+    opacity: 0.7;
+    transform: translateX(-50%) scaleX(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-50%) scaleX(1.05);
+  }
+}
+
+/* 思考中头像轻微缩放聚焦 */
+@keyframes qiqiThinking {
+  0%, 100% { filter: saturate(1.05) contrast(1.02) brightness(1); }
+  50%      { filter: saturate(1.15) contrast(1.05) brightness(1.05); }
+}

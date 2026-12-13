@@ -1,0 +1,25 @@
+/* ============================================================
+   墨鸾·七七 国风主题 — cherry (樱粉亲密)
+   ============================================================ */
+:root[data-theme='cherry'] {
+  --color-bg: #F8E6E8;
+  --color-fg: #3A2530;
+  --color-paper: #F8D7DA;
+  --color-primary: #D6587A;     /* 桃夭 */
+  --color-secondary: #A6B89A;   /* 嫩柳 */
+  --color-accent: #E8B79A;      /* 杏色 */
+  --color-surface: #FFF1F1;
+  --color-ink: #6B4555;
+  --color-cherry: #F8C4C9;
+  --color-bronze: #B07A6E;
+
+  --text-strong: #3A2530;
+  --text-soft:   #6B4555;
+  --text-muted:  #A08088;
+
+  --grad-paper: linear-gradient(180deg, #FFF1F1 0%, #F8D7DA 100%);
+  --shadow-paper: 0 2px 16px rgba(214, 88, 122, 0.12);
+  --shadow-ink:   0 6px 28px rgba(214, 88, 122, 0.22);
+  --shadow-seal:  0 1px 3px rgba(214, 88, 122, 0.4),
+                  inset 0 0 0 1px rgba(214, 88, 122, 0.22);
+}

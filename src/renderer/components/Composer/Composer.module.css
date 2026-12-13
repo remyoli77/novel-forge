@@ -1,0 +1,17 @@
+.root { position: relative; padding: 14px 16px 18px; }
+.box { border: 1px solid var(--glass-border); border-radius: 12px; background: var(--glass-bg-strong); box-shadow: var(--glass-shadow-lg); transition: 180ms ease; }
+.box:focus-within { border-color: color-mix(in srgb, var(--primary) 48%, transparent); box-shadow: 0 0 0 3px var(--primary-soft), var(--glass-shadow-lg); }
+.textarea { width: 100%; min-height: 26px; max-height: 180px; padding: 14px 16px 4px; border: 0; outline: 0; resize: none; background: transparent; color: var(--ink-900); font: inherit; font-size: 13px; line-height: 1.55; }
+.textarea::placeholder { color: var(--ink-400); }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px 10px 12px; }
+.left, .right { display: flex; align-items: center; gap: 4px; }
+.toolBtn { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--ink-600); }
+.toolBtn:hover { background: var(--primary-soft); color: var(--primary); }
+.hint { display: inline-flex; gap: 5px; padding-left: 8px; color: var(--ink-400); font-size: 10px; }
+.modelChip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--glass-border); border-radius: 7px; color: var(--ink-600); background: var(--glass-bg-soft); font-size: 11px; }
+.modelDot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+.sendBtn { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px; color: #fff9f2; background: var(--primary); box-shadow: 0 5px 12px var(--primary-glow); transition: 180ms ease; }
+.sendBtn:hover:not(:disabled) { background: var(--primary-deep); transform: translateY(-1px); }
+.sendBtn:disabled { cursor: not-allowed; background: var(--ink-300); box-shadow: none; }
+.stopBtn { background: var(--ink-900); }
+@media (max-width: 560px) { .hint, .modelChip { display: none; } .root { padding-left: 10px; padding-right: 10px; } }

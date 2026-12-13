@@ -1,0 +1,25 @@
+/* ============================================================
+   墨鸾·七七 国风主题 — dark (黛色深夜, 22:00-08:00)
+   ============================================================ */
+:root[data-theme='dark'] {
+  --color-bg: #0E1424;          /* 黛色 */
+  --color-fg: #E8E5DC;
+  --color-paper: #1A2238;
+  --color-primary: #E76F51;     /* 落霞 */
+  --color-secondary: #4F8A8B;   /* 鸦青 */
+  --color-accent: #C8A165;      /* 描金 */
+  --color-surface: #2A3650;
+  --color-ink: #E8E5DC;
+  --color-cherry: #B8748A;
+  --color-bronze: #8B6F47;
+
+  --text-strong: #F2EFE6;
+  --text-soft:   #B8B5AC;
+  --text-muted:  #6E6B62;
+
+  --grad-paper: linear-gradient(180deg, #1A2238 0%, #0E1424 100%);
+  --shadow-paper: 0 2px 16px rgba(0, 0, 0, 0.4);
+  --shadow-ink:   0 6px 28px rgba(0, 0, 0, 0.5);
+  --shadow-seal:  0 1px 3px rgba(231, 111, 81, 0.5),
+                  inset 0 0 0 1px rgba(231, 111, 81, 0.25);
+}
