@@ -1557,9 +1557,34 @@ async function handle(req, res, url) {
       const outTok = tokens - inTok;
       const pricing = { inputPerM: cfg.pricing?.inputPerM || 0, outputPerM: cfg.pricing?.outputPerM || 0 };
       const cost = (inTok / 1e6) * pricing.inputPerM + (outTok / 1e6) * pricing.outputPerM;
+      // 时长按本项目最近的实测耗时估（usageLog 里有每次调用的 ms），没有足够样本才退回固定常数。
+      // 真实模型一次正文 50–110 秒、固定常数 35 秒会把 20 分钟的批量说成 6 分钟。
+      const medianSeconds = (re, fallback, lo, hi, minSamples = 3) => {
+        const vals = (p.usageLog || [])
+          .filter((e) => re.test(String(e.task || '')) && Number(e.ms) > 0)
+          .slice(-80)
+          .map((e) => Number(e.ms) / 1000)
+          .sort((a, b) => a - b);
+        if (vals.length < minSamples) return { seconds: fallback, samples: 0 };
+        const mid = vals[Math.floor(vals.length / 2)];
+        return { seconds: Math.round(Math.min(hi, Math.max(lo, mid))), samples: vals.length };
+      };
+      const draftM = medianSeconds(/^(prose|prose_draft|prose_ab|continue)$/, 35, 15, 300);
+      const judgeM = medianSeconds(/^judge_drafts$/, 12, 5, 120);
+      const reviewM = medianSeconds(/^(review|adversary)$/, 18, 5, 120);
+      const chronicleM = medianSeconds(/^chronicle$/, 12, 5, 90);
+      const outlineM = medianSeconds(/^outline$/, 28, 10, 180);
+      const fixedSeconds = 4;
+      const reviewCalls = review ? (dual ? 2 : 1) : 0;
       const seconds = type === 'outline'
-        ? Math.ceil(range.length / 3) * 28
-        : range.length * (35 * drafts + (drafts > 1 ? 12 : 0) + (review ? 18 : 0) + (chronicle ? 12 : 0) + 4);
+        ? (p.bible?.rulebook ? range.length : Math.ceil(range.length / 3)) * outlineM.seconds
+        : missingOutlines * outlineM.seconds + range.length * (
+          draftM.seconds * drafts
+          + (drafts > 1 ? judgeM.seconds : 0)
+          + reviewCalls * reviewM.seconds
+          + (chronicle ? chronicleM.seconds : 0)
+          + fixedSeconds
+        );
       return ok(res, {
         plan: {
           type, from, to, chapters: range.length, missingOutlines,
@@ -1570,9 +1595,13 @@ async function handle(req, res, url) {
             draftTokens: 5200 + Math.round(targetWords * 1.4), judgeTokens: 6000,
             reviewTokens: 5000, chronicleTokens: 4600, fixedTokens: 900,
             missingOutlineTokens: 3800,
-            draftSeconds: 35, judgeSeconds: 12, reviewSeconds: 18,
-            chronicleSeconds: 12, fixedSeconds: 4,
-          } : null,
+            draftSeconds: draftM.seconds, judgeSeconds: judgeM.seconds, reviewSeconds: reviewM.seconds,
+            chronicleSeconds: chronicleM.seconds, outlineSeconds: outlineM.seconds, fixedSeconds,
+          } : {
+            outlineSeconds: outlineM.seconds,
+          },
+          secondsSource: [draftM, judgeM, reviewM, chronicleM, outlineM].every((x) => x.samples > 0) ? 'history' : 'default',
+          latencySamples: { draft: draftM.samples, review: reviewM.samples, chronicle: chronicleM.samples, outline: outlineM.samples },
           approved: range.filter((m) => m.status === 'approved').length,
           written: range.filter((m) => m.wordCount > 0).length,
         },

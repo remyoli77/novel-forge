@@ -1366,10 +1366,11 @@ await test('超长压缩：超过 1.3 倍才压，压后必须守住契约与坏
   assert(/compressionBadness/.test(body), '压缩未使用专用坏度（会被 cast/rhythm 噪声误拒）');
   assert(/COMPRESSION_HARD_TYPES/.test(src) && /'length'/.test(src), '压缩坏度未包含 length 等硬类型');
   assert(/mustRegex/.test(body) && /contractOk/.test(body), '缺少硬契约保护');
-  // 最多两轮：一次常压不到目标（实测 809 字稿要求 690 仍给 800+）
+  // 最多两轮；第一轮没压到位时，只要确实变短就带着“还差多少字”再压一轮（实测一轮只删 88 字）
   assert(/attempt <= 2/.test(body), '缺少压缩轮次上限');
   assert(/compressAudit/.test(body), '缺少压缩审计');
-  assert(/cw >= baseWords \* 0\.95/.test(body), '缺少“没变短就停手”的保护');
+  assert(/forceHint/.test(body) && /还差 \$\{Math\.max\(1, cw - hi\)\} 字/.test(body), '缺少第二轮“还差多少字”的强制提示');
+  assert(/cw >= baseWords\) break/.test(body), '缺少“没变短就停手”的保护');
   // 压缩任务要按正文类任务发（关推理、给足预算）
   const llm = fs.readFileSync(path.join(ROOT, 'server/llm.mjs'), 'utf8');
   assert(/PROSE_TASKS = new Set\(\[[^\]]*'compress'/.test(llm), 'compress 未归入正文类任务');
@@ -1600,6 +1601,28 @@ await test('大纲冲突需人工时任务转暂停，重试只补未通过的�
   assert(/skipValid: true/.test(src), '重试未只补未通过的章');
   const agents = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
   assert(/skipValid && hasValidOutline\(n\)/.test(agents), 'generateOutlineBatch 未按 skipValid 跳过已通过的章');
+});
+
+await test('大纲逻辑修复提示词：按问题类型给合法出路，不只改词句', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  const fn = src.slice(src.indexOf('export async function repairOutlineLogic'));
+  const body = fn.slice(0, fn.indexOf('export function applyOutlineDraft'));
+  assert(/按问题类型给合法出路/.test(body), '缺少“按问题类型给出路”的总要求');
+  assert(/beat 自相矛盾/.test(body) && /知识边界/.test(body) && /账目与叙事不符/.test(body), '缺少自相矛盾/知识边界/账目不符的修复路径');
+  assert(/待作者确认/.test(body), '无法解决的 high 未要求写 openQuestions');
+  assert(/第 2 次修复/.test(body), '第二次修复未放宽到可换等价物证');
+});
+
+await test('批量预演时长：优先按本项目实测耗时，缺大纲也计时，双审校算两次', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
+  assert(/medianSeconds/.test(src) && /usageLog/.test(src), 'batch-plan 未按 usageLog 实测耗时估算');
+  assert(/missingOutlines \* outlineM\.seconds/.test(src), '写章预演未把缺大纲的时间算进去');
+  assert(/reviewCalls \* reviewM\.seconds/.test(src), '双审校时长未按两次调用计');
+  assert(/secondsSource/.test(src) && /latencySamples/.test(src), '缺少估算来源与样本数');
+  const ui = fs.readFileSync(path.join(ROOT, 'web/js/batch.js'), 'utf8');
+  assert(/reviewCalls \* u\.reviewSeconds/.test(ui), '前端时长未按审校调用数计');
+  assert(/missingOutlines \|\| 0\) \* \(u\.outlineSeconds/.test(ui), '前端未把缺大纲时间算进去');
+  assert(/!u \|\| !u\.draftTokens/.test(ui), '大纲预演会走进写章公式（unit 无 draftTokens 时应跳过）');
 });
 
 console.log(`

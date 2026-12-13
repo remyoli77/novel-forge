@@ -2,7 +2,7 @@ import { $, openModal, closeModal, esc, fmt } from './ui.js';
 
 function estimate(plan, { drafts, review, chronicle }) {
   const u = plan.unit;
-  if (!u) return plan;
+  if (!u || !u.draftTokens) return plan;
   const chapters = plan.chapters || 0;
   const reviewCalls = review ? (plan.dualReview ? 2 : 1) : 0;
   const calls = (plan.missingOutlines || 0)
@@ -19,10 +19,11 @@ function estimate(plan, { drafts, review, chronicle }) {
   const outTok = tokens - inTok;
   const cost = (inTok / 1e6) * (plan.pricing?.inputPerM || 0)
     + (outTok / 1e6) * (plan.pricing?.outputPerM || 0);
-  const seconds = chapters * (
+  // 时长与服务端口径一致：缺大纲也要算时间；双审校是两次调用
+  const seconds = (plan.missingOutlines || 0) * (u.outlineSeconds || 0) + chapters * (
     u.draftSeconds * drafts
     + (drafts > 1 ? u.judgeSeconds : 0)
-    + (review ? u.reviewSeconds : 0)
+    + reviewCalls * u.reviewSeconds
     + (chronicle ? u.chronicleSeconds : 0)
     + u.fixedSeconds
   );
@@ -37,7 +38,7 @@ export function previewBatch({ title, plan, showOptions = true, onStart, default
       <div class="stat"><div class="st-label">章节</div><div class="st-value">${plan.chapters}</div><div class="st-sub">缺大纲 ${plan.missingOutlines} 章</div></div>
       <div class="stat"><div class="st-label">模型调用</div><div class="st-value" id="bp-calls">${fmt(plan.calls)}</div><div class="st-sub">${plan.dualReview ? '含双审校' : '单审校'}</div></div>
       <div class="stat"><div class="st-label">预计 tokens</div><div class="st-value" id="bp-tokens">${fmt(plan.tokens)}</div><div class="st-sub">输入+输出</div></div>
-      <div class="stat"><div class="st-label">预计费用</div><div class="st-value" id="bp-cost">${plan.cost.toFixed(3)}</div><div class="st-sub">约 <span id="bp-mins">${Math.max(1, Math.round((plan.seconds || 0) / 60))}</span> 分钟</div></div>
+      <div class="stat"><div class="st-label">预计费用</div><div class="st-value" id="bp-cost">${plan.cost.toFixed(3)}</div><div class="st-sub">${plan.secondsSource === 'history' ? '按本项目实测耗时，' : ''}约 <span id="bp-mins">${Math.max(1, Math.round((plan.seconds || 0) / 60))}</span> 分钟</div></div>
     </div>
     ${plan.written ? `<div class="flag-row"><span class="chip warn tiny">覆盖</span><span>${plan.written} 章已有正文${plan.approved ? `（其中 ${plan.approved} 章已定稿）` : ''}，生成会新增版本并降级为草稿。</span></div>` : ''}
     ${showOptions ? `

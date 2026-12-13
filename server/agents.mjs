@@ -1234,8 +1234,14 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
 - 保留原大纲的 beat 数量、事件顺序、转折、章末钩子和 mustInclude/mustAvoid；
 - 只改与上述矛盾相关的句子；物证缺失/被带走/锁进铁盒后，不能在同一章被拿出使用；必须写清谁持有、在哪、何时转移；
 - 角色只能使用其“已知”内的信息；不在场的人不能知道现场细节；
+- **按问题类型给合法出路，不要只改词句硬凑**：
+  · beat 自相矛盾（同一 beat 写了两件互斥的事/时序颠倒）→ 只改这两句的时序与措辞，保留该 beat 的目标、转折和钩子；两个互斥事实不能同时保留；
+  · 知识边界（角色知道未登记的信息）→ 补信息来源（亲眼看到/别人告知/文书），或删掉该知识细节、改成猜疑与试探；
+  · 账目与叙事不符（标题/台词里的次数、响数、层数与账本对不上）→ 改叙事里的数字或 stateDelta，二者取一；
+  · 物证链断（既缺失又使用）→ 换一个等价物证，或补一次“取出/移交”的动作，写清位置与持有人；
+  · 某条 high 与主线无关、确实无法在不改剧情的前提下解决 → 允许换掉该 beat 的具体物证/手法（保留功能），并在 openQuestions 记一条“待作者确认”；
 - 不得新增规则卡没有的规则/操作，不得靠隐藏信息制造反转；
-${attempt > 1 ? '- 如果矛盾来自某个 beat 的核心物证/事件，允许改该 beat 的物证链或事件细节（换一个等价物证），但必须保留该 beat 的目标、转折功能和章末钩子；不要为了保留原句而留下硬伤。\n' : ''}- 输出完整大纲 JSON，不要解释。`;
+${attempt > 1 ? '- 这是第 2 次修复：上一轮仍有问题，说明只改词句不够。允许替换等价物证/事件细节，但必须保留该 beat 的目标、转折功能和章末钩子；不要为了保留原句而留下硬伤。\n' : ''}- 输出完整大纲 JSON，不要解释。`;
     const prep = prepareOutline(project, n, { ruleRepairBlock: repairBlock });
     const res = await chatJSON({
       messages: prep.messages,
@@ -1599,6 +1605,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
     const patterns = Array.isArray(ctx.chapter?.outline?.mustRegex) ? ctx.chapter.outline.mustRegex : [];
     let base = text;
     let guardHint = '';
+    let forceHint = '';
     for (let attempt = 1; attempt <= 2; attempt++) {
       const baseWords = countWords(base);
       if (baseWords <= hi) break;
@@ -1617,6 +1624,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
                 '可以删：重复的景物描写、形容词堆叠、解释性心理、同义反复的过渡句；必要时整段删除最不重要的场景描写。',
                 '不要合并场景，不要改人名，不要新增或删掉任何一笔交易/规则操作。',
                 guardHint,
+                forceHint,
                 '只输出压缩后的正文，不要标题、不要说明。',
                 '',
                 `【正文】`,
@@ -1658,9 +1666,11 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
           }
           break;
         }
-        // 还没进区间：确认确实变短了才继续第二轮，否则停手
-        if (cw >= baseWords * 0.95) break;
+        // 还没进区间：只要确实变短了就继续第二轮，并明确告诉模型还差多少字；
+        // 真实实测模型第一轮只删了 88 字（1995→1907），旧逻辑按 0.95 停手，结果 42% 超长留到成稿。
+        if (attempt >= 2 || cw >= baseWords) break;
         base = compressed;
+        forceHint = `上一轮只压到 ${cw} 字（要求 ≤ ${hi}），还差 ${Math.max(1, cw - hi)} 字。这一轮必须整段删除最不重要的场景、重复的景物描写和解释性心理，至少删掉 ${Math.max(1, cw - hi)} 字；不要只改词或删单个形容词。`;
       } catch {
         break; // 压缩失败不影响原稿
       }
