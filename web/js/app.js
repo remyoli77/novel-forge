@@ -13,6 +13,8 @@ import * as timeline from './views/timeline.js';
 import * as materials from './views/materials.js';
 import * as evalView from './views/eval.js';
 import * as reviewrules from './views/reviewrules.js';
+import * as studio from './views/studio.js';
+import * as libraryView from './views/library.js';
 import * as progress from './progress.js';
 import * as sound from './sound.js';
 import * as notify from './notify.js';
@@ -20,7 +22,8 @@ import { drawThemes } from './themes.js';
 import { initAppearance } from './appearance.js';
 import { openAppearance } from './appearance-panel.js';
 
-const VIEWS = { concept, intro, outline, write, canon, timeline, materials, eval: evalView, reviewrules };
+const VIEWS = { concept, intro, outline, write, canon, timeline, materials, eval: evalView, reviewrules, studio, library: libraryView };
+const NO_PROJECT_VIEWS = new Set(['studio', 'library']);
 
 /* ---------------- 壳层渲染 ---------------- */
 
@@ -195,14 +198,16 @@ function renderView() {
   const root = $('#view');
   const viewClass = { write: 'view write-view', outline: 'view outline-view' }[S.view] || 'view';
   root.className = viewClass;
-  if (!S.project) {
+  if (!S.project && !NO_PROJECT_VIEWS.has(S.view)) {
     root.innerHTML = `<div class="empty" style="margin-top:12vh">
       <div class="e-icon">卷</div><h3>还没有作品</h3>
-      <p>从一句话开始，或导入已有作品。</p>
+      <p>一句话开书，或导入已有作品。</p>
       <div class="btn-row" style="justify-content:center">
-        <button class="btn primary" id="empty-new">新建长篇</button>
+        <button class="btn primary" id="empty-studio">对话开书</button>
+        <button class="btn" id="empty-new">新建长篇</button>
         <button class="btn" id="empty-import">导入作品</button>
       </div></div>`;
+    $('#empty-studio')?.addEventListener('click', () => navigate('studio'));
     $('#empty-new').addEventListener('click', openLibrary);
     $('#empty-import').addEventListener('click', openImport);
     return;
@@ -1230,6 +1235,29 @@ async function openConfig() {
         <textarea class="input" id="ap-notes" rows="2" placeholder="例如：每章至少一次具体动作；避免大段设定说明">${esc(ap.notes || '')}</textarea></div>
     </div>
 
+    <div class="card mb" style="padding:14px" id="library-card">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+        <div>
+          <strong class="serif">作品库</strong>
+          <div class="tiny muted" style="margin-top:2px">生成完成的正文写到这个目录（book.md + 分章 md + book.json）。<b>指到 OneDrive / 坚果云 / iCloud 的同步文件夹，就由网盘客户端完成“云端同步”</b>；服务端只写本地文件，不接账号。</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn sm ghost" id="lib-check">保存并检查</button>
+          <button class="btn sm ghost" id="lib-open">打开目录</button>
+        </div>
+      </div>
+      <div class="grid-2 mt">
+        <div class="field"><label>存储目录（绝对路径，留空=默认）</label>
+          <input class="input" id="lib-root" value="${esc(c.library?.root || '')}" placeholder="例如 D:/小说/墨炉作品 或 C:/Users/你/Nutstore/墨炉" /></div>
+        <div class="field"><label>自动落盘</label>
+          <label class="small" style="display:flex;gap:6px;align-items:center;margin-top:6px">
+            <input type="checkbox" id="lib-autowrite" ${c.library?.autoWrite !== false ? 'checked' : ''} /> 写完一章 / 定稿后自动写入作品库
+          </label>
+          <div class="tiny muted">关闭后只能在作品库页点「重新写入」。</div>
+        </div>
+      </div>
+    </div>
+
     <details class="card mb" style="padding:14px">
       <summary class="serif" style="cursor:pointer">高级参数与存储</summary>
       <div class="grid-4 mt">
@@ -1828,6 +1856,20 @@ async function openConfig() {
         } catch (e) { toast(e.message, 'err'); }
       });
 
+      $('#lib-check', m)?.addEventListener('click', async () => {
+        try {
+          await api.saveConfig({ library: { root: $('#lib-root', m).value.trim(), autoWrite: $('#lib-autowrite', m).checked } });
+          const r = await api.libraryCheck();
+          toast(`目录可用：${r.root}${r.custom ? '' : '（默认）'}`);
+        } catch (e) { toast(e.message, 'err'); }
+      });
+      $('#lib-open', m)?.addEventListener('click', async () => {
+        try {
+          await api.saveConfig({ library: { root: $('#lib-root', m).value.trim(), autoWrite: $('#lib-autowrite', m).checked } });
+          await api.libraryOpenRoot();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+
       api.systemStats().then((r) => { $('#db-stats', m).textContent = fmtDb(r.stats); }).catch(() => {});
 
       $('#cfg-test', m).addEventListener('click', async () => {
@@ -1902,6 +1944,10 @@ async function openConfig() {
             wordsPerChapter: Number($('#ap-words', m).value) || 0,
             taboos: $('#ap-taboos', m).value.trim(),
             notes: $('#ap-notes', m).value.trim(),
+          },
+          library: {
+            root: $('#lib-root', m).value.trim(),
+            autoWrite: $('#lib-autowrite', m).checked,
           },
           pricing: active.pricing,
           jsonNoReasoning: $('#cfg-json-noreason', m).checked,

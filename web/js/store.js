@@ -47,7 +47,7 @@ export async function bootstrap() {
 export function parseRoute() {
   const hash = location.hash.replace(/^#\/?/, '');
   const [view, n] = hash.split('/');
-  const views = ['concept', 'intro', 'outline', 'write', 'canon', 'timeline', 'materials', 'eval', 'reviewrules'];
+  const views = ['studio', 'library', 'concept', 'intro', 'outline', 'write', 'canon', 'timeline', 'materials', 'eval', 'reviewrules'];
   S.view = views.includes(view) ? view : 'concept';
   if (n) S.n = Number(n) || 1;
 }

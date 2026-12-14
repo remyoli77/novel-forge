@@ -194,6 +194,8 @@ export const DEFAULT_CONFIG = {
     genres: '', style: '', pov: '', tense: '', wordsPerChapter: 0, platform: '',
     taboos: '', notes: '',
   },
+  // 作品库：生成完的正文落盘目录（指到网盘同步夹即“云端同步”）
+  library: { root: '', autoWrite: true },
   temperature: 0.85,
   maxTokens: 2200,
   contextBudgetRatio: 0.55,
@@ -396,6 +398,7 @@ export function getConfig() {
     tiers: { ...DEFAULT_CONFIG.tiers, ...(saved.tiers || {}) },
     detector: { ...DEFAULT_CONFIG.detector, ...(saved.detector || {}) },
     authorProfile: { ...DEFAULT_CONFIG.authorProfile, ...(saved.authorProfile || {}) },
+    library: { ...DEFAULT_CONFIG.library, ...(saved.library || {}) },
     apiKey: activeKey,
   };
 
@@ -631,6 +634,15 @@ export function saveConfig(patch = {}) {
   };
   if (patch.detector) next.detector = { ...current.detector, ...patch.detector };
   if (patch.authorProfile) next.authorProfile = { ...current.authorProfile, ...patch.authorProfile };
+  if (patch.library) {
+    // 嵌套合并：只传 autoWrite 时不能把 root 丢掉
+    next.library = {
+      ...(current.library || {}),
+      ...patch.library,
+      root: String(patch.library.root ?? current.library?.root ?? '').trim().slice(0, 1000),
+      autoWrite: patch.library.autoWrite === undefined ? (current.library?.autoWrite !== false) : !!patch.library.autoWrite,
+    };
+  }
   // 落库前清空密钥字段；读取时由 getConfig 从 env/secrets 回填
   next.apiKey = '';
   if (next.detector) next.detector = { ...next.detector, apiKey: '' };

@@ -54,6 +54,10 @@
     "taboos": "",
     "notes": ""
   },
+  "library": {
+    "root": "",
+    "autoWrite": true
+  },
   "sensitiveWords": [],
   "mcpReadonly": {
     "enabled": false,

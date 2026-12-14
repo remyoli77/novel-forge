@@ -43,6 +43,47 @@ ${repair ? `\n【上一版未通过】${repair}\n必须重写，不要解释。`
   ];
 }
 
+/* ---------------- 0a. 对话开书：一句话 → 设定卡（brief） ---------------- */
+
+export function chatBookMessages({ history = [] } = {}) {
+  const GENRES = '玄幻、仙侠、都市、悬疑、科幻、言情、历史、无限流、克苏鲁、种田、宫斗';
+  const STYLES = '冷峻白描、古典雅致、网文爽感、电影感、轻小说、意识流';
+  const POVS = '第一人称、第三人称限知、第三人称全知、双视角交替';
+  const PLATFORMS = '番茄、知乎盐选、传统出版、通用';
+  const dialog = history
+    .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)
+    .join('\n')
+    .slice(0, 6000);
+  return [
+    {
+      role: 'system',
+      content: `${sys('开书策划（对话式）')}
+你的任务：把用户随口说的想法整理成一张可执行的「设定卡」（brief），交给墨炉现有的开书流水线。你不写正文、不改任何校验规则。`,
+    },
+    {
+      role: 'user',
+      content: `下面是用户与你的对话记录：
+${dialog}
+
+【怎么判断】
+- 如果用户已经给出“具体人物/身份 + 一个处境 + 一个代价或反差”，直接 ready=true，给出完整 brief，不要再问。
+- 如果只有题材词或太泛（例如“写个玄幻”“来个都市的”），ready=false，只问 1 个最有信息量的问题，问题里带 2–4 个选项（用户一个字就能回）。最多澄清一轮。
+- 不要在 reply 里复述全部字段；一句话说清“我怎么理解 + 为什么这么配”。
+
+【brief 规则】
+- title：10–16 个汉字，短剧感书名：具体处境 + 一个反差结果；最多一个逗号或冒号；不要嵌套从句、不要堆设定。例：「被裁员那天，我成了对门公司的救星」。
+- premise：20–50 字，必须包含 主角/身份 + 处境 + 一条规则或代价；不要写成简介文案。
+- genre 只能是：${GENRES}；styles 1–2 个，只能是：${STYLES}；pov 只能是：${POVS}；tense 写“过去时/现在时”；platform 只能是：${PLATFORMS}。
+- chapterCount：8–40（默认 12）；wordsPerChapter：1200–2600（默认 1400）。
+- directions：2–3 张方向卡，每张 {"name":"4–8字方向名","angle":"一句话说明这条方向会把设定往哪推","tone":"整体语气","hook":"开篇钩子"}。
+
+只输出 JSON：
+{"reply":"给用户看的一句话（≤60字）","ready":true|false,"brief":{"title":"","premise":"","genre":"","styles":[""],"pov":"","tense":"过去时","platform":"","chapterCount":12,"wordsPerChapter":1400,"autoLoop":true,"directions":[{"name":"","angle":"","tone":"","hook":""}]}}
+ready=false 时 brief 可以为 null。只输出 JSON。`,
+    },
+  ];
+}
+
 /* ---------------- 0b. 命名基因库：多候选 / 趋势提取 ---------------- */
 
 /** 三种命名档位只改书名气质，不改题材、视角与设定真实性。 */

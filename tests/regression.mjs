@@ -1745,6 +1745,113 @@ await test('规则卡不可执行：开书与写章都停下等人工，修复�
   assert(/validateRulebook\(project, \{ strict: true \}\)/.test(pipeline), '未按最新规则卡重算审计');
 });
 
+/* ---------------- 对话开书与作品库 ---------------- */
+const Studio = await importFile('server/studio.mjs');
+const Library = await importFile('server/library.mjs');
+
+await test('对话设定卡归一：枚举映射/书名兜底/数值夹紧/方向卡兜底', async () => {
+  const r = Studio.normalizeChatBrief({
+    premise: '被裁当天替对门公司送文件，签了一份只有我能看懂的合同。',
+    genre: '都市故事', styles: ['网文爽感', '未知文风'], pov: '第一人称', platform: '番茄',
+    chapterCount: 999, wordsPerChapter: 100,
+    directions: [],
+  });
+  const b = r.brief;
+  assert(b.genre === 'xuanhuan', `未知题材应兜底 xuanhuan：${b.genre}`);
+  assert(b.styles[0] === 'webnovel', `文风标签应映射为 id：${b.styles}`);
+  assert(b.pov === 'first' && b.platform === 'fanqie', `视角/平台映射失败：${b.pov}/${b.platform}`);
+  assert(b.chapterCount === 120 && b.wordsPerChapter === 800, `数值未夹紧：${b.chapterCount}/${b.wordsPerChapter}`);
+  assert(b.directions.length === 1 && b.directions[0].name, '方向卡应兜底');
+  assert(r.warnings.length >= 2, `被兜底处应给 warnings：${JSON.stringify(r.warnings)}`);
+  const t = Studio.normalizeChatBrief({ title: '不是天骄是容器', premise: '一个杂役替天骄残魂烧香还债，每还一愿就多认一个别人许的愿望。', genre: 'xuanhuan' });
+  assert(t.brief.title && [...t.brief.title].length >= 4 && [...t.brief.title].length <= 16, `书名应落在 4–16 字：${t.brief.title}`);
+});
+
+await test('HTTP 对话开书→建项目→开书→第1章→自动进作品库', async () => {
+  const srv = await startTestServer();
+  try {
+    await rawRequest(srv.base, 'PUT', '/api/config', JSON.stringify({ provider: 'mock' }));
+    const turn = JSON.parse((await rawRequest(srv.base, 'POST', '/api/chat', JSON.stringify({ messages: [{ role: 'user', content: '想写都市逆袭：被裁当天替对门公司送文件' }] }))).text);
+    assert(turn.ok && turn.ready && turn.brief?.title, `对话未给出设定卡：${JSON.stringify(turn).slice(0, 200)}`);
+    const b = turn.brief;
+    const created = JSON.parse((await rawRequest(srv.base, 'POST', '/api/projects', JSON.stringify({
+      title: b.title, premise: b.premise, genre: b.genre, styles: b.styles, pov: b.pov, tense: b.tense, platform: b.platform,
+      lengthPlan: { targetChapters: b.chapterCount, wordsPerChapter: b.wordsPerChapter, volumes: 1 },
+      settings: { autoLoop: false, goldenThree: true },
+    }))).text);
+    assert(created.ok && created.project?.id, `建项目失败：${JSON.stringify(created).slice(0, 200)}`);
+    const pid = created.project.id;
+    const jobsOf = async () => JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/jobs`)).text).jobs;
+    const waitJob = async (jobId, ms = 120000) => {
+      const t0 = Date.now();
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 400));
+        const j = (await jobsOf()).find((x) => x.id === jobId);
+        if (j && ['done', 'failed', 'paused', 'cancelled'].includes(j.status)) return j;
+        if (Date.now() - t0 > ms) throw new Error(`任务超时：${j?.status || '未知'}`);
+      }
+    };
+    const bs = JSON.parse((await rawRequest(srv.base, 'POST', `/api/projects/${pid}/jobs`, JSON.stringify({ type: 'bootstrap', direction: b.directions[0], outlineCount: 3 }))).text);
+    const boot = await waitJob(bs.job.id);
+    assert(boot.status === 'done', `开书失败：${boot.error || ''}`);
+    const ch1 = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/chapters/1`)).text).chapter;
+    assert(ch1?.outline, '第1章应有大纲');
+    const bw = JSON.parse((await rawRequest(srv.base, 'POST', `/api/projects/${pid}/jobs`, JSON.stringify({ type: 'batch-write', from: 1, to: 1, options: { drafts: 1, review: true, chronicle: true } }))).text);
+    const w = await waitJob(bw.job.id, 180000);
+    assert(['done', 'paused'].includes(w.status), `写章异常：${w.status} ${w.error || ''}`);
+    const ch1b = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/chapters/1`)).text).chapter;
+    assert(ch1b?.text && ch1b.wordCount > 0, '第1章应有正文');
+    const lib = JSON.parse((await rawRequest(srv.base, 'GET', '/api/library')).text);
+    assert(lib.works?.some((x) => x.pid === pid), `作品库应自动落盘：${JSON.stringify(lib).slice(0, 240)}`);
+    const read = JSON.parse((await rawRequest(srv.base, 'GET', `/api/library/${pid}`)).text);
+    assert(read.chapters?.length >= 1 && read.chapters[0].text.length > 100, '作品库阅读内容异常');
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('作品库：自定义目录写入/列出/读取/路径安全', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(TMP, 'lib-'));
+  const prev = store.getConfig().library;
+  try {
+    store.saveConfig({ library: { root: tmpRoot, autoWrite: true } });
+    const p = makeProject('作品库测试');
+    A.ensureChapterMeta(p, 1);
+    store.saveProject(p);
+    store.saveChapter(p.id, { n: 1, title: '第1章 门口的账', status: 'drafted', text: '第一段。\n\n第二段。', outline: { title: '第1章 门口的账' }, versions: [], flags: [] });
+    const w = Library.writeWork(p.id);
+    assert(!w.skipped && w.chapters === 1, `写入失败：${JSON.stringify(w)}`);
+    assert(fs.existsSync(path.join(w.dir, 'book.json')) && fs.existsSync(path.join(w.dir, 'book.md')), '书文件缺失');
+    assert(fs.readdirSync(path.join(w.dir, 'chapters')).length === 1, '章节文件缺失');
+    const list = Library.listWorks();
+    assert(list.works.some((x) => x.pid === p.id), '列表缺少作品');
+    const read = Library.readWork(p.id);
+    assert(read.chapters[0].text.includes('第一段') && read.work.title === p.title, '读取内容不一致');
+    let bogus = null;
+    try { Library.readWork('p_not_exists'); } catch (e) { bogus = e; }
+    assert(bogus?.status === 404, '不存在的作品应 404');
+    store.saveConfig({ library: { root: 'relative/dir' } });
+    let threw = false;
+    try { Library.libraryRoot(); } catch { threw = true; }
+    assert(threw, '相对路径应被拒绝');
+  } finally {
+    store.saveConfig({ library: { root: prev?.root || '', autoWrite: prev?.autoWrite !== false } });
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+await test('对话/作品库已接入侧栏与路由，自动落盘钩子存在', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'web/index.html'), 'utf8');
+  assert(/data-view="studio"/.test(html) && /data-view="library"/.test(html), '侧栏缺少入口');
+  const app = fs.readFileSync(path.join(ROOT, 'web/js/app.js'), 'utf8');
+  assert(/import \* as studio/.test(app) && /studio, library: libraryView/.test(app), 'VIEWS 未注册');
+  assert(/NO_PROJECT_VIEWS/.test(app) && /'studio', 'library'/.test(app), '无项目时未放行');
+  const st = fs.readFileSync(path.join(ROOT, 'web/js/store.js'), 'utf8');
+  assert(/'studio', 'library'/.test(st), '路由白名单缺少');
+  const pipe = fs.readFileSync(path.join(ROOT, 'server/pipeline.mjs'), 'utf8');
+  assert(/Library\.autoWriteWork/.test(pipe), '缺少自动落盘钩子');
+  const idx = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
+  assert(/if \(a === 'chat'/.test(idx) && /Library\.autoWriteWork\(id\)/.test(idx), '对话/定稿落盘路由缺失');
+});
+
 console.log(`
 结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

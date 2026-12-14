@@ -491,6 +491,82 @@ export function mockJSON(task, ctx = {}) {
   const cast = ctx.cast?.length ? ctx.cast : NAMES.slice(0, 3);
   const title = project.title || '无名之书';
 
+  if (task === 'chat_brief') {
+    // 对话开书：按关键词挑一套 canned 设定卡，保证 Mock 下一轮就 ready
+    const history = (extra.messages || []).filter((m) => m && m.role === 'user');
+    const text = String(history[history.length - 1]?.content || '');
+    const PACKS = {
+      urban: {
+        title: '被裁员那天，我成了对门公司的救星',
+        premise: '被裁当天替对门公司送文件，对方老板递来一份只有我能看懂的合同，签了就替全公司背锅。',
+        styles: ['webnovel', 'cinematic'], hook: '合同最后一页，签的是我明天的入职日期。',
+        dirs: [
+          { name: '反向入职', angle: '把“被裁”变成谈判筹码，一层层拆开对门公司的账。', tone: '冷峻、快节奏' },
+          { name: '全公司背锅', angle: '每签一份合同就多背一口锅，赢回职位的同时失去退路。', tone: '压抑、黑色幽默' },
+        ],
+      },
+      mystery: {
+        title: '死者来签收那天，我还在加班',
+        premise: '加班到凌晨的快递员收到一份寄给自己的包裹，寄件人三天前已经死了，签收单上是我的字。',
+        styles: ['cold', 'cinematic'], hook: '监控里，签收的人是我，可那一小时我在开会。',
+        dirs: [
+          { name: '时间差', angle: '沿着监控和签收单的时间矛盾，倒查三天里的每一小时。', tone: '冷静、细节流' },
+          { name: '替身', angle: '有人用我的身份活了一小时，代价是我必须找出他。', tone: '悬疑、压迫' },
+        ],
+      },
+      xianxia: {
+        title: '师尊飞升后，我替他还了三十笔债',
+        premise: '师尊飞升留下三十笔因果债，我是唯一记得他的人，每还一笔就忘掉一段与他有关的记忆。',
+        styles: ['classical', 'cold'], hook: '还到最后一笔时，债主问我：你师尊叫什么？',
+        dirs: [
+          { name: '还债忘人', angle: '每一笔债都拿走一段记忆，最后连为何还债都不记得。', tone: '苍凉、克制' },
+          { name: '债主名单', angle: '三十个债主各有算计，还债顺序就是权力地图。', tone: '权谋、冷峻' },
+        ],
+      },
+      infinite: {
+        title: '副本通关后，主神欠我三百积分',
+        premise: '通关副本后主神赖账，我拿着规则漏洞反手冻结了它的积分池，全服玩家开始追杀我。',
+        styles: ['webnovel', 'lightnovel'], hook: '系统提示：你已被列为“规则漏洞”，奖励全服通缉。',
+        dirs: [
+          { name: '漏洞倒逼', angle: '用规则原文反制主神，每赢一次就多一条漏洞。', tone: '爽感、快节奏' },
+          { name: '全服公敌', angle: '积分是硬通货，所有人都想从我身上撕一块。', tone: '热血、群像' },
+        ],
+      },
+      xuanhuan: {
+        title: '天骄陨落后，我在宗门当烧火童',
+        premise: '天骄陨落那夜，我在丹炉前烧火，炉火里浮出他的脸，他说只要我替他烧满七百炉就还我自由。',
+        styles: ['cold'], hook: '第七炉烧完，炉底浮出我的名字。',
+        dirs: [
+          { name: '炉中残魂', angle: '每烧一炉就换来一段记忆，也换来一次反噬。', tone: '冷峻、悬疑' },
+          { name: '宗门账簿', angle: '烧火童的身份是假的，真正要查的是宗门欠下的炉债。', tone: '权谋、慢热' },
+        ],
+      },
+    };
+    const pack = /都市|公司|裁员|职场|豪门|老板/.test(text) ? PACKS.urban
+      : /悬疑|案|死者|凶|失踪|监控/.test(text) ? PACKS.mystery
+      : /仙|剑|宗门|师尊|飞升/.test(text) ? PACKS.xianxia
+      : /无限|副本|主神|积分/.test(text) ? PACKS.infinite
+      : PACKS.xuanhuan;
+    return {
+      ok: true,
+      reply: `我先按「${pack.title.slice(0, 6)}…」这条路整理了一版，看看右边的设定卡，想换口味就直说。`,
+      ready: true,
+      brief: {
+        title: pack.title,
+        premise: pack.premise,
+        genre: pack === PACKS.urban ? 'urban' : pack === PACKS.mystery ? 'mystery' : pack === PACKS.xianxia ? 'xianxia' : pack === PACKS.infinite ? 'infinite' : 'xuanhuan',
+        styles: pack.styles,
+        pov: 'first',
+        tense: '过去时',
+        platform: '番茄',
+        chapterCount: 12,
+        wordsPerChapter: 1400,
+        autoLoop: true,
+        directions: pack.dirs.map((d, i) => ({ ...d, hook: i === 0 ? pack.hook : '' })),
+      },
+    };
+  }
+
   if (task === 'directions') {
     const premise = String(extra.premise || project.premise || '一个尚未命名的世界').trim();
     const core = premise.replace(/\s+/g, '').replace(/[。！？…]+$/, '');

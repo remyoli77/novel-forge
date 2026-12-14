@@ -28,6 +28,8 @@ import { ping } from './llm.mjs';
 import { PROVIDER_PRESETS, ROLE_LIST, allKnownModels, fetchProviderModels } from './models.mjs';
 import { splitChapters, guessTitle, guessPremise } from './importer.mjs';
 import { buildEpub, buildDocx, buildMarkdown, buildPlain, buildPlatformPackage } from './export.mjs';
+import * as Studio from './studio.mjs';
+import * as Library from './library.mjs';
 import { PLATFORM_PROFILES, getPlatformProfile, checkPlatformExport, complianceReport, DEFAULT_SENSITIVE_WORDS } from './platforms.mjs';
 import { buildRenameMap, applyCharacterRename } from './rename.mjs';
 import { analyzeText, buildProfile, compareStyle, rhythmFlags } from './style.mjs';
@@ -662,6 +664,23 @@ async function handle(req, res, url) {
     });
   }
 
+  /* --- 对话开书：一句话 → 设定卡（brief）--- */
+  if (a === 'chat' && !b && method === 'POST') {
+    const input = await body(req);
+    const r = await Studio.chatBookTurn({ messages: input.messages });
+    return ok(res, r);
+  }
+
+  /* --- 作品库：落盘目录 --- */
+  if (a === 'library') {
+    if (!b && method === 'GET') return ok(res, Library.listWorks());
+    if (b === 'check' && method === 'POST') return ok(res, Library.checkRoot());
+    if (b === 'open-root' && method === 'POST') return ok(res, Library.openRootFolder());
+    if (b && method === 'POST' && c === 'write') return ok(res, Library.writeWork(b));
+    if (b && method === 'GET' && !c) return ok(res, Library.readWork(b));
+    if (b && method === 'POST' && c === 'open') return ok(res, Library.openWorkFolder(b));
+  }
+
   /* --- projects --- */
   if (a === 'projects' && !b) {
     if (method === 'GET') return ok(res, { projects: listProjects() });
@@ -1051,6 +1070,8 @@ async function handle(req, res, url) {
             steps: [{ id: 'chronicle', label: `第${n}章：更新摘要与状态`, params: { n } }],
           });
         }
+        // 定稿即落盘作品库（有正文才写；失败不影响定稿）
+        try { Library.autoWriteWork(id); } catch {}
         return ok(res, { chapter: ch, meta, job });
       }
 

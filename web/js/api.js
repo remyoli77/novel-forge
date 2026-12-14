@@ -86,6 +86,13 @@ export const api = {
   pingDraft: (b) => request('/ping', { method: 'POST', body: b }),
 
   directions: (id, premise, opts = {}) => request(`/projects/${id}/directions`, { method: 'POST', body: { premise, ...opts } }),
+  chatTurn: (b) => request('/chat', { method: 'POST', body: b }),
+  library: () => request('/library'),
+  libraryCheck: () => request('/library/check', { method: 'POST', body: {} }),
+  libraryOpenRoot: () => request('/library/open-root', { method: 'POST', body: {} }),
+  libraryWrite: (id) => request(`/library/${id}/write`, { method: 'POST', body: {} }),
+  libraryRead: (id) => request(`/library/${id}`),
+  libraryOpen: (id) => request(`/library/${id}/open`, { method: 'POST', body: {} }),
   bible: (id, direction) => request(`/projects/${id}/bible`, { method: 'POST', body: { direction } }),
   bibleFromText: (id) => request(`/projects/${id}/bible/from-text`, { method: 'POST', body: {} }),
   generateRulebook: (id) => request(`/projects/${id}/rulebook/generate`, { method: 'POST', body: {} }),

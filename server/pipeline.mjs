@@ -6,6 +6,7 @@ import { analyzeText, buildProfile } from './style.mjs';
 import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
 import { verdictLabel as verdictLabelText } from './verdict.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
+import * as Library from './library.mjs';
 
 class PauseSignal extends Error { constructor() { super('__paused__'); } }
 class CancelSignal extends Error { constructor() { super('__cancelled__'); } }
@@ -331,6 +332,17 @@ export class JobRunner {
     const job = this.get(projectId, jobId);
     this.emit('job', { projectId, job });
     if (job?.type === 'bootstrap') saveProject(getProject(projectId));
+    // 作品库自动落盘（有正文才写；失败只记日志，不影响任务状态）
+    try {
+      const r = Library.autoWriteWork(projectId, (e) => {
+        this.emit('job_log', { projectId, jobId, level: 'warn', message: `作品库写入失败：${e.message}` });
+      });
+      if (r && !r.skipped) {
+        this.emit('job_log', { projectId, jobId, level: 'info', message: `已写入作品库：${r.rel}（${r.chapters} 章 / ${r.words} 字）` });
+      }
+    } catch (e) {
+      this.emit('job_log', { projectId, jobId, level: 'warn', message: `作品库写入失败：${e.message}` });
+    }
   }
 
   async pause(jobId) {
