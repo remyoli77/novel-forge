@@ -926,6 +926,15 @@ export function validateRulebook(project, { strict = false } = {}) {
         issues.push(issue('error', `rulebook.terms.${name}`, `操作「${name}」的效果引用了不存在的状态「${key}」`));
       }
     }
+    // 例外里的数值分支（减半/折十五年/只响半声…）无法被 effects 表达，大纲写它就是“凭空出现”或自造小数。
+    // 只提示不阻断：让作者在构思页决定改成 effects 分支，还是写明“按作者裁定/不改数值”。
+    if (t.exception) {
+      const hit = String(t.exception).match(/(减半|折半|对折|加倍|翻倍|半声|半份|抹零|取整|四舍五入|全免|免除|不扣|不付|不消耗)|折(?:[一二三四五六七八九十百千两\d]+)(?:年|月|天|日|岁)/);
+      if (hit) {
+        issues.push(issue('warning', `rulebook.terms.${name}`,
+          `操作「${name}」的例外写着数值分支「${hit[0]}」，但 effects 只能记主分支；大纲无法按例外记账。请把例外改成可计算的效果，或写明“不改变数值/按作者裁定”。`));
+      }
+    }
   }
 
   const state = rb.state || [];

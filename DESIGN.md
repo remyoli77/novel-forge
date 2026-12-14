@@ -65,7 +65,7 @@ premise ──► Architect ──► Book Bible ──► Architect ──► V
 每章 3–6 个 beat，每个 beat 是一个**场景卡**：
 
 ```json
-{ "pov": "林砚", "place": "雨夜当铺", "time": "子时",
+{ "pov": "林砚", "place": "夜雨客栈", "time": "子时",
   "goal": "换回母亲的玉佩", "obstacle": "掌柜要她用十年阳寿换",
   "turn": "她发现掌柜认得玉佩上的纹样",
   "exit_hook": "掌柜叫出了她从未告诉过任何人的乳名" }

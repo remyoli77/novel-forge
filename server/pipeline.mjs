@@ -1,9 +1,9 @@
-import { getProject, saveProject, getChapter, saveChapter, listProjects, getMemory, saveMemory, saveJobs, getJobs } from './store.mjs';
+import { getProject, saveProject, getChapter, saveChapter, listProjects, getMemory, saveMemory, saveJobs, getJobs, getConfig } from './store.mjs';
 import * as A from './agents.mjs';
 import { nowISO, uid, countWords, truncate } from './util.mjs';
 import { runChecks, compositeScore } from './checks.mjs';
 import { analyzeText, buildProfile } from './style.mjs';
-import { validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
+import { validateRulebook, validateOutlineRules, validateOutlineRuleMath, validateOutlineNarrative, ledgerBreach, formatRuleIssues } from './rulebook.mjs';
 import { verdictLabel as verdictLabelText } from './verdict.mjs';
 import { validateOutlineContinuity } from './continuity.mjs';
 
@@ -395,6 +395,19 @@ export class JobRunner {
     switch (step.id) {
       case 'bible': {
         checkGate();
+        // 规则卡不可执行的恢复路径：圣经与规则卡已经在库里，只复核规则卡，不重生成整本圣经。
+        // 这样用户到构思页补好 effects 后点「继续」，能从这一步接着跑而不丢已有圣经。
+        if (project.bible?.rulebook && project.bible?.rulebookAudit?.ok === false) {
+          const audit = validateRulebook(project, { strict: true });
+          if (!audit.ok) {
+            const errors = audit.issues.filter((x) => x.level === 'error');
+            throw new HumanNeededError(`规则卡仍不可执行（${errors.length} 项结构错误）：${errors.slice(0, 3).map((x) => x.message).join('；')}。请到构思页给操作补上 effects（或重新生成规则卡），再点任务上的「继续」。`);
+          }
+          project.bible.rulebookAudit = { ok: true, issues: audit.issues };
+          saveProject(project);
+          this.emit('job_log', { projectId, jobId, level: 'info', message: '规则卡已修复，继续开书（复用现有圣经）' });
+          return { bible: project.bible, summary: '规则卡已修复，复用现有圣经', usage: { prompt: 0, completion: 0 }, cost: 0 };
+        }
         const r = await A.generateBible(project, step.params?.direction || project._direction);
         saveProject(project);
         return { ...r, summary: `圣经已生成：${r.bible.logline}`, public: { bible: r.bible } };
@@ -489,6 +502,15 @@ export class JobRunner {
         let outlineRepairUsage = { prompt: 0, completion: 0 };
         let outlineRepairCost = 0;
         if (project.bible?.rulebook) {
+          // 规则卡本身不可执行（操作没有 effects / 状态无人能改）时，后面怎么写都是错账：
+          // 先停下来让人修，不要等大纲/正文一轮轮报“凭空出现”。Mock 的模板规则卡不参与。
+          if (getConfig().provider !== 'mock') {
+            const rbAudit = validateRulebook(project, { strict: true });
+            if (!rbAudit.ok) {
+              const errors = rbAudit.issues.filter((x) => x.level === 'error');
+              throw new HumanNeededError(`规则卡不可执行（${errors.length} 项结构错误）：${errors.slice(0, 3).map((x) => x.message).join('；')}。请到构思页给操作补上 effects（或重新生成规则卡），再点任务上的「继续」。`);
+            }
+          }
           const chapterNow = getChapter(projectId, n);
           const audit = validateOutlineRules(project, chapterNow);
           const math = validateOutlineRuleMath(project, chapterNow, { memory: getMemory(projectId) });

@@ -544,8 +544,11 @@ ${project?.bible?.rulebook ? `
 - op 必须严格匹配 term.definition：查资料/翻账本/看公共库不是「读」（读=用仪器或手感提取暗纹并上传，代价是私密-1）；签合同/口头承诺/递话不是「保」（保=用窑口信用为器物背书）。没有真正触及时留空数组，不要为了写"调查/谈判"就挂一个 op。
 - **不许发明操作**：剧情里出现规则卡没定义的动作（如「抵债」「索命」「抢」）时，不要把它写成 ruleOps；只登记 terms 里已有的操作名。
 - **逐项对齐**：term.effects 里每个固定数值变化都必须在 stateDelta 里写出来（如 op=认 的 effects 是 愿线+1、执念+1，stateDelta 两项都要写 +1），不能只登记其中一个。
-- **例外分支不算操作**：如果剧情走的是 term.exception（规则卡写明「无效/落空/反噬」）或这次操作没有成功，就不要登记这条 op：ruleOps 里不写它，stateDelta 相关状态写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；需要追踪的例外代价写进 openQuestions 请作者确认。
-- **stateDelta 只能用规则卡能算的数**：每个变化必须等于 term.effects 的固定 delta（或 dynamic 分支的净变化）。exception 里写「减半/加倍/免除」但没有对应 effects 时，不要自己算（不要写 0.5、1.5 这类小数），按 0 处理并写进 openQuestions。
+- **例外分支不算操作**：如果剧情走的是 term.exception（规则卡写明「无效/落空/反噬」）且这次操作没有成功，就不要登记这条 op：ruleOps 里不写它，stateDelta 相关状态写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；需要追踪的例外代价写进 openQuestions 请作者确认。
+- **部分例外**：如果操作成功了、但 exception 只改变其中一部分数值（一项或几项，如「无名尸夜钱减半、债不转记」而忘名照旧）：stateDelta 按 effects 记其余项，被例外改变的那几项记 0，reason 写「该项按例外，规则卡未登记数值，待作者确认」。不要把半份写成 0.5，也不要在 ruleOps.state 里写 effects 没有的数字。
+- **stateDelta 只能用规则卡能算的数**：每个变化必须等于 term.effects 的固定 delta（或 dynamic 分支的净变化）；effects 没定义的数值一律不写（不要写 0.5、1.5 这类小数）。
+- **ruleOps.state 只写与 effects 一致的数值**（如 "nightFee+1"）；叙事上的差异（半份、暂缓）写进 openQuestions，不要写进 state。
+- **purpose / newEvent 必须与 beats、stateDelta 同支**：本章走例外/失败分支时，purpose 就写「未成/未登簿/只记半份」，不要写成主分支的成功结果；三者对同一事实的描述必须一致。
 - stateDelta：只写本章实际改变的状态，key 必须来自规则系统的 state；没有变化就留空。
 - stateDelta 必须和 beats 里实际付出的代价一致：beat 写“不付/不扣/没有减少/例外不适用”，就不能在 stateDelta 扣；beat 写“付一年/掉一层/少一格”，就必须有对应变化。不能一边写“不付代价”一边在 stateDelta 扣数。
 - mustAvoid 也必须和 stateDelta/ruleOps 一致：stateDelta 扣了某状态，就不能把该扣减写进 mustAvoid；mustAvoid 写“某状态仍为 X/不变”，stateDelta 就不能改它。
@@ -686,7 +689,7 @@ ${lastText}
 
 /* ---------------- 5.5 大纲逻辑审校（写正文前） ---------------- */
 
-export function outlineLogicMessages({ project, outline, knowledgeBlock = '', prevBlock = '', recentBlock = '', chapterN = 1 }) {
+export function outlineLogicMessages({ project, outline, knowledgeBlock = '', prevBlock = '', recentBlock = '', ruleLedgerBlock = '', chapterN = 1 }) {
   const rule = project?.bible?.rulebook || {};
   const ruleBlock = JSON.stringify({
     principles: rule.principles || [],
@@ -702,6 +705,8 @@ export function outlineLogicMessages({ project, outline, knowledgeBlock = '', pr
 【规则系统】
 ${ruleBlock}
 
+${ruleLedgerBlock || '（无写前账本）'}
+
 【知识边界：每个角色只知道自己的“已知”】
 ${knowledgeBlock || '（未提供）'}
 
@@ -715,16 +720,18 @@ ${recentBlock || '（无）'}
 ${JSON.stringify(outline || {}, null, 1).slice(0, 9000)}
 
 逐项检查，只报有明确文本证据的问题：
+0. **账本口径（先读这条）**：上面【规则系统】里的 initial 是建卡时的值；本章账本以【本章写前账本】的当前值为准。**不要拿 initial 反推此前发生了几次**（例如“当前炉响 7、剩余记忆 12 段”可以表示开书前已经历过 7 响，不构成矛盾）。大纲里如果解释了“已含于初始值/已在前文发生”，且与写前账本一致，就按解释核对，不要判矛盾。
+0b. **证据只认本章大纲**：账本证据只认 stateDelta；ruleOps.state 只是操作说明文本，不得拿它里面的数字指控 stateDelta 不一致。不得引用 ruleAudit、历史日志、规则卡字段当证据；不得用“如果正文写成…就会…”这类假设判断判 high（假设最多 medium）。
 1. 物证账：同一物件/残根/当票/底联不能既“缺失、不存在、被锁进铁盒、被带走”，又在后文被拿在手里比对；写清谁持有、在哪、何时转移。线索不能凭空出现。
 2. 知情边界：角色不能说出/利用自己“已知”之外的信息；配角不能知道主角的计数、内部规则、别人的秘密。
 3. 在场与感知：谁在场、能否看到/听到；不在场的人不能对现场细节作出反应。
 4. 因果与规则：不得临时新增规则救场；不得把代价换到规则卡没有的状态；不得靠隐藏信息制造反转。
-5. 前后自相矛盾：同一章内对同一事实（编号、人物、时间、地点、生死、持有）的表述必须一致。
+5. 前后自相矛盾：同一章内对同一事实（编号、人物、时间、地点、生死、持有）的表述必须一致；**purpose/newEvent 必须与 beats 描述同一分支的结果**（走例外分支就写“未成/未登簿”，不能 purpose 写成功、beats 写失败）。
 6. 场景同构（结构复读）：把本章的 beat 链与“最近章节的场景骨架”对比。如果又是同一套场景功能（例：押一件→去同一家当铺验货→街上遇到一个被遗忘的亲人；或每章都是“去同一个地方办同一类交易→代价揭示”），报一条 type="formula"：写明与第几章同构、哪几步重复、换成什么事件类型或场景（换冲突轴/换地点/换代价呈现），并保留该章的卷阶梯功能。
 
-严重度：high=会让读者明确发现硬伤；medium=动机/信息链跳步或明显同构；low=可改可不改。
+严重度：high=会让读者明确发现硬伤；medium=动机/信息链跳步或明显同构；low=可改可不改。每条问题必须带 quote 字段：从本章大纲 JSON 里逐字复制的短语（没有原文证据就别报）。
 只输出 JSON：
-{"issues":[{"severity":"high|medium|low","type":"evidence|knowledge|timeline|logic|rule|formula","where":"beats[2].turn","quote":"原文短句","why":"为什么矛盾/为什么同构","fix":"最小改法"}]}
+{"issues":[{"severity":"high|medium|low","type":"evidence|knowledge|timeline|logic|rule|formula","where":"beats[2].turn","quote":"本章大纲原文短句","why":"为什么矛盾/为什么同构","fix":"最小改法"}]}
 没有硬伤就输出 {"issues":[]}。不要复述大纲，不要给写作建议。`,
     },
   ];

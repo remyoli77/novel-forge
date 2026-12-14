@@ -1683,6 +1683,68 @@ await test('大纲逻辑审校带上最近章节骨架，能识别场景同构',
   assert(/写前逻辑审校/.test(ui) && /logicAudit/.test(ui), '大纲页没有展示逻辑审校/场景同构');
 });
 
+await test('写前逻辑审校收口：引文必须落在大纲/所引字段，假设不判 high', async () => {
+  const A2 = await importFile('server/agents.mjs');
+  const outline = {
+    purpose: '他合眼收下半份夜钱',
+    beats: [{ turn: '他合上眼，收下半份夜钱' }, { turn: '他把债簿合上' }],
+    ruleOps: [{ op: '合眼', state: 'nightFee+0.5' }],
+    stateDelta: [{ key: 'nightFee', change: '+1', reason: '按操作全额记1' }],
+  };
+  const ok = A2.sanitizeLogicIssues(outline, [
+    { severity: 'high', type: 'logic', where: 'beats[0].turn', quote: '他合上眼，收下半份夜钱', why: '与后文矛盾', fix: '改' },
+  ]);
+  assert(!ok.ok && ok.issues[0].quoteVerified, '合法高危应保留');
+  const bad = A2.sanitizeLogicIssues(outline, [
+    { severity: 'high', type: 'logic', where: 'outline.stateDelta', quote: 'nightFee+0.5', why: '声明变化 0.5', fix: '改' },
+  ]);
+  assert(bad.ok === true && bad.issues[0].severity === 'medium' && bad.issues[0].quoteVerified === false, `引文不在 stateDelta 里应降级：${JSON.stringify(bad.issues)}`);
+  const rule = A2.sanitizeLogicIssues(outline, [
+    { severity: 'high', type: 'rule', where: 'ruleAudit.issues[0]', quote: '他合上眼，收下半份夜钱', why: '规则卡…', fix: '改' },
+  ]);
+  assert(rule.issues[0].severity === 'medium' && rule.issues[0].scope === 'rulebook', '引用 ruleAudit 的问题不应阻断');
+  const hyp = A2.sanitizeLogicIssues(outline, [
+    { severity: 'high', type: 'logic', where: 'beats[1].turn', quote: '他把债簿合上', why: '如果正文写成开启第二窍，则须扣根基', fix: '改' },
+  ]);
+  assert(hyp.issues[0].severity === 'medium', '假设性判断不应判 high');
+  const none = A2.sanitizeLogicIssues(outline, [{ severity: 'high', type: 'logic', where: 'beats[1].turn', quote: '', why: '缺引文', fix: '改' }]);
+  assert(none.issues[0].severity === 'medium', '缺引文不应判 high');
+});
+
+await test('大纲提示词：分支一致性 + ruleOps.state 数值纪律 + 账本口径', async () => {
+  const P2 = await importFile('server/prompts.mjs');
+  const p = makeProject('提示词分支');
+  const msg = P2.outlineMessages({ project: p, bibleBlock: '', volumeBlock: '', contextBlock: '', fingerprintBlock: '', chapterN: 1 })[1].content;
+  assert(/purpose \/ newEvent 必须与 beats、stateDelta 同支/.test(msg), '缺少分支一致性要求');
+  assert(/部分例外/.test(msg) && /ruleOps\.state 只写与 effects 一致的数值/.test(msg), '缺少部分例外/state 数值纪律');
+  assert(/不要把半份写成 0\.5/.test(msg), '缺少禁止自造小数的说明');
+  const logic = P2.outlineLogicMessages({ project: p, outline: {}, ruleLedgerBlock: '【当前规则账本（写本章前，硬约束）】' })[1].content;
+  assert(/账本口径/.test(logic) && /不要拿 initial 反推/.test(logic), '逻辑审校缺少账本口径');
+  assert(/ruleOps\.state/.test(logic) && /不得引用 ruleAudit/.test(logic), '逻辑审校缺少证据纪律');
+  assert(/写前账本/.test(logic), '逻辑审校未注入写前账本');
+});
+
+await test('规则卡：例外里的数值分支要提示（无法记账）', async () => {
+  const p = makeProject('数值例外');
+  p.bible.rulebook.terms[0].exception = '无名尸夜钱减半';
+  store.saveProject(p);
+  const audit = rb.validateRulebook(p);
+  assert(audit.issues.some((i) => i.level === 'warning' && /数值分支/.test(i.message)), `应提示数值分支：${JSON.stringify(audit.issues)}`);
+  const clean = makeProject('无例外');
+  clean.bible.rulebook.terms[0].exception = '公共库已公示不降';
+  store.saveProject(clean);
+  assert(!rb.validateRulebook(clean).issues.some((i) => /数值分支/.test(i.message)), '普通例外不应误报');
+});
+
+await test('规则卡不可执行：开书与写章都停下等人工，修复后复用圣经继续', async () => {
+  const agents = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  assert(/规则卡不可执行/.test(agents) && /err\.humanNeeded = true/.test(agents), 'generateBible 未在规则卡不可执行时停下');
+  const pipeline = fs.readFileSync(path.join(ROOT, 'server/pipeline.mjs'), 'utf8');
+  assert(/复用现有圣经/.test(pipeline), '恢复时未复用现有圣经');
+  assert(/规则卡不可执行/.test(pipeline) && /getConfig\(\)\.provider !== 'mock'/.test(pipeline), '写章闸门未校验规则卡可执行性');
+  assert(/validateRulebook\(project, \{ strict: true \}\)/.test(pipeline), '未按最新规则卡重算审计');
+});
+
 console.log(`
 结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

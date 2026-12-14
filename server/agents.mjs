@@ -344,6 +344,15 @@ export async function generateBible(project, direction) {
   if (project.status !== 'writing') project.status = 'bible';
   const mem = syncCharacters(project, getMemory(project.id));
   saveMemory(project.id, mem);
+  // 规则卡不可执行 → 保存现场后停下等人工。带着坏账本继续开书，后面每一章都会被
+  // “凭空出现 / 自相矛盾”拦住，写出来的大纲也全是 0 变更。
+  if (rulebookAudit && !rulebookAudit.ok && getConfig().provider !== 'mock') {
+    const errors = (rulebookAudit.issues || []).filter((x) => x.level === 'error');
+    saveProject(project);
+    const err = new Error(`规则卡不可执行（${errors.length} 项结构错误），已停在建圣经这一步：${errors.slice(0, 3).map((x) => x.message).join('；')}。请到构思页给操作补上 effects（或重新生成规则卡），再点任务上的「继续」。`);
+    err.humanNeeded = true;
+    throw err;
+  }
   return { bible: project.bible, usage: totalUsage, cost: totalCost, retried, unchanged };
 }
 
@@ -1091,6 +1100,8 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
 - 如果原操作不在规则卡 terms 里（规则卡没为这类剧情事件定义操作），而本章账本状态实际不变：删掉这条 ruleOps，stateDelta 相关项写 0，并在 openQuestions 记一条「剧情涉及「X」，规则卡未定义对应操作，待作者确认」。
 - 如果原操作走的是 term.exception（例外分支：无效/落空/反噬）或这次操作没有成功：同样删掉该 ruleOps，stateDelta 写 0，reason 注明「走例外分支，规则卡未登记例外效果，不动账」；例外自带的代价不要自行扣数，写进 openQuestions。
 - 如果冲突来自例外分支的「减半/加倍/免除」这类数值（effects 没定义）：把相关 stateDelta 改成 0，reason 写「例外数值未在规则卡定义，待作者确认」，并在 openQuestions 记一条；不要自造 0.5/1.5 这类小数。
+- 如果操作成功、但例外只影响其中一项或几项数值：其它项按 effects 照记，被例外影响的项写 0 + openQuestions 说明。
+- 如果问题来自对账本的误读（把 initial 当累计、把 ruleOps.state 当 stateDelta、或引用 ruleAudit/日志）：不要为它改剧情；把 ruleOps.state 改成与 effects 一致的数值，并在 stateDelta.reason 里写清与写前账本的关系（如「已含于初始值 7」「已在前文发生」）。
 - 如果剧情动作本身违反公理，改成本章能合法成立的动作，保留转折、冲突与钩子；
 ${bookHints}
 - 不得新增规则卡里没有的操作，不得让代价凭空消失，不得把累计状态直接重置为初值；
@@ -1224,6 +1235,72 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
 }
 
 /** 写正文前的大纲逻辑审校：物证账、知情边界、在场与因果。 */
+/**
+ * 逻辑审校结果收口（确定性）：
+ * - 引文必须能在本章大纲原文里找到（逐字，或去标点/空白后逐字）；找不到的 high 降为 medium；
+ * - where 指向 ruleAudit/rulebook/logs 的问题不是本章大纲矛盾（账本数字另有确定性校验）→ 降为 medium 并标 scope='rulebook'；
+ * - “如果正文写成…/若台词…”这类假设判断不能判 high；
+ * - 首轮通过时也返回全部 issues（含 medium），由调用方落盘供大纲页展示。
+ */
+export function sanitizeLogicIssues(outline, issues = []) {
+  const json = JSON.stringify(outline || {});
+  const norm = (s) => String(s || '').replace(/[\s，。！？…；：、,.!?"'“”‘’「」『』（）()《》]/g, '');
+  const jsonNorm = norm(json);
+  const quoteOk = (q) => {
+    const t = String(q || '').trim();
+    if (!t) return false;
+    if (json.includes(t)) return true;
+    const n = norm(t);
+    return n.length >= 4 && jsonNorm.includes(n);
+  };
+  // 指向 stateDelta / ruleOps 的问题，引文必须真的在那个字段里。
+  // 真实误报：审校把 ruleOps.state 的 "nightFee+0.5" 当成 stateDelta 的声明（stateDelta 实际是 +1）。
+  const fieldText = (where) => {
+    const w = String(where || '');
+    if (/stateDelta/i.test(w)) return JSON.stringify(outline?.stateDelta || []);
+    if (/ruleOps?/i.test(w)) return JSON.stringify(outline?.ruleOps || []);
+    return '';
+  };
+  const inField = (q, field) => {
+    if (!field) return true;
+    const t = String(q || '').trim();
+    if (!t) return false;
+    if (field.includes(t)) return true;
+    const n = norm(t);
+    return n.length >= 4 && norm(field).includes(n);
+  };
+  const HYPOTHETICAL = /(如果|若|假如|倘若)[^。；\n]{0,12}(正文|写成|写|台词|对白|读者)/;
+  const RULE_SCOPE = /^(ruleAudit|rulebook|audit|logs?)\b/i;
+  const stats = { total: issues.length, verified: 0, downgraded: 0, rulebook: 0 };
+  const out = (Array.isArray(issues) ? issues : []).map((it) => {
+    const quoteVerified = quoteOk(it?.quote);
+    const field = fieldText(it?.where);
+    const fieldOk = inField(it?.quote, field);
+    let severity = ['high', 'medium', 'low'].includes(it?.severity) ? it.severity : 'medium';
+    let note = '';
+    let scope = it?.scope || 'outline';
+    if (RULE_SCOPE.test(String(it?.where || ''))) {
+      scope = 'rulebook';
+      note = '规则卡/账本口径问题，不作为本章大纲阻断';
+      if (severity === 'high') { severity = 'medium'; stats.downgraded += 1; }
+      stats.rulebook += 1;
+    } else if (!quoteVerified || !fieldOk) {
+      note = !quoteVerified
+        ? (it?.quote ? '引文未在本章大纲中找到，降为提示' : '缺少大纲原文引文，降为提示')
+        : `引文不在所引字段（${it?.where}）里，降为提示`;
+      if (severity === 'high') { severity = 'medium'; stats.downgraded += 1; }
+    }
+    if (severity === 'high' && HYPOTHETICAL.test(String(it?.why || ''))) {
+      severity = 'medium';
+      note = `${note ? `${note}；` : ''}假设性判断（“如果…就…”），不作为硬伤`;
+      stats.downgraded += 1;
+    }
+    if (quoteVerified) stats.verified += 1;
+    return { ...it, severity, quoteVerified: quoteVerified && fieldOk, note, scope };
+  });
+  return { issues: out, ok: !out.some((x) => x.severity === 'high'), stats };
+}
+
 export async function reviewOutlineLogic(project, n) {
   const chapter = getChapter(project.id, n);
   if (!chapter?.outline) return { ok: true, issues: [], usage: null, cost: 0, skipped: true };
@@ -1242,10 +1319,11 @@ export async function reviewOutlineLogic(project, n) {
     return `第${n - back}章《${ch.title || ''}》：${beats.join(' / ')}`.slice(0, 900);
   }).filter(Boolean).join('\n');
   const knowledgeBlock = knowledgeBoundaryBlock(project, memory, n, new Set(castNames(project)));
+  const ruleLedgerBlock = ruleLedgerPromptBlock(project, n, memory);
   try {
     const res = await chatJSON({
       messages: P.outlineLogicMessages({
-        project, outline: chapter.outline, knowledgeBlock, prevBlock, recentBlock, chapterN: n,
+        project, outline: chapter.outline, knowledgeBlock, prevBlock, recentBlock, ruleLedgerBlock, chapterN: n,
       }),
       role: 'critic', task: 'outline_logic_review',
       ctx: { project, chapter: { n }, cast: castNames(project), extra: { gate: 'outline_logic' } },
@@ -1253,7 +1331,7 @@ export async function reviewOutlineLogic(project, n) {
       maxTokens: 3000,
     });
     const raw = Array.isArray(res.data?.issues) ? res.data.issues : [];
-    const issues = raw.map((x) => ({
+    const mapped = raw.map((x) => ({
       severity: ['high', 'medium', 'low'].includes(x?.severity) ? x.severity : 'medium',
       type: String(x?.type || 'logic'),
       where: String(x?.where || 'outline').slice(0, 120),
@@ -1261,9 +1339,11 @@ export async function reviewOutlineLogic(project, n) {
       why: String(x?.why || '').slice(0, 600),
       fix: String(x?.fix || '').slice(0, 600),
     })).filter((x) => x.why || x.fix).slice(0, 12);
+    const sanitized = sanitizeLogicIssues(chapter.outline, mapped);
     return {
-      ok: !issues.some((x) => x.severity === 'high'),
-      issues,
+      ok: sanitized.ok,
+      issues: sanitized.issues,
+      quoteStats: sanitized.stats,
       usage: res.usage || null,
       cost: res.cost || 0,
       skipped: false,
