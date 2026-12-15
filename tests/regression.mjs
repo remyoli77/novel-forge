@@ -2001,6 +2001,8 @@ await test('书稿助手：前端上下文切换/诊断接口/提示词与 Mock 
   assert(/data-st-prompt/.test(st) && /loadBookPanel/.test(st) && /diagnose/.test(st), '对话页缺少当前书面板/快速动作/诊断');
   assert(/projectId: pid/.test(st) && /api\.chatTurn\(\{ messages: state\.messages \}\)/.test(st), '对话页未区分新书与当前书请求');
   assert(/chatTurnStream/.test(st) && /liveHtml/.test(st) && /live-step/.test(st) && /startLive/.test(st), '对话页缺少流式进度卡片');
+  assert(/MAX_ROUNDS/.test(st) && /自动继续/.test(st) && /autoContinue/.test(st), '对话页缺少自动继续闭环');
+  assert(/正在自动处理并继续/.test(st) && /action: \{ type: 'resolve_conflict', jobId \}/.test(st), '任务暂停时缺少自动处理冲突');
   const apiJs = fs.readFileSync(path.join(ROOT, 'web/js/api.js'), 'utf8');
   assert(/diagnose: \(id\) => request\(`\/projects\/\$\{id\}\/diagnose`\)/.test(apiJs), 'api.js 缺少 diagnose');
   assert(/chatTurnStream: async/.test(apiJs), 'api.js 缺少流式对话接口');
@@ -2062,6 +2064,24 @@ await test('HTTP 书稿助手流式：NDJSON 先推 plan/progress 再推 result'
     assert(result.action?.type === 'patch_project' && result.ok, `流式结果动作异常：${JSON.stringify(result.action)}`);
     const proj = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}`)).text).project;
     assert(proj.lengthPlan.wordsPerChapter === 1700, '流式执行后设定未落盘');
+    // 直接动作：跳过 LLM，按正常化后的动作执行（自动修复冲突走这条）
+    const directRaw = await rawRequest(srv.base, 'POST', '/api/chat', JSON.stringify({
+      projectId: pid, stream: true, messages: [],
+      action: { type: 'patch_project', patch: { lengthPlan: { wordsPerChapter: 1650 } } },
+    }));
+    const directLines = directRaw.text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const directRes = directLines.find((x) => x.type === 'result');
+    assert(directRes?.ok && directRes.action?.type === 'patch_project', `直接动作执行失败：${JSON.stringify(directRes).slice(0, 200)}`);
+    const proj2 = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}`)).text).project;
+    assert(proj2.lengthPlan.wordsPerChapter === 1650, '直接动作未落盘');
+    // 全量处理：应返回 autoContinue=true 并选下一个可处理的问题（示例书缺第4章大纲）
+    const autoRaw = await rawRequest(srv.base, 'POST', '/api/chat', JSON.stringify({
+      projectId: pid, stream: true,
+      messages: [{ role: 'user', content: '把这些问题都处理完' }],
+    }));
+    const autoLines = autoRaw.text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const autoRes = autoLines.find((x) => x.type === 'result');
+    assert(autoRes?.ok && autoRes.autoContinue === true && autoRes.action?.type === 'outline_one' && autoRes.action.chapter === 4 && autoRes.job?.id, `自动继续计划异常：${JSON.stringify(autoRes).slice(0, 300)}`);
   } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
 });
 

@@ -576,10 +576,31 @@ export function mockJSON(task, ctx = {}) {
     const rangeM = text.match(/第?\s*(\d+)\s*[–—\-~到至]\s*第?\s*(\d+)\s*章/);
     const cnNum = (s) => ({ 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }[s] || null);
     const cnRange = text.match(/([一二两三四五六七八九十])\s*章/);
-    const plan = (reply, action) => ({ ok: true, reply, action: action || { type: 'none' } });
+    const plan = (reply, action, extraFields = {}) => ({ ok: true, reply, action: action || { type: 'none' }, ...extraFields });
 
     if (/(新开一本|新建一本|另开一本|重开一局|再写一本新书|换一本新书|换个题材重开)/.test(text)) {
       return plan('好，我们新开一本。', { type: 'new_book' });
+    }
+    // 自动继续 / 全量处理：按诊断挑下一个可处理的问题；没有就收尾
+    if (/(自动继续|全部处理|都处理|处理完|所有问题|这些问题|剩余问题|闭环|自动把?.*(问题|冲突).*(处理|解决))/.test(text)) {
+      const diag = extra.diagnosis || {};
+      const issues = Array.isArray(diag.issues) ? diag.issues : [];
+      const pick = (codes) => issues.find((x) => codes.includes(x.code) && x.suggest);
+      const it = pick(['job_paused', 'job_failed'])
+        || pick(['rulebook_invalid', 'rulebook_empty', 'no_rulebook'])
+        || pick(['outline_rule_conflict', 'outline_logic_high'])
+        || pick(['missing_outline'])
+        || pick(['chapter_low_score', 'chapter_high_issues'])
+        || pick(['no_bible']);
+      if (!it) return plan('当前没有可以自动处理的问题了。', { type: 'none' }, { autoContinue: false });
+      const suggested = it.suggest;
+      if (suggested === 'resolve_conflict') return plan('检测到暂停任务，正在自动处理冲突并继续。', { type: 'resolve_conflict', jobId: it.jobId || '' }, { autoContinue: true });
+      if (suggested === 'generate_rulebook') return plan('规则卡需要处理，正在重新生成。', { type: 'generate_rulebook' }, { autoContinue: true });
+      if (suggested === 'outline_repair') return plan(`第${it.chapter}章大纲有冲突，先按规则账本重建。`, { type: 'outline_repair', chapter: it.chapter || 1 }, { autoContinue: true });
+      if (suggested === 'outline_one') return plan(`继续补第${it.chapter}章大纲。`, { type: 'outline_one', chapter: it.chapter || 1 }, { autoContinue: true });
+      if (suggested === 'repair_chapter') return plan(`第${it.chapter}章还有问题，先定点修复。`, { type: 'repair_chapter', chapter: it.chapter || 1 }, { autoContinue: true });
+      if (suggested === 'generate_bible') return plan('先重新生成全书圣经。', { type: 'generate_bible' }, { autoContinue: true });
+      return plan('当前问题需要人工决定。', { type: 'none' }, { autoContinue: false });
     }
     if (/取消.*任务|停掉.*任务|停止.*任务/.test(text)) return plan('好，取消最近的任务。', { type: 'cancel_job' });
     if (/(处理冲突|自动处理|修好.*继续|修复.*(然后|并)?继续|把.*暂停.*(处理|修好|继续)|卡住.*(怎么|帮|处理)|处理.*(暂停|冲突))/.test(text)) {

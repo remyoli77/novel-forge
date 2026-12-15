@@ -666,28 +666,32 @@ async function handle(req, res, url) {
     });
   }
 
-  /* --- 对话：新书=开书策划（设定卡）；带 projectId=书稿助手（挂在当前作品上操作） --- */
+  /* --- 对话：新书=开书策划（设定卡）；带 projectId=书稿助手；带 action=直接执行指定动作（自动处理冲突用） --- */
   if (a === 'chat' && !b && method === 'POST') {
     const input = await body(req);
-    if (input.projectId && input.stream) {
-      // NDJSON 流：先推 plan / progress（让对话里能看到处理中与当前阶段），最后推 result
-      res.writeHead(200, {
-        'Content-Type': 'application/x-ndjson; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'X-Accel-Buffering': 'no',
-      });
-      const sendEvent = (obj) => { try { res.write(`${JSON.stringify({ ok: true, ...obj })}\n`); } catch {} };
-      try {
-        const r = await Assistant.assistantTurn({ projectId: String(input.projectId), messages: input.messages, runner, onEvent: sendEvent });
-        sendEvent({ type: 'result', ...r });
-      } catch (e) {
-        sendEvent({ type: 'error', ok: false, error: e.message || String(e), status: e.status || 500 });
-      }
-      res.end();
-      return;
-    }
     if (input.projectId) {
-      const r = await Assistant.assistantTurn({ projectId: String(input.projectId), messages: input.messages, runner });
+      const pid = String(input.projectId);
+      const execute = (onEvent) => input.action
+        ? Assistant.assistantActionTurn({ projectId: pid, action: input.action, runner, onEvent })
+        : Assistant.assistantTurn({ projectId: pid, messages: input.messages, runner, onEvent });
+      if (input.stream) {
+        // NDJSON 流：先推 plan / progress（让对话里能看到处理中与当前阶段），最后推 result
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Accel-Buffering': 'no',
+        });
+        const sendEvent = (obj) => { try { res.write(`${JSON.stringify({ ok: true, ...obj })}\n`); } catch {} };
+        try {
+          const r = await execute(sendEvent);
+          sendEvent({ type: 'result', ...r });
+        } catch (e) {
+          sendEvent({ type: 'error', ok: false, error: e.message || String(e), status: e.status || 500 });
+        }
+        res.end();
+        return;
+      }
+      const r = await execute(null);
       return ok(res, r);
     }
     const r = await Studio.chatBookTurn({ messages: input.messages });

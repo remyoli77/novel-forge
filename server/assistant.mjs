@@ -1062,6 +1062,11 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
   const plan = res.data || {};
   const modelReply = clean(plan.reply, 500);
   let action = normalizeAction(plan.action, p, diag);
+  const lastText = lastUser.content || '';
+  // 用户明确要求“全部处理完/自动处理/闭环”，或这是（自动继续）轮次 → 本轮动作完成后继续下一轮
+  const wantsAll = /(自动继续|全部处理|都处理|全处理|处理完|闭环|全部解决|都解决|所有问题|这些问题|剩余问题|把.{0,8}(问题|冲突|异常).{0,10}(处理|解决|修)|直到.{0,8}(完成|解决|没有))/.test(lastText);
+  let autoContinue = plan.autoContinue === true || (wantsAll && action.type !== 'none');
+  if (action.type === 'none' || action.type === 'new_book') autoContinue = false;
 
   // 明确要新开一本：交给开书策划，前端会切到“新书”上下文
   if (action.type === 'new_book') {
@@ -1071,7 +1076,7 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
     return {
       reply: r.reply || '好，我们新开一本。先说说想写什么故事？',
       ready: r.ready, brief: r.brief || null, warnings: r.warnings || [],
-      contextSwitch: 'new', action: { type: 'new_book' }, projectId,
+      contextSwitch: 'new', action: { type: 'new_book' }, projectId, autoContinue: false,
       usage: res.usage, cost: res.cost,
     };
   }
@@ -1080,7 +1085,7 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
 
   if (action.type === 'none' && action.reason) {
     const reply = modelReply || action.reason;
-    return { reply, action: { type: 'none' }, projectId, usage: res.usage, cost: res.cost };
+    return { reply, action: { type: 'none' }, projectId, usage: res.usage, cost: res.cost, autoContinue: false };
   }
 
   let exec;
@@ -1091,6 +1096,7 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
     const status = e.status ? `（${e.status}）` : '';
     exec = { ok: false, error: `${e.message}${status}`, summary: '', job: null };
   }
+  if (exec.ok === false) autoContinue = false;
   const replyParts = [modelReply || defaultReplyFor(action.type)];
   if (exec.summary) replyParts.push(exec.summary);
   if (exec.ok === false && exec.error) replyParts.push(`操作未完成：${exec.error}`);
@@ -1103,7 +1109,45 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
     ok: exec.ok !== false,
     error: exec.ok === false ? (exec.error || '') : '',
     projectId,
+    autoContinue,
     usage: res.usage,
     cost: res.cost,
+  };
+}
+
+/**
+ * 直接执行一个动作（不走 LLM 规划）：前端自动修复暂停任务 / 自动继续循环时调用。
+ * action 仍然要经过 normalizeAction 校验，不信任客户端直接给原始参数。
+ */
+export async function assistantActionTurn({ projectId, action: rawAction, runner, onEvent = null } = {}) {
+  const emit = (ev) => { if (typeof onEvent === 'function') { try { onEvent(ev); } catch {} } };
+  const p = requireProject(projectId);
+  const diag = diagnoseProject(projectId, { runner });
+  const action = normalizeAction(rawAction, p, diag);
+  if (action.type === 'none' || action.type === 'new_book') {
+    const msg = action.type === 'none' ? '没有识别到要执行的自动动作。' : '新开一本需要走开书对话。';
+    emit({ type: 'plan', reply: msg, action });
+    return { reply: msg, action, result: null, job: null, ok: false, error: msg, projectId, autoContinue: false };
+  }
+  emit({ type: 'plan', reply: '', action });
+  emit({ type: 'progress', label: ACTION_LABELS[action.type] || '处理中', detail: '助手正在自动执行这一步，请稍候…' });
+  let exec;
+  try {
+    exec = await executeAction({ projectId, action, runner, onEvent: emit });
+  } catch (e) {
+    const status = e.status ? `（${e.status}）` : '';
+    exec = { ok: false, error: `${e.message}${status}`, summary: '', job: null };
+  }
+  const replyParts = [exec.summary || ''];
+  if (exec.ok === false && exec.error) replyParts.push(`操作未完成：${exec.error}`);
+  return {
+    reply: replyParts.filter(Boolean).join('\n').trim() || '已执行。',
+    action,
+    result: exec.result !== undefined ? exec.result : null,
+    job: exec.job || null,
+    ok: exec.ok !== false,
+    error: exec.ok === false ? (exec.error || '') : '',
+    projectId,
+    autoContinue: false,
   };
 }

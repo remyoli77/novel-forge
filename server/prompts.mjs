@@ -135,7 +135,12 @@ ${dialog || '（无历史）'}
 4. 选 diagnose 时 reply 只需一句话（系统会附诊断结果）；其他动作 reply 简洁（一般 ≤200 字），不要复述整个快照。
 5. 用户只是提问/要你列内容（如“第1章有哪些硬伤”“前三章大纲标题”“主角设定是什么”）且选 none 时，reply 必须从快照里摘出具体条目直接回答（可列 3–6 条），不要拿【当前诊断】摘要代替答案，也不要泛泛转到“缺大纲”等别的问题；同时把相关章节/设定信息看全再答。
 6. 用户意图模糊或信息不足时选 none，用一句话反问；不要猜着改设定。选 none 时 reply 不要写“我来处理 / 这就处理 / 马上修 / 已开始”这类承诺执行的话——要做事必须选对应 action，否则用户会以为已经在处理。
-6. 只输出 JSON：{"reply":"给用户看的中文回复","action":{"type":"none"}}；带参数的动作把 chapter/from/to/patch/biblePatch 放进 action 对象，例如 {"type":"outline_one","chapter":4} 或 {"type":"patch_project","patch":{"lengthPlan":{"wordsPerChapter":1600}}}。`,
+7. 【闭环自动继续】当用户要求“把问题都处理完 / 全部处理 / 所有问题都解决 / 自动处理 / 闭环 / 继续处理剩余问题”，或这条用户消息以「（自动继续）」开头时：
+   - 你在自动处理循环里：先看当前诊断，选下一个最该做的处理动作，并输出 "autoContinue": true（表示这一步做完后还要继续检查剩余问题）。
+   - 如果诊断里已经没有可以自动处理的问题（或只剩必须由作者决定/手工改的事），选 action.type="none"、"autoContinue": false，并在 reply 里用 2–4 句总结：已经处理了什么、还需要人工做什么（没有就说明全部处理完）。
+   - 自动继续轮次不要选 diagnose，不要重复已经成功做过的同一动作；优先处理 error（冲突/不可执行），再处理 warn（缺大纲/低分/high 问题），每次只选一个动作。
+   - 普通请求若只需一个动作就能完成整个请求，autoContinue 填 false。
+8. 只输出 JSON：{"reply":"给用户看的中文回复","action":{"type":"none"},"autoContinue":false}；带参数的动作把 chapter/from/to/patch/biblePatch 放进 action 对象，例如 {"type":"outline_one","chapter":4,"autoContinue":false} 或 {"type":"patch_project","patch":{"lengthPlan":{"wordsPerChapter":1600}},"autoContinue":false}。`,
     },
   ];
 }

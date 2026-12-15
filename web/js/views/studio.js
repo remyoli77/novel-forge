@@ -577,11 +577,46 @@ async function runJob(pid, jobId, tag) {
     setLiveJob(pid, { id: jobId, title: tag || '任务', status: 'running', steps: [] }, tag);
   }
   try {
-    const job = await poll(pid, jobId, tag);
-    if (state.mode === 'book' && state.pid === pid) {
-      state.producing = { ...jobToProducing(job, state.diagnosis), tag: tag || job.title || '任务' };
-      paintProgress();
-      syncLiveJob(job);
+    let job = null;
+    let heals = 0;
+    for (;;) {
+      job = await poll(pid, jobId, tag);
+      if (state.mode === 'book' && state.pid === pid) {
+        state.producing = { ...jobToProducing(job, state.diagnosis), tag: tag || job.title || '任务' };
+        paintProgress();
+        syncLiveJob(job);
+      }
+      const userPaused = /^已暂停/.test(String(job.error || '').trim());
+      const healable = job.status === 'paused' && !userPaused && heals < 2;
+      if (!healable) break;
+      heals += 1;
+      if (state.mode === 'book' && state.pid === pid) {
+        state.live = { pid, kind: 'plan', stage: `任务暂停 · 正在自动处理并继续（第 ${heals} 次）…`, detail: String(job.error || '等待处理').slice(0, 220), startedAt: Date.now() };
+        ensureLiveTick(); paintLive();
+      }
+      let healed = false;
+      try {
+        const r = await api.chatTurnStream({ projectId: pid, action: { type: 'resolve_conflict', jobId }, messages: [] }, (ev) => {
+          if (ev.type === 'progress') updateLive(`正在${ev.label || '处理'}…`, ev.detail || '自动处理冲突中');
+        });
+        if (r.ok && r.job) {
+          clearLive();
+          pushMessage(pid, { role: 'assistant', content: `【自动处理】检测到任务暂停，已处理原因并继续：${r.reply || '任务已恢复'}` });
+          healed = true;
+        } else {
+          clearLive();
+          pushMessage(pid, { role: 'assistant', content: `【自动处理未完成】${r.reply || r.error || '需要人工处理'}` });
+        }
+      } catch (e) {
+        clearLive();
+        pushMessage(pid, { role: 'assistant', content: `【自动处理失败】${e.message}` });
+      }
+      if (!healed) break;
+      if (state.mode === 'book' && state.pid === pid) {
+        state.producing = { ...(state.producing || {}), status: 'running', error: '' };
+        paintProgress();
+        setLiveJob(pid, { id: jobId, title: tag || job.title || '任务', status: 'running', steps: job.steps || [] }, tag);
+      }
     }
     const outStep = [...(job.steps || [])].reverse().find((s) => ['postprocess', 'write', 'outline', 'outline_batch', 'review', 'chronicle'].includes(s.id) && typeof s.output === 'string' && s.output.trim());
     const lastOut = outStep?.output || [...(job.steps || [])].reverse().map((s) => s.output).find((x) => typeof x === 'string' && x.trim());
@@ -589,7 +624,7 @@ async function runJob(pid, jobId, tag) {
     if (job.status === 'done') {
       pushMessage(pid, { role: 'assistant', content: `【任务完成】${tag || job.title}${lastOut ? `：${String(lastOut).slice(0, 160)}` : ''}。可以继续说“写下一章”“诊断这本书”或“修一下有问题的章节”。` });
     } else if (job.status === 'paused') {
-      pushMessage(pid, { role: 'assistant', content: `【任务暂停】${tag || job.title}：${job.error || '等待处理'}。\n你可以直接说「帮我把暂停的任务处理掉并继续」，我会先修能自动修的再继续；也可以在右侧点「让助手处理并继续」。` });
+      pushMessage(pid, { role: 'assistant', content: `【任务暂停】${tag || job.title}：${job.error || '等待处理'}。\n自动处理没有解决，需要人工确认：你可以直接说「帮我把暂停的任务处理掉并继续」，或到对应页面手工修正后说「继续任务」。` });
     } else if (job.status === 'failed' || job.status === 'interrupted') {
       pushMessage(pid, { role: 'assistant', content: `【任务${job.status === 'failed' ? '失败' : '中断'}】${tag || job.title}：${job.error || '没有完成'}。\n可以说「诊断这本书」看原因，或「继续任务」重试。` });
     } else if (job.status === 'cancelled') {
@@ -815,8 +850,34 @@ async function send() {
   paintChat();
   startLive(pid, bookMode ? '正在理解你的请求…' : '正在理解你的想法…', bookMode ? '助手正在读取当前作品状态并选择动作' : '开书策划正在整理设定卡');
   try {
-    if (bookMode) {
-      const r = await progress.track('书稿助手', () => api.chatTurnStream({ projectId: pid, messages: state.messages.slice(-12) }, (ev) => {
+    if (!bookMode) {
+      const r = await progress.track('开书策划', () => api.chatTurn({ messages: state.messages }), { detail: '整理设定卡' });
+      clearLive();
+      state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
+      if (r.ready && r.brief) {
+        state.brief = r.brief;
+        state.dirIndex = 0;
+        if (!state.pid) state.tier = state.tier || 'chapter1';
+        toast('设定卡整理好了，可以在右边改');
+      }
+      if (r.warnings?.length) toast(r.warnings[0], '');
+      return;
+    }
+
+    // 书稿助手：单轮 → 若用户要求“全部处理完/自动处理”或服务端计划 autoContinue=true，
+    // 则自动进入下一轮（重读诊断 → 选下一个动作 → 等任务完成/自动修复冲突 → 继续），直到没有可自动处理的问题或达到轮数上限。
+    const MAX_ROUNDS = 12;
+    let round = 0;
+    for (;;) {
+      const isAuto = round > 0;
+      if (isAuto) {
+        state.live = { pid, kind: 'plan', stage: `继续处理剩余问题（第 ${round + 1} 轮）…`, detail: '助手正在重新体检当前作品并选择下一步', startedAt: Date.now() };
+        ensureLiveTick(); paintLive();
+      }
+      const sendMessages = isAuto
+        ? [...state.messages.slice(-12), { role: 'user', content: '（自动继续）请根据当前诊断继续处理剩余问题，直到全部处理完或只剩需要人工决定的事；如果已经没有可自动处理的问题，请选 none，并总结已经处理了什么、还需要人工做什么。' }]
+        : state.messages.slice(-12);
+      const r = await progress.track('书稿助手', () => api.chatTurnStream({ projectId: pid, messages: sendMessages }, (ev) => {
         if (ev.type === 'plan') {
           const label = ev.action?.type && ev.action.type !== 'none'
             ? `已理解指令 · 准备「${ACTION_LABELS[ev.action.type] || '处理'}」`
@@ -825,7 +886,7 @@ async function send() {
         } else if (ev.type === 'progress') {
           updateLive(`正在${ev.label || '处理'}…`, ev.detail || '需要一点时间，请稍候');
         }
-      }), { detail: '理解意图并执行' });
+      }), { detail: isAuto ? `自动继续第 ${round + 1} 轮` : '理解意图并执行' });
       if (r.contextSwitch === 'new') {
         clearLive();
         const bookMsgs = state.messages.slice();
@@ -848,28 +909,26 @@ async function send() {
       saveSession();
       clearLive();
       paintChat();
+      let jobFinal = null;
       if (r.job?.id) {
         state.producing = jobToProducing({ ...r.job, projectId: pid }, state.diagnosis);
         state.producing.tag = r.job.title || r.action?.type || '任务';
         paintProgress();
         setLiveJob(pid, { ...r.job, projectId: pid }, r.job.title || '任务');
-        runJob(pid, r.job.id, r.job.title || '任务');
+        jobFinal = await runJob(pid, r.job.id, r.job.title || '任务');
       }
       if (r.action?.type && r.action.type !== 'none') {
         if (S.project?.id === pid) { try { await loadProject(pid); } catch {} }
       }
       await loadBookPanel(pid);
-    } else {
-      const r = await progress.track('开书策划', () => api.chatTurn({ messages: state.messages }), { detail: '整理设定卡' });
-      clearLive();
-      state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
-      if (r.ready && r.brief) {
-        state.brief = r.brief;
-        state.dirIndex = 0;
-        if (!state.pid) state.tier = state.tier || 'chapter1';
-        toast('设定卡整理好了，可以在右边改');
+      const jobOk = !jobFinal || jobFinal.status === 'done';
+      const shouldContinue = r.autoContinue === true && r.action?.type !== 'none' && r.ok !== false && jobOk;
+      if (!shouldContinue) break;
+      if (round + 1 >= MAX_ROUNDS) {
+        pushMessage(pid, { role: 'assistant', content: `【自动处理】已连续处理 ${MAX_ROUNDS} 轮，还有未处理完的事项；你再说一句「继续处理剩余问题」我就接着往下做，或先看右侧「需要处理」。` });
+        break;
       }
-      if (r.warnings?.length) toast(r.warnings[0], '');
+      round += 1;
     }
   } catch (e) {
     clearLive();
