@@ -12,7 +12,7 @@ const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
-const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots'];
+const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots', 'demo'];
 const INCLUDE_FILES = [
   'package.json', 'README.md', 'README_FULL.md', 'LICENSE', 'COMMERCIAL.md', 'TRADEMARK.md',
   'CONTRIBUTING.md', 'config.example.json', 'ROADMAP_V3.md', 'docs/PACKAGING.md', 'docs/P4-DECISIONS.md', 'docs/EVAL.md',

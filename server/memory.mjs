@@ -179,6 +179,14 @@ export function outlineBlock(chapter, rulebook = null) {
         '正文里的层数、次数、金额、人数只能使用上面这组数字；beat、ruleOps.target、旧 state 文字若与它冲突，以本块为准，必要时改写动作或对白，不能照抄旧数字。',
       ].filter(Boolean)
     : [];
+  // 写前逻辑审校留下的 medium 级提醒：写手要按修法规避，别把有问题的 beat 原样落成正文
+  const logicNotes = (Array.isArray(o.logicAudit?.issues) ? o.logicAudit.issues : [])
+    .filter((x) => x && x.severity !== 'high' && (x.why || x.fix))
+    .slice(0, 5);
+  const logicBlock = logicNotes.length
+    ? [`【写前审校提醒（不是正文，写时按修法规避，不要照抄原句）】`,
+        ...logicNotes.map((x, i) => `${i + 1}. ${x.where ? `[${x.where}] ` : ''}${x.why || ''}${x.fix ? `；修法：${x.fix}` : ''}`)].join('\n')
+    : '';
   return [
     ...hardFacts,
     `【本章】第${chapter.n}章 ${o.title || chapter.title || ''}`,
@@ -188,6 +196,7 @@ export function outlineBlock(chapter, rulebook = null) {
     ops.length ? `规则操作（正文必须真实发生）：${ops.map((x) => `${x.op}${x.target ? `→${x.target}` : ''}（代价：${x.cost || '—'}）`).join('；')}
 状态数字只以上方【规则数值账本】和下方【状态变化】为准；ruleOps 里的旧状态文字可能过期，若与本账本冲突，以账本为准，不要照抄旧数字。` : '',
     costLines.length ? `状态变化（写后硬校验，正文必须出现对应词）：\n${costLines.join('\n')}` : '',
+    logicBlock,
     `分镜：`,
     ...beats,
     toStringList(o.mustInclude).length ? `必须包含：${toStringList(o.mustInclude).join('；')}` : '',

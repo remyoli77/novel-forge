@@ -211,7 +211,10 @@ export function runChecks({ project, chapter, text, memory }) {
   // 8. 黄金三章（确定性部分）
   const protagonist = project.bible?.protagonist?.name;
   const first300 = text.slice(0, 300);
-  const openingHasProtagonist = protagonist ? first300.includes(protagonist) : null;
+  // 第一人称叙事里主角就是“我”，前 300 字不出现姓名也算在场
+  const openingHasProtagonist = protagonist
+    ? (first300.includes(protagonist) || (project.pov === 'first' && first300.includes('我')))
+    : null;
   const longParas = paragraphs(text).filter((p) => p.length > 280);
   if (project.settings?.goldenThree !== false && chapter.n <= 3) {
     if (chapter.n === 1 && protagonist && !openingHasProtagonist) {

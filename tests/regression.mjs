@@ -1850,6 +1850,94 @@ await test('对话/作品库已接入侧栏与路由，自动落盘钩子存在'
   assert(/Library\.autoWriteWork/.test(pipe), '缺少自动落盘钩子');
   const idx = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
   assert(/if \(a === 'chat'/.test(idx) && /Library\.autoWriteWork\(id\)/.test(idx), '对话/定稿落盘路由缺失');
+  assert(/if \(a === 'trial'/.test(idx), '缺少试用路由');
+  const appJ = fs.readFileSync(path.join(ROOT, 'web/js/app.js'), 'utf8');
+  assert(/empty-trial/.test(appJ) && /startTrial/.test(appJ), '空状态缺少试用入口');
+  const stJ = fs.readFileSync(path.join(ROOT, 'web/js/views/studio.js'), 'utf8');
+  assert(/trial-banner/.test(stJ) && /st-trial-seed/.test(stJ), '对话页缺少试用提示/入口');
+  const libJ = fs.readFileSync(path.join(ROOT, 'web/js/views/library.js'), 'utf8');
+  assert(/lib-trial/.test(libJ), '作品库缺少试用示例入口');
+  assert(/trial-proj/.test(appJ) && /S\.view !== 'library'\) return/.test(libJ), '项目库弹窗试用入口或作品库竞态守卫缺失');
+  const pkg = fs.readFileSync(path.join(ROOT, 'scripts/package-portable.mjs'), 'utf8');
+  assert(/INCLUDE_DIRS = \[[^\]]*'demo'/.test(pkg), '打包脚本未包含 demo 数据');
+});
+
+/* ---------------- 试用模式与下一轮质量修复 ---------------- */
+await test('试用模式：示例数据包可载入、写入作品库、重复载入不复制', async () => {
+  const Trial = await importFile('server/trial.mjs');
+  const tmpRoot = fs.mkdtempSync(path.join(TMP, 'trial-'));
+  const prev = store.getConfig().library;
+  try {
+    store.saveConfig({ library: { root: tmpRoot, autoWrite: true } });
+    assert(Trial.trialAvailable(), '缺少 demo/seed-bundle.json');
+    const r1 = Trial.seedTrial();
+    assert(r1.created && r1.project?.id && r1.project.bible, '示例项目应载入');
+    assert(r1.project.source === 'trial-demo', '示例项目来源标记缺失');
+    assert(r1.project.chapters.length >= 2, '示例项目章节缺失');
+    const ch1 = store.getChapter(r1.project.id, 1);
+    assert(ch1?.text && ch1.text.length > 100, '示例第1章正文缺失');
+    assert(r1.library && !r1.library.skipped, '示例书应写入作品库');
+    assert(fs.existsSync(path.join(tmpRoot, r1.library.rel, 'book.md')), '作品库 book.md 缺失');
+    const r2 = Trial.seedTrial();
+    assert(!r2.created && r2.project.id === r1.project.id, '重复载入不应新建项目');
+    const status = Trial.trialStatus();
+    assert(status.loaded && status.projectId === r1.project.id, '试用状态异常');
+  } finally {
+    store.saveConfig({ library: { root: prev?.root || '', autoWrite: true } });
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+await test('HTTP 试用：POST /api/trial/seed 一键载入示例书并列出作品库', async () => {
+  const srv = await startTestServer();
+  try {
+    const r = JSON.parse((await rawRequest(srv.base, 'POST', '/api/trial/seed', '{}')).text);
+    assert(r.ok && r.created && r.project?.title && r.project.chapters?.length >= 2, `试用载入失败：${JSON.stringify(r).slice(0, 200)}`);
+    const lib = JSON.parse((await rawRequest(srv.base, 'GET', '/api/library')).text);
+    assert(lib.works?.some((w) => w.pid === r.project.id), '作品库应包含示例书');
+    const again = JSON.parse((await rawRequest(srv.base, 'POST', '/api/trial/seed', '{}')).text);
+    assert(again.ok && again.created === false && again.project.id === r.project.id, '重复调用不应新建');
+    const st = JSON.parse((await rawRequest(srv.base, 'GET', '/api/trial')).text);
+    assert(st.ok && st.loaded && st.projectId === r.project.id, 'GET /api/trial 状态异常');
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('黄金三章：第一人称“我”在场不算主角缺席，第三人称仍要姓名', async () => {
+  const p = makeProject('第一人称测试', { pov: 'first' });
+  const memory = store.getMemory(p.id);
+  const chapter = { n: 1, title: '第1章 门口', outline: { title: '第1章 门口', targetWords: 2400 } };
+  const firstText = '我站在门口，手里攥着那张纸。' + '雨下得很大。'.repeat(60);
+  const fp = runChecks({ project: p, chapter, text: firstText, memory });
+  assert(!(fp.flags || []).some((f) => f.type === 'golden' && /没有出现主角/.test(f.detail || '')), '第一人称有“我”仍误报主角缺席');
+  const p3 = { ...p, pov: 'third-limited' };
+  const cp = runChecks({ project: p3, chapter, text: firstText, memory });
+  assert((cp.flags || []).some((f) => f.type === 'golden' && /没有出现主角/.test(f.detail || '')), '第三人称未出现主角应告警');
+  const named = runChecks({ project: p3, chapter, text: '林砚站在门口。' + '雨下得很大。'.repeat(60), memory });
+  assert(!(named.flags || []).some((f) => f.type === 'golden' && /没有出现主角/.test(f.detail || '')), '第三人称出现姓名不应告警');
+});
+
+await test('规则校验：全 0 stateDelta 不要求 ruleOps，非 0 才要求', async () => {
+  const p = makeProject('零变化测试');
+  const mk = (stateDelta) => ({ n: 1, title: '第1章', outline: { title: '第1章', purpose: '测试', beats: [], mustInclude: [], ruleOps: [], stateDelta } });
+  const zero = rb.validateOutlineRules(p, mk([{ key: 'credit', change: '0', reason: '未破' }, { key: 'privacy', change: '0', reason: '未读' }]));
+  assert(!(zero.issues || []).some((x) => /没有 ruleOps/.test(x.message)), '全 0 变化不应报缺少 ruleOps');
+  const nonzero = rb.validateOutlineRules(p, mk([{ key: 'credit', change: '-1', reason: '破' }]));
+  assert((nonzero.issues || []).some((x) => /没有 ruleOps/.test(x.message)), '非 0 变化应报缺少 ruleOps');
+});
+
+await test('写手大纲块：注入写前审校 medium 提醒，不再注入已修复的 high', async () => {
+  const chapter = {
+    n: 2, title: '第2章', outline: {
+      title: '第2章', purpose: '测试', beats: [{ goal: 'a' }], targetWords: 1400,
+      logicAudit: { ok: true, issues: [
+        { severity: 'medium', where: 'beats[1]', why: '苏小姐不该知道签收单', fix: '改为例行追问' },
+        { severity: 'high', where: 'beats[0]', why: '已修复硬伤', fix: '不会出现' },
+      ] },
+    },
+  };
+  const block = M.outlineBlock(chapter, RULEBOOK);
+  assert(/写前审校提醒/.test(block) && /苏小姐不该知道签收单/.test(block) && /改为例行追问/.test(block), '未把写前审校提醒注入写手');
+  assert(!/已修复硬伤/.test(block), 'high 级问题不应注入写手');
 });
 
 console.log(`

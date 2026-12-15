@@ -4,7 +4,7 @@
  */
 import { api } from '../api.js';
 import { $, $$, esc, toast, emptyState, confirmDialog } from '../ui.js';
-import { S, createProject, navigate, loadProject } from '../store.js';
+import { S, createProject, navigate, loadProject, startTrial } from '../store.js';
 import * as progress from '../progress.js';
 import { openWorkReader } from './library.js';
 
@@ -67,7 +67,10 @@ function briefHtml() {
     return `<div class="empty" style="padding:20px 8px">
       <div class="e-icon">卡</div>
       <p>还没有设定卡。先在左边说一句想写的故事；也可以直接去完整表单。</p>
-      <button class="btn sm ghost mt" id="st-full-empty">去完整填写</button>
+      <div class="btn-row" style="justify-content:center">
+        <button class="btn sm ghost" id="st-full-empty">去完整填写</button>
+        <button class="btn sm ghost" id="st-trial-empty">先看示例作品</button>
+      </div>
     </div>`;
   }
   const b = state.brief;
@@ -375,6 +378,7 @@ function bindBrief(root) {
   $('#st-produce', root)?.addEventListener('click', () => produce(root));
   $('#st-full', root)?.addEventListener('click', openFullForm);
   $('#st-full-empty')?.addEventListener('click', openFullForm);
+  $('#st-trial-empty')?.addEventListener('click', (e) => loadTrial(e.currentTarget));
   $('#st-clear', root)?.addEventListener('click', () => {
     state = fresh();
     saveSession();
@@ -413,8 +417,28 @@ async function send() {
   }
 }
 
+async function loadTrial(btn) {
+  const old = btn?.textContent || '';
+  if (btn) { btn.disabled = true; btn.textContent = '载入示例中…'; }
+  try {
+    const r = await startTrial();
+    toast(`已载入示例作品《${r.project.title}》，这是第 1 章`, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
 export function render(root) {
-  root.innerHTML = `
+  const isMock = S.config?.config?.provider === 'mock';
+  const trialBanner = isMock ? `<div class="trial-banner">
+    <div><strong>试用模式</strong> · 当前用内置演示模型（不调用真实 API），正文是演练模板；想看真实文笔，去设置里切真实接口。</div>
+    <div class="btn-row">
+      <button class="btn sm" id="st-trial-seed">载入示例作品</button>
+      <button class="btn sm ghost" id="st-trial-settings">切真实模型</button>
+    </div>
+  </div>` : '';
+  root.innerHTML = `${trialBanner}
     <div class="studio-layout">
       <section class="card studio-chat">
         <div class="section-head">
@@ -447,6 +471,8 @@ export function render(root) {
   paintProgress();
   paintRecent();
   $('#st-send')?.addEventListener('click', send);
+  $('#st-trial-seed')?.addEventListener('click', (e) => loadTrial(e.currentTarget));
+  $('#st-trial-settings')?.addEventListener('click', () => $('#btn-config')?.click());
   const input = $('#st-input');
   input?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }

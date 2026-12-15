@@ -18,7 +18,8 @@ node server/index.mjs
 ```
 
 - 换端口：`PORT=8080 node server/index.mjs`
-- 演示数据：`node scripts/seed-demo.mjs`
+- 演示数据：`node scripts/seed-demo.mjs`（`NOVEL_API=http://127.0.0.1:4485/api` 可指向其他实例）
+- 试用示例：首次打开点「试用示例」即可载入随包示例书，无需 API Key（详见 4.38）
 - 端到端自检：`node scripts/smoke.mjs`（会在结束时自动清理测试项目）
 - 旧数据：首次启动读取 `data/projects/*.json` 写入 `data/novel-forge.db`，JSON 原样保留作备份
 
@@ -414,6 +415,26 @@ Mock 模式不需要 Key，所有流程都能跑通，但**正文是固定句式
 - **落盘格式**：`<根目录>/<书名>__<pid后6位>/`，包含 `book.json`（元数据+章目录）、`book.md`（整本）、`chapters/0001-标题.md`；写完一章或定稿后自动写入，可在设置关闭
 - **存储位置**：设置 →「作品库」可填任意绝对路径（默认 `data/library`）；指向 OneDrive / 坚果云 / iCloud 的同步文件夹，就由网盘客户端完成“云端同步”，服务端不内置账号，也不直连 WebDAV/S3
 - **安全边界**：目录必须绝对路径且不能是磁盘根/程序源码目录；打开文件夹只接受作品库内已存在的作品目录；作品库不进 `web/` 静态目录
+
+### 4.38 试用模式（无需 API Key）
+
+- **一键示例**：`POST /api/trial/seed` 载入随包静态项目包 `demo/seed-bundle.json`（《示例长篇》：圣经、3 卷、前 3 章大纲、2 章正文、审校、记忆、素材、评估基线），并自动写入作品库；`GET /api/trial` 返回是否已载入
+- **入口**：首次启动的「项目库」弹窗、空状态「先看试用示例」、「对话」页（Mock 模式下顶部横幅的「载入示例作品」）与「作品库」工具栏；已载入过直接打开，不重复创建
+- **不调用模型**：示例书是静态项目包，载入只写 SQLite 与作品库文件，不消耗 token、不需要密钥；导入后的项目 `source='trial-demo'`
+- **Mock 试用提示**：首次启动默认 provider=mock，对话页显示「试用模式 · 当前用内置演示模型（不调用真实 API），正文是演练模板」；可一键打开模型设置切真实接口
+- **不做的部分**：不内置共享 API Key、不提供托管免费额度；真实模型需自备 Key（开源本地应用无法安全地内置免费调用）
+- **打包**：`scripts/package-portable.mjs` / `build-installer.mjs` / `package-macos.mjs` 的 `INCLUDE_DIRS` 已包含 `demo`；示例包不含密钥与个人路径
+- **截图**：`docs/screenshots/01-concept` … `09-reader`（1440×960，Mock 示例书），README「界面预览」引用 6 张主图，其余 3 张列在目录中
+
+### 4.39 下一轮质量修复（来自真实第 1 章证据）
+
+- **黄金三章第一人称误报**：`checks.mjs` 判断第 1 章前 300 字有没有主角时，第一人称项目（`project.pov === 'first'`）把「我」算作主角在场；真实端到端第一人称第 1 章以“我”开篇、主角姓名未在前 300 字出现，旧检查误报 medium，现在不再报；第三人称仍要求姓名出现
+- **写前审校提醒注入写手**：`memory.outlineBlock` 把 `outline.logicAudit.issues` 中的 medium 级问题（如“苏小姐不该知道签收单”）以【写前审校提醒（不是正文，写时按修法规避，不要照抄原句）】块注入写作提示词；已修复的 high 不再注入
+- **全 0 账本不再误报缺 ruleOps**：`validateOutlineRules` 只在存在非 0 `stateDelta` 时才提示“缺少 ruleOps 来源”；全是“0/未触发”的章节（真实第 1 章三状态均为 0）不再产生 `rule` 低优先级告警
+- **作品库异步渲染竞态**：`library.render` 在 `await` 后若已切走页面（`S.view !== 'library'`）不再回写 DOM，避免载入示例跳写作页时被切回作品库；首启自动打开项目库弹窗改为载入后不再弹出
+- **种子脚本**：`seed-demo.mjs` 支持 `NOVEL_API` 指向任意实例；示例项目固定 `settings.autoLoop=false`（Mock 过不了自动闭环评分门槛）；新增 `demo/seed-bundle.json` 供试用模式复用
+- **真实数据复验**：用 12-14 真实模型第 1 章（`p_46d55e75181f`，pov=first）复跑新代码：主角缺席误报消失；全 0 账本不再报缺 `ruleOps`；`outlineBlock` 已注入「苏小姐知情链」写前审校提醒
+- **回归**：两仓 **98/98**（新增试用载入/HTTP/重复不复制、黄金三章第一人称、零变化账本、写前审校注入；扩展注册/打包断言）
 
 ### 5. 长期记忆
 

@@ -108,6 +108,16 @@ export function navigate(view, n) {
   location.hash = `#${view}${suffix}`;
 }
 
+/** 试用模式：载入随包示例作品（静态项目包，不调用模型），并跳到写作页展示。 */
+export async function startTrial() {
+  const r = await api.trialSeed();
+  S.projects = (await api.projects()).projects;
+  await loadProject(r.project.id);
+  emit('project');
+  navigate('write', 1);
+  return r;
+}
+
 export async function createProject(fields) {
   const r = await api.createProject(fields);
   S.projects = (await api.projects()).projects;

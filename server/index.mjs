@@ -30,6 +30,7 @@ import { splitChapters, guessTitle, guessPremise } from './importer.mjs';
 import { buildEpub, buildDocx, buildMarkdown, buildPlain, buildPlatformPackage } from './export.mjs';
 import * as Studio from './studio.mjs';
 import * as Library from './library.mjs';
+import * as Trial from './trial.mjs';
 import { PLATFORM_PROFILES, getPlatformProfile, checkPlatformExport, complianceReport, DEFAULT_SENSITIVE_WORDS } from './platforms.mjs';
 import { buildRenameMap, applyCharacterRename } from './rename.mjs';
 import { analyzeText, buildProfile, compareStyle, rhythmFlags } from './style.mjs';
@@ -679,6 +680,12 @@ async function handle(req, res, url) {
     if (b && method === 'POST' && c === 'write') return ok(res, Library.writeWork(b));
     if (b && method === 'GET' && !c) return ok(res, Library.readWork(b));
     if (b && method === 'POST' && c === 'open') return ok(res, Library.openWorkFolder(b));
+  }
+
+  /* --- 试用模式：载入随包示例书（不调用模型） --- */
+  if (a === 'trial') {
+    if (!b && method === 'GET') return ok(res, Trial.trialStatus());
+    if (b === 'seed' && method === 'POST') return ok(res, Trial.seedTrial());
   }
 
   /* --- projects --- */

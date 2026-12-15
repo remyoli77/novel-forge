@@ -20,7 +20,8 @@ node server/index.mjs
 ```
 
 - 换端口：`PORT=8080 node server/index.mjs`
-- 演示数据：`node scripts/seed-demo.mjs`
+- 试用示例：首次打开点「试用示例」（项目库弹窗 / 空状态 / 对话页 / 作品库均有入口），一键载入随包示例书《示例长篇》，不需要 API Key、不调用模型；Mock 模式下对话页顶部会显示「试用模式」提示
+- 演示数据：`NOVEL_API=http://127.0.0.1:4485/api node scripts/seed-demo.mjs`（默认指向 4477；生成一部已开书、两章正文的示例作品）
 - 端到端自检：`node scripts/smoke.mjs`（会在结束时自动清理测试项目）
 - 长跑基准：`npm run bench:longrun -- --chapters 30`（故障注入，Mock 即可跑）
 - 真实模型基线：`npm run goldset -- --api http://127.0.0.1:4477/api --chapters 2 --label 模型名`（固定设定跨次对比综合分/字数/耗时，结果写 `data/goldset-runs/`）
@@ -29,6 +30,24 @@ node server/index.mjs
 > 服务只监听 `127.0.0.1`。
 
 - 系统：Windows / macOS / Linux 均可（Node.js 24+，无需 `npm install`）。Windows 双击 `启动墨炉.vbs`；macOS `chmod +x 启动墨炉.command` 后双击；Linux `sh scripts/start.sh`。托盘、开机自启、单文件安装器与截图 OCR 目前仅 Windows。
+
+---
+
+## 界面预览
+
+| 对话开书 | 作品库 |
+|---|---|
+| ![对话开书](./docs/screenshots/07-studio.png) | ![作品库](./docs/screenshots/08-library.png) |
+
+| 构思 · 圣经 | 分卷与章节大纲 |
+|---|---|
+| ![构思](./docs/screenshots/01-concept.png) | ![大纲](./docs/screenshots/02-outline.png) |
+
+| 写作 · 审校 | 作品库阅读器 |
+|---|---|
+| ![写作](./docs/screenshots/03-write.png) | ![阅读器](./docs/screenshots/09-reader.png) |
+
+更多截图见 [`docs/screenshots/`](./docs/screenshots/)：`04-canon.png` 设定库、`05-materials.png` 素材、`06-eval.png` 评估与成本。截图来自内置 Mock 示例书《示例长篇》（试用示例载入的同一份数据，正文为演练模板）。
 
 ---
 
@@ -58,6 +77,13 @@ Mock 模式不需要 Key，所有流程都能跑通，但**正文是固定句式
 - 门禁不变：规则卡硬门禁、写前大纲闸门、审校与自动闭环照旧；暂停时只展示原因与处理入口，不跳过校验
 - 产出档位：只到骨架 / 骨架+第1章 / 骨架+前3章；生成完可「再写一章」
 - 侧栏「作品库」：生成完成的正文自动落盘（`book.md` + 分章 md + `book.json`），点开即读；存储目录可在设置里改，指到网盘同步夹即“云端”
+
+### 0.1 试用模式（无需 API Key）
+
+- 入口：首次打开的「项目库」弹窗、空状态、「对话」页顶部（Mock 模式）、「作品库」都有「试用示例」按钮；调 `POST /api/trial/seed` 载入随包示例书 `demo/seed-bundle.json`（圣经 / 分卷 / 前 3 章大纲 / 2 章正文 / 审校 / 记忆 / 素材 / 评估基线），自动写入作品库
+- 纯本地静态项目包，不调用任何模型、不消耗 token；已载入过直接打开，不重复创建
+- Mock 模式（首次启动默认）下对话页显示「试用模式 · 当前用内置演示模型（不调用真实 API）」横幅，可一键切到真实模型；真实模型没有内置免费额度，需要自备 API Key
+- 试用示例只是演示数据：读/看/点各页面都可以；要生成新正文需在设置里填写自己的模型接口
 
 ### 1. 构思：一句话 → 三个方向 → 全书圣经
 
@@ -472,10 +498,12 @@ novel-forge/
 ├── web/
 │   ├── index.html
 │   ├── css/app.css
-│   └── js/                app / store / api / ui + 七个工作区视图
+│   └── js/                app / store / api / ui + 工作区视图（对话/作品库/构思/简介/大纲/写作/设定/时间线/素材/评估/审校规范）
 ├── scripts/
-│   ├── seed-demo.mjs      生成演示数据
+│   ├── seed-demo.mjs      生成演示数据（NOVEL_API 可指定实例地址）
 │   └── smoke.mjs          端到端自检
+├── demo/
+│   └── seed-bundle.json   试用示例项目包（静态数据，不含密钥）
 └── data/
     ├── novel-forge.db     SQLite 主库（WAL）
     ├── backups/           数据库备份

@@ -1,8 +1,9 @@
 /**
  * 生成一份可直接演示的数据：一部已开书、已有两章正文与记忆的作品。
  * 用法：node scripts/seed-demo.mjs
+ * 换端口：NOVEL_API=http://127.0.0.1:4485/api node scripts/seed-demo.mjs
  */
-const API = 'http://127.0.0.1:4477/api';
+const API = String(process.env.NOVEL_API || 'http://127.0.0.1:4477/api').replace(/\/+$/, '');
 
 async function j(url, opts = {}) {
   const res = await fetch(API + url, {
@@ -48,6 +49,8 @@ const main = async () => {
       platform: 'zhihu',
       archetypes: ['survivor', 'schemer'],
       lengthPlan: { targetChapters: 12, wordsPerChapter: 1800, volumes: 3 },
+      // Mock 演练数据过不了自动闭环的评分门槛；演示项目固定单轮审校，避免中途暂停
+      settings: { autoLoop: false },
     },
   });
   console.log('项目:', project.title, project.id);
@@ -94,7 +97,7 @@ const main = async () => {
 
   const full = (await j(`/projects/${project.id}`)).project;
   console.log('\n完成：', full.title, '| 章', full.chapters.length, '| 字数', full.stats.words, '| 成本', full.stats.cost);
-  console.log('打开 http://127.0.0.1:4477/#write/1');
+  console.log(`打开 ${API.replace(/\/api$/, '')}/#write/1`);
 };
 
 main().catch((e) => { console.error('FAILED:', e.message); process.exit(1); });

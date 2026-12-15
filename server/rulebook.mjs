@@ -1011,7 +1011,12 @@ export function validateOutlineRules(project, chapter) {
     }
     if (!d.change) issues.push(issue('warning', 'outline.stateDelta', `状态「${d.key || '未命名'}」没有写变化值`));
   }
-  if (deltas.length && !ops.length) {
+  // 全是 0 变化的 stateDelta 只是“本章没动账”，不需要 ruleOps 来源
+  const hasNonZeroDelta = deltas.some((d) => {
+    const c = String(d.change || '').trim();
+    return c && !/^(0|不变|无变化|未变)$/.test(c) && !/^[+\-]?0(?:\.0+)?$/.test(c);
+  });
+  if (hasNonZeroDelta && !ops.length) {
     issues.push(issue('warning', 'outline.ruleOps', '大纲有 stateDelta 但没有 ruleOps；状态变化缺少规则操作来源'));
   }
 

@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { $, $$, esc, toast, openModal, closeModal, confirmDialog, fmt, statusOf, timeAgo } from './ui.js';
 import {
   S, on, emit, bootstrap, parseRoute, loadProject, loadChapter, refreshJobs, refreshProject,
-  genreLabel, styleLabels, navigate, createProject, deleteProject,
+  genreLabel, styleLabels, navigate, createProject, deleteProject, startTrial,
 } from './store.js';
 import * as concept from './views/concept.js';
 import * as intro from './views/intro.js';
@@ -204,10 +204,23 @@ function renderView() {
       <p>一句话开书，或导入已有作品。</p>
       <div class="btn-row" style="justify-content:center">
         <button class="btn primary" id="empty-studio">对话开书</button>
+        <button class="btn" id="empty-trial">先看试用示例</button>
         <button class="btn" id="empty-new">新建长篇</button>
         <button class="btn" id="empty-import">导入作品</button>
-      </div></div>`;
+      </div>
+      <div class="tiny muted" style="margin-top:10px">试用示例不需要 API Key，载入一部完整的示例作品（内置演示数据，不调用模型）。</div></div>`;
     $('#empty-studio')?.addEventListener('click', () => navigate('studio'));
+    $('#empty-trial')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = '载入示例中…';
+      try {
+        const r = await startTrial();
+        toast(`已载入示例作品《${r.project.title}》，这是第 1 章`, 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+        btn.disabled = false; btn.textContent = '先看试用示例';
+      }
+    });
     $('#empty-new').addEventListener('click', openLibrary);
     $('#empty-import').addEventListener('click', openImport);
     return;
@@ -315,6 +328,7 @@ async function openLibrary() {
       <div><h2>项目库</h2><div class="m-sub">选择一部作品，或从一句话开始新的长篇。</div></div>
       <div class="btn-row">
         <button class="btn ghost" data-close>关闭</button>
+        <button class="btn" id="trial-proj">试用示例</button>
         <button class="btn" id="import-proj">导入</button>
         <button class="btn primary" id="new-proj">新建长篇</button>
       </div>
@@ -322,6 +336,18 @@ async function openLibrary() {
     <div class="canon-list">${rows}</div>
   `, {
     onMount(m) {
+      $('#trial-proj', m)?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true; btn.textContent = '载入中…';
+        try {
+          const r = await startTrial();
+          closeModal();
+          toast(`已载入示例作品《${r.project.title}》，这是第 1 章`, 'ok');
+        } catch (err) {
+          toast(err.message, 'err');
+          btn.disabled = false; btn.textContent = '试用示例';
+        }
+      });
       $$('[data-open]', m).forEach((r) => r.addEventListener('click', async () => {
         closeModal();
         await loadProject(r.dataset.open);
@@ -2241,7 +2267,7 @@ async function init() {
     renderView();
     renderJobs();
     renderTopbar();
-    if (!S.project) setTimeout(openLibrary, 300);
+    if (!S.project) setTimeout(() => { if (!S.project) openLibrary(); }, 300);
     else refreshChain({ immediate: true });
   } catch (e) {
     $('#view').innerHTML = `<div class="empty"><h3>无法连接服务</h3><p>${esc(e.message)}</p></div>`;

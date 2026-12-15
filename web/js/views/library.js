@@ -1,7 +1,7 @@
 /** 作品库：生成结果落盘目录的列表与阅读器 */
 import { api } from '../api.js';
 import { $, $$, esc, toast, openModal, closeModal, emptyState, fmt, timeAgo } from '../ui.js';
-import { genreLabel } from '../store.js';
+import { S, genreLabel, startTrial } from '../store.js';
 
 let cached = null;
 let loading = false;
@@ -47,6 +47,8 @@ export async function loadLibrary({ force = false } = {}) {
 
 export async function render(root) {
   const data = await loadLibrary({ force: true });
+  // 异步加载期间可能已切走页面（例如载入试用示例后跳到写作页），不要把旧页面盖回去
+  if (S.view !== 'library') return;
   const works = data.works || [];
   root.innerHTML = `
     <div class="section-head">
@@ -57,6 +59,7 @@ export async function render(root) {
       <div class="btn-row">
         <button class="btn ghost" id="lib-refresh">刷新</button>
         <button class="btn ghost" id="lib-settings">设置目录</button>
+        <button class="btn ghost" id="lib-trial">试用示例</button>
         <button class="btn" id="lib-studio">对话开书</button>
         <button class="btn primary" id="lib-openroot">打开目录</button>
       </div>
@@ -74,12 +77,26 @@ export async function render(root) {
     </div>
     ${works.length
       ? `<div class="canon-list mt">${works.map(row).join('')}</div>`
-      : emptyState('书', '作品库还没有作品', '用「对话开书」生成一本，或在写作页点「定稿」后自动写入。', '<button class="btn primary" id="lib-empty-studio">去对话开书</button>')}
+      : emptyState('书', '作品库还没有作品', '用「对话开书」生成一本，或在写作页点「定稿」后自动写入；也可以先载入一部试用示例。', '<button class="btn primary" id="lib-empty-studio">去对话开书</button><button class="btn" id="lib-empty-trial">试用示例</button>')}
   `;
   const refresh = async () => { cached = null; await render(root); };
   $('#lib-refresh')?.addEventListener('click', refresh);
   $('#lib-studio')?.addEventListener('click', () => { location.hash = '#studio'; });
   $('#lib-empty-studio')?.addEventListener('click', () => { location.hash = '#studio'; });
+  const trial = async (e) => {
+    const btn = e.currentTarget;
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = '载入中…';
+    try {
+      const r = await startTrial();
+      toast(`已载入示例作品《${r.project.title}》，这是第 1 章`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+      btn.disabled = false; btn.textContent = old;
+    }
+  };
+  $('#lib-trial')?.addEventListener('click', trial);
+  $('#lib-empty-trial')?.addEventListener('click', trial);
   $('#lib-settings')?.addEventListener('click', () => { $('#btn-config')?.click(); });
   $('#lib-openroot')?.addEventListener('click', async () => {
     try { await api.libraryOpenRoot(); } catch (e) { toast(e.message, 'err'); }

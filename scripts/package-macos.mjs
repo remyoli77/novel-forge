@@ -21,7 +21,7 @@ const APP_NAME = '墨炉.app';
 const APP_ROOT = `${APP_NAME}/Contents`;
 const RES = `${APP_ROOT}/Resources/app`;
 
-const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots'];
+const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots', 'demo'];
 const INCLUDE_FILES = [
   'package.json', 'README.md', 'README_FULL.md', 'LICENSE', 'COMMERCIAL.md',
   'TRADEMARK.md', 'CONTRIBUTING.md', 'config.example.json', 'docs/PACKAGING.md', 'docs/EVAL.md',
