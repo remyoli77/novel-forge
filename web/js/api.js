@@ -87,6 +87,7 @@ export const api = {
 
   directions: (id, premise, opts = {}) => request(`/projects/${id}/directions`, { method: 'POST', body: { premise, ...opts } }),
   chatTurn: (b) => request('/chat', { method: 'POST', body: b }),
+  diagnose: (id) => request(`/projects/${id}/diagnose`),
   trial: () => request('/trial'),
   trialSeed: () => request('/trial/seed', { method: 'POST', body: {} }),
   library: () => request('/library'),

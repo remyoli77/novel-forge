@@ -1049,6 +1049,22 @@ body.has-bg .modal {
 .work-ch-title { font-family: var(--serif); font-size: 16px; font-weight: 600; margin-bottom: 12px; }
 .work-text { white-space: pre-wrap; font-family: var(--serif); line-height: 1.95; font-size: 14px; color: var(--ink-2); }
 
+/* ============ 书稿助手：上下文与当前作品面板 ============ */
+.studio-ctx {
+  padding: 9px 12px; margin-bottom: 12px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--paper, #fffdf9);
+}
+.studio-ctx .select { background: var(--paper-2); }
+.book-panel .issue-list { display: flex; flex-direction: column; gap: 6px; }
+.book-panel .issue-row {
+  padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--paper-2);
+}
+.book-panel .issue-row.error { border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
+.book-panel .issue-row.warn { border-color: color-mix(in srgb, var(--warn) 30%, var(--line)); }
+.book-panel .mt2 { margin-top: 3px; line-height: 1.55; }
+.studio-chat .chat-bubble { max-width: 86%; }
+
 /* ============ 试用模式 ============ */
 .trial-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;

@@ -567,6 +567,115 @@ export function mockJSON(task, ctx = {}) {
     };
   }
 
+  if (task === 'assistant_plan') {
+    // 书稿助手（Mock）：按关键词做确定性意图路由，保证无 Key 也能测通“当前书继续操作”。
+    const users = (extra.messages || []).filter((m) => m && m.role === 'user');
+    const text = String(users[users.length - 1]?.content || '').trim();
+    const chM = text.match(/第\s*(\d+)\s*章/);
+    const chapter = chM ? Number(chM[1]) : undefined;
+    const rangeM = text.match(/第?\s*(\d+)\s*[–—\-~到至]\s*第?\s*(\d+)\s*章/);
+    const cnNum = (s) => ({ 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }[s] || null);
+    const cnRange = text.match(/([一二两三四五六七八九十])\s*章/);
+    const plan = (reply, action) => ({ ok: true, reply, action: action || { type: 'none' } });
+
+    if (/(新开一本|新建一本|另开一本|重开一局|再写一本新书|换一本新书|换个题材重开)/.test(text)) {
+      return plan('好，我们新开一本。', { type: 'new_book' });
+    }
+    if (/取消.*任务|停掉.*任务|停止.*任务/.test(text)) return plan('好，取消最近的任务。', { type: 'cancel_job' });
+    if (/(处理冲突|自动处理|修好.*继续|修复.*(然后|并)?继续|把.*暂停.*(处理|修好|继续)|卡住.*(怎么|帮|处理)|处理.*(暂停|冲突))/.test(text)) {
+      return plan('我先诊断原因，能自动修的就修好再继续。', { type: 'resolve_conflict' });
+    }
+    if (/(继续任务|继续吧|继续上次|恢复任务|接着跑|^继续$)/.test(text)) return plan('好，继续这个任务。', { type: 'resume_job' });
+    if (/(诊断|有什么问题|哪里有问题|什么问题|检查.*(书|作品|状态)|卡在哪|进度|什么情况)/.test(text) && !/第\s*\d+\s*章/.test(text)) {
+      return plan('我先看一下当前作品的状态。', { type: 'diagnose' });
+    }
+    // 规则卡
+    if (/(整理.*规则|规则卡.*整理|标签|表现词)/.test(text)) return plan('好，整理规则卡标签。', { type: 'relabel_rulebook' });
+    if (/((重新|重建|重做)?生成.*规则卡|规则卡.*(重新|重建|重做|生成))/.test(text)) return plan('好，重新生成规则卡。', { type: 'generate_rulebook' });
+    if (/(规则卡|规则.*(检查|对不对|有没有问题)|检查.*规则)/.test(text)) return plan('我检查一下规则卡和各章账本。', { type: 'check_rules' });
+    // 正在换方向/重生成圣经
+    if (/(换.*方向|方向.*(换|重新|来一)|(生成|重新).*方向)/.test(text)) return plan('好，换一批方向。', { type: 'generate_directions' });
+    if (/((重新|重写|重建|生成).*圣经|圣经.*(重新|重写|重建|生成))/.test(text)) return plan('好，重新生成全书圣经。', { type: 'generate_bible' });
+    // 改设定圣经
+    const biblePatch = {};
+    const themeM = text.match(/主题(?:改成|改为|换成|更新为|设为)\s*[「"《]?([^」"》。\n]{2,80})/);
+    if (themeM) biblePatch.theme = themeM[1].trim();
+    const loglineM = text.match(/(?:卖点|一句话卖点)(?:改成|改为|换成|更新为)\s*[「"《]?([^」"》。\n]{2,120})/);
+    if (loglineM) biblePatch.logline = loglineM[1].trim();
+    const conflictM = text.match(/核心冲突(?:改成|改为|换成|更新为)\s*[「"《]?([^」"》。\n]{2,160})/);
+    if (conflictM) biblePatch.conflict = conflictM[1].trim();
+    const heroNameM = text.match(/主角(?:名字?)?(?:改成|改为|换成|改名?为)\s*([\u4e00-\u9fa5]{2,4})/);
+    if (heroNameM) biblePatch.protagonist = { name: heroNameM[1] };
+    if (Object.keys(biblePatch).length) return plan('好，我来更新设定圣经。', { type: 'update_bible', biblePatch });
+    if (/(检查.*(设定|圣经)|(设定|圣经).*检查|设定.*(有没有问题))/.test(text)) return plan('我检查一下设定与规则。', { type: 'check_rules' });
+    // 改基础设定/参数
+    const patch = {};
+    const titleM = text.match(/书名(?:改成|改为|换成|设为)\s*[《「"']?([^》」"'\n，,。]{2,20})/);
+    if (titleM) patch.title = titleM[1].trim();
+    const wordsM = text.match(/(?:每章字数|每章|字数)(?:改成|改为|调到|设为|设置为)?\s*(\d{3,4})/);
+    if (wordsM) patch.lengthPlan = { ...(patch.lengthPlan || {}), wordsPerChapter: Number(wordsM[1]) };
+    const chaptersM = text.match(/(?:计划章数|总章数|计划|章数)(?:改成|改为|调到|设为|设置为)?\s*(\d{1,3})\s*章?/);
+    if (chaptersM && /章数/.test(text)) patch.lengthPlan = { ...(patch.lengthPlan || {}), targetChapters: Number(chaptersM[1]) };
+    const genreKw = text.match(/玄幻|仙侠|都市|悬疑|科幻|言情|历史|无限流|克苏鲁|种田|宫斗/);
+    if (/题材/.test(text) && genreKw) patch.genre = genreKw[0];
+    if (/视角/.test(text)) {
+      const povKw = [['第一人称', 'first'], ['第三人称限知', 'third-limited'], ['第三人称全知', 'third-omniscient'], ['双视角', 'dual']].find(([k]) => text.includes(k));
+      if (povKw) patch.pov = povKw[0];
+    }
+    if (/文风/.test(text)) {
+      const styles = [['冷峻白描', '冷峻白描'], ['古典雅致', '古典雅致'], ['网文爽感', '网文爽感'], ['电影感', '电影感'], ['轻小说', '轻小说'], ['意识流', '意识流']].filter(([k]) => text.includes(k)).map(([, v]) => v);
+      if (styles.length) patch.styles = styles;
+    }
+    if (/平台/.test(text)) {
+      const pl = ['番茄', '知乎盐选', '传统出版', '通用', '起点'].find((k) => text.includes(k));
+      if (pl) patch.platform = pl;
+    }
+    const settings = {};
+    if (/(关掉|关闭|取消)自动闭环|自动闭环.*关/.test(text)) settings.autoLoop = false;
+    if (/(打开|开启|启用)自动闭环|自动闭环.*开/.test(text)) settings.autoLoop = true;
+    if (/(关掉|关闭|取消)自动修复|自动修复.*关/.test(text)) settings.autoRepair = false;
+    if (/(打开|开启|启用)自动修复|自动修复.*开/.test(text)) settings.autoRepair = true;
+    if (/(关掉|关闭|取消)黄金三章|黄金三章.*关/.test(text)) settings.goldenThree = false;
+    if (/(打开|开启|启用)黄金三章|黄金三章.*开/.test(text)) settings.goldenThree = true;
+    if (/阈值(?:改成|改为|调到|设为|设置为)?\s*(\d(?:\.\d)?)/.test(text)) settings.autoRepairThreshold = Number(text.match(/阈值(?:改成|改为|调到|设为|设置为)?\s*(\d(?:\.\d)?)/)[1]);
+    if (Object.keys(settings).length) patch.settings = settings;
+    if (Object.keys(patch).length) return plan('好，我来调整作品设定。', { type: 'patch_project', patch });
+    // 大纲（先于正文，避免“写下一章大纲”被当成写正文）
+    if (/大纲/.test(text)) {
+      if (/列(一下|出)?.{0,8}大纲|看看.*大纲|大纲.*(是什么|有哪些|列出来)/.test(text) && !/(生成|重新|重写|重建|补|写|修)/.test(text)) {
+        return plan('大纲可以在「大纲」页查看；要我重新生成哪一章，直接说「重新生成第4章大纲」。', { type: 'none' });
+      }
+      if (/(冲突|重建|修复|修一下|不符|账本)/.test(text)) return plan('好，按规则账本重建这章大纲。', { type: 'outline_repair', chapter: chapter || 1 });
+      if (/(批量|所有|全部|前\s*[一二两三四五六七八九十\d]+\s*章|第?\s*\d+\s*[–—\-~到至]\s*第?\s*\d+\s*章)/.test(text)) {
+        let from = rangeM ? Number(rangeM[1]) : (chapter || 1);
+        let to = rangeM ? Number(rangeM[2]) : (cnRange ? from + (cnNum(cnRange[1]) || 3) - 1 : from + 2);
+        if (/前三章/.test(text)) { from = 1; to = 3; }
+        return plan('好，批量生成大纲。', { type: 'outline_batch', from, to });
+      }
+      return plan('好，列这一章大纲。', { type: 'outline_one', ...(chapter ? { chapter } : {}) });
+    }
+    // 批量写
+    if (/(批量写|连写|写第?\s*\d+\s*[–—\-~到至]\s*第?\s*\d+\s*章|写前\s*[一二两三四五六七八九十\d]+\s*章)/.test(text)) {
+      let from = rangeM ? Number(rangeM[1]) : 1;
+      let to = rangeM ? Number(rangeM[2]) : (cnRange ? from + (cnNum(cnRange[1]) || 1) - 1 : 3);
+      if (/前三章/.test(text)) { from = 1; to = 3; }
+      return plan('好，批量写这几章。', { type: 'batch_write', from, to });
+    }
+    if (/重写.*第?\s*(\d+)\s*章|第\s*(\d+)\s*章.*重写/.test(text)) {
+      const n = Number((text.match(/第\s*(\d+)\s*章/) || [])[1]) || chapter || 1;
+      return plan('好，重写这一章。', { type: 'write_chapter', chapter: n });
+    }
+    if (/(写下一章|下一章|再写一章|续写)/.test(text)) return plan('好，写下一章。', { type: 'next_chapter' });
+    if (/(写|生成).*第?\s*\d+\s*章.*(正文)?|写第?\s*\d+\s*章/.test(text)) {
+      return plan('好，写这一章。', { type: 'write_chapter', ...(chapter ? { chapter } : {}) });
+    }
+    if (/(修|修复|硬伤|分低|分数低|低分|审校.*(没过|问题))/.test(text)) {
+      return plan('好，按审校问题修这一章。', { type: 'repair_chapter', ...(chapter ? { chapter } : {}) });
+    }
+    if (/(审校|重新审|复审)/.test(text)) return plan('好，重新审校。', { type: 'review_chapter', ...(chapter ? { chapter } : {}) });
+    return plan('我可以处理当前作品：诊断问题、改设定、列大纲、写/修章节、处理暂停任务。想先做哪一件？', { type: 'none' });
+  }
+
   if (task === 'directions') {
     const premise = String(extra.premise || project.premise || '一个尚未命名的世界').trim();
     const core = premise.replace(/\s+/g, '').replace(/[。！？…]+$/, '');

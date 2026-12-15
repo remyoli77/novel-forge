@@ -1,18 +1,29 @@
 /**
- * 对话开书：和 Agent 聊几句，拿到一张可编辑的设定卡，然后交给现有开书流水线。
- * 说明：这里只做“收集需求 + 调任务”，规则卡硬门禁、大纲闸门、审校/闭环全部沿用现有实现。
+ * 对话 / 书稿助手：
+ * - 新书上下文：说一句想法 → 可编辑设定卡 → 复用 bootstrap / batch-write 开书；
+ * - 当前书上下文：挂在当前作品上，能诊断问题、改设定与圣经、列大纲、写/修章节、
+ *   处理暂停/冲突任务并继续——不会把当前书的话当成新书。
+ * 门禁不变：所有动作由后端助手调用现有 agents/pipeline，不跳过校验。
  */
 import { api } from '../api.js';
-import { $, $$, esc, toast, emptyState, confirmDialog } from '../ui.js';
+import { $, $$, esc, toast, confirmDialog } from '../ui.js';
 import { S, createProject, navigate, loadProject, startTrial } from '../store.js';
 import * as progress from '../progress.js';
 import { openWorkReader } from './library.js';
 
 const LS_KEY = 'novel-forge-studio';
+const NEW_KEY = '__new__';
 const EXAMPLES = [
   '穿书后我成了反派的账房，每天替他平账',
   '都市：被裁当天，我替对门公司背了个锅',
   '无限流：每层楼都要交房租，我成了楼管',
+];
+const BOOK_EXAMPLES = [
+  '诊断这本书：现在有什么问题？',
+  '写下一章',
+  '生成下一章大纲',
+  '帮我把暂停的任务处理掉并继续',
+  '检查规则卡和账本',
 ];
 const TIERS = [
   { id: 'skeleton', label: '只到骨架', desc: '圣经+分卷+前3章大纲（约 3–5 分钟）' },
@@ -21,37 +32,99 @@ const TIERS = [
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const fresh = () => ({ messages: [], brief: null, busy: false, producing: null, pid: null, dirIndex: 0, tier: 'chapter1', busyProduce: false });
+const fresh = () => ({
+  mode: null, pid: null, messages: [], histories: {}, brief: null, busy: false,
+  producing: null, dirIndex: 0, tier: 'chapter1', busyProduce: false,
+  diagnosis: null, diagnosisPid: null, jobs: [],
+});
+const state = fresh();
+let loaded = false;
+state.following = new Set();
+
+const ctxKey = () => (state.mode === 'book' && state.pid ? state.pid : NEW_KEY);
 
 function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
-    if (!raw || typeof raw !== 'object') return fresh();
-    return {
-      ...fresh(),
-      messages: Array.isArray(raw.messages) ? raw.messages.slice(-30) : [],
-      brief: raw.brief || null,
-      pid: raw.pid || null,
-      dirIndex: Number(raw.dirIndex) || 0,
-      tier: TIERS.some((t) => t.id === raw.tier) ? raw.tier : 'chapter1',
-    };
-  } catch { return fresh(); }
+    if (!raw || typeof raw !== 'object') return;
+    state.mode = raw.mode === 'new' || raw.mode === 'book' ? raw.mode : null;
+    state.pid = raw.pid || null;
+    state.brief = raw.brief || null;
+    state.dirIndex = Number(raw.dirIndex) || 0;
+    state.tier = TIERS.some((t) => t.id === raw.tier) ? raw.tier : 'chapter1';
+    const histories = {};
+    if (raw.histories && typeof raw.histories === 'object') {
+      for (const [k, v] of Object.entries(raw.histories)) if (Array.isArray(v)) histories[k] = v.slice(-40);
+    }
+    if (Array.isArray(raw.messages) && raw.messages.length) {
+      const k = raw.pid || NEW_KEY;
+      if (!histories[k]?.length) histories[k] = raw.messages.slice(-40);
+    }
+    Object.assign(state, { histories, messages: (histories[ctxKey()] || []).slice(-40) });
+  } catch {}
 }
 
-let state = load();
-const saveSession = () => {
+function saveSession() {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify({ messages: state.messages.slice(-30), brief: state.brief, pid: state.pid || null, dirIndex: state.dirIndex, tier: state.tier }));
+    state.histories[ctxKey()] = state.messages.slice(-40);
+    const keys = Object.keys(state.histories);
+    if (keys.length > 8) for (const k of keys.slice(0, keys.length - 8)) delete state.histories[k];
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      mode: state.mode, pid: state.pid, messages: state.messages.slice(-40),
+      histories: state.histories, brief: state.brief, dirIndex: state.dirIndex, tier: state.tier,
+    }));
   } catch {}
-};
+}
+
+/** 进入页面时决定上下文：没有明确选“新开一本”且当前有作品 → 绑定到当前作品。 */
+function resolveContext() {
+  if (!loaded) { load(); loaded = true; }
+  if (state.mode === 'new') { state.pid = null; return; }
+  if (S.project) {
+    if (state.mode === 'book' && state.pid === S.project.id) return;
+    if (state.mode === 'book' && state.pid) state.histories[state.pid] = state.messages.slice(-40);
+    if (state.mode !== 'book' || state.pid !== S.project.id) {
+      state.mode = 'book';
+      state.pid = S.project.id;
+      state.messages = (state.histories[state.pid] || []).slice(-40);
+      state.diagnosis = null; state.diagnosisPid = null; state.producing = null;
+    }
+  } else if (state.mode !== 'new') {
+    if (state.mode === 'book' && state.pid) state.histories[state.pid] = state.messages.slice(-40);
+    state.mode = 'new'; state.pid = null;
+    state.messages = (state.histories[NEW_KEY] || []).slice(-40);
+    state.producing = null; state.diagnosis = null; state.diagnosisPid = null;
+  }
+}
+
+function pushMessage(pid, msg) {
+  const key = pid || NEW_KEY;
+  if ((state.mode === 'book' && state.pid === pid) || (state.mode === 'new' && !pid)) {
+    state.messages.push(msg);
+    state.messages = state.messages.slice(-40);
+    saveSession();
+    paintChat();
+    return;
+  }
+  const arr = (state.histories[key] || []).slice(-40);
+  arr.push(msg);
+  state.histories[key] = arr.slice(-40);
+  saveSession();
+}
 
 function chatHtml() {
   if (!state.messages.length) {
+    const isBook = state.mode === 'book';
+    const examples = isBook ? BOOK_EXAMPLES : EXAMPLES;
+    const title = isBook ? `正在处理《${esc(S.project?.title || '当前作品')}》` : '说一句话，我来整理设定';
+    const desc = isBook
+      ? '可以直接说：第 2 章为什么被拦下？ / 帮我把暂停的任务修好并继续 / 写下一章 / 把主题改成……'
+      : '不用填表：把“谁、在什么处境、要付什么代价”说出来就行。我会回你一张设定卡，你改完点生成。';
     return `<div class="empty" style="padding:22px 10px">
       <div class="e-icon">墨</div>
-      <h3>说一句话，我来整理设定</h3>
-      <p>不用填表：把“谁、在什么处境、要付什么代价”说出来就行。我会回你一张设定卡，你改完点生成。</p>
-      <div class="chat-examples">${EXAMPLES.map((e) => `<button class="chip tiny btn-chip" data-example="${esc(e)}">${esc(e)}</button>`).join('')}</div>
+      <h3>${title}</h3>
+      <p>${desc}</p>
+      <div class="chat-examples">${examples.map((e) => `<button class="chip tiny btn-chip" data-example="${esc(e)}">${esc(e)}</button>`).join('')}</div>
     </div>`;
   }
   return state.messages.map((m) => `
@@ -60,6 +133,26 @@ function chatHtml() {
       <div class="chat-bubble">${esc(m.content)}</div>
     </div>`).join('') + (state.busy ? `
     <div class="chat-msg assistant"><div class="chat-who">墨</div><div class="chat-bubble typing"><span class="loading-dots">···</span> 正在想</div></div>` : '');
+}
+
+function contextHtml() {
+  const isBook = state.mode === 'book' && !!state.pid;
+  const opts = (S.projects || []).map((p) => `<option value="${esc(p.id)}" ${isBook && state.pid === p.id ? 'selected' : ''}>${esc(p.title)}</option>`).join('');
+  const cur = isBook && S.project?.id === state.pid ? S.project : null;
+  const meta = cur ? `${esc(cur.genre || '')} · ${cur.lengthPlan?.targetChapters || 0} 章计划` : '';
+  return `<div class="studio-ctx">
+    <div class="row wrap" style="gap:8px;align-items:center">
+      <span class="tiny muted">处理对象</span>
+      <select class="select" id="st-ctx-select" style="max-width:300px;padding:5px 8px;font-size:12px">
+        ${opts}
+        <option value="${NEW_KEY}" ${!isBook ? 'selected' : ''}>＋ 新开一本</option>
+      </select>
+      ${isBook ? `<span class="chip acc tiny">当前书</span>${meta ? `<span class="tiny muted">${meta}</span>` : ''}` : '<span class="tiny muted">说一句想法，先出设定卡</span>'}
+    </div>
+    <div class="tiny muted" style="margin-top:4px">${isBook
+      ? '对话只作用于当前这本：改设定、列大纲、修冲突、写/修章节；不会另开一本。要新书请在左边选「＋ 新开一本」。'
+      : '新书对话：说一句想法 → 设定卡 → 开书。生成过一本后，回到这里会自动接着那本书聊。'}</div>
+  </div>`;
 }
 
 function briefHtml() {
@@ -129,9 +222,115 @@ function briefHtml() {
     <div id="st-progress" class="mt"></div>`;
 }
 
+/* ---------------- 当前书右侧面板 ---------------- */
+
+function buildQuickPrompts(d) {
+  if (!d) return [];
+  const stats = d.stats || {};
+  const issues = d.issues || [];
+  const list = [];
+  const find = (code) => issues.find((x) => x.code === code);
+  const paused = find('job_paused') || find('job_failed');
+  if (paused) list.push({ label: '自动处理冲突并继续', prompt: '帮我把暂停的任务处理掉并继续' });
+  if (!stats.hasBible) list.push({ label: '生成全书圣经', prompt: '生成全书圣经' });
+  else if (!stats.hasRulebook) list.push({ label: '生成规则卡', prompt: '生成规则卡' });
+  const missing = find('missing_outline');
+  if (missing) list.push({ label: `列第${missing.chapter}章大纲`, prompt: `生成第${missing.chapter}章大纲` });
+  const conflict = find('outline_rule_conflict') || find('outline_logic_high');
+  if (conflict) list.push({ label: `重建第${conflict.chapter}章大纲`, prompt: `重建第${conflict.chapter}章大纲` });
+  const low = find('chapter_low_score') || find('chapter_high_issues');
+  if (low) list.push({ label: `修复第${low.chapter}章`, prompt: `修一下第${low.chapter}章` });
+  if (stats.writtenChapters < stats.targetChapters) list.push({ label: '写下一章', prompt: '写下一章' });
+  list.push({ label: '检查规则卡', prompt: '检查规则卡和账本' });
+  list.push({ label: '诊断全书', prompt: '诊断这本书：现在有什么问题？' });
+  return list.slice(0, 6);
+}
+
+function bookPanelHtml() {
+  const d = state.diagnosis && state.diagnosis.projectId === state.pid ? state.diagnosis : null;
+  const cur = S.project && S.project.id === state.pid ? S.project : null;
+  const title = d?.title || cur?.title || '当前作品';
+  const premise = d?.premise || cur?.premise || '';
+  const stats = d?.stats;
+  const issues = d?.issues || [];
+  const quick = buildQuickPrompts(d);
+  const chipCls = { error: 'bad', warn: 'warn', info: 'plain' };
+  const label = { error: '冲突', warn: '提醒', info: '信息' };
+  const issueHtml = !d
+    ? '<div class="tiny muted">正在体检当前作品…</div>'
+    : issues.length
+      ? `<div class="issue-list">${issues.slice(0, 5).map((x) => `<div class="issue-row ${esc(x.severity || 'warn')}">
+          <div class="row" style="gap:6px;align-items:center"><span class="chip ${chipCls[x.severity] || 'plain'} tiny">${label[x.severity] || '提醒'}</span><strong class="small">${esc(x.title)}</strong></div>
+          ${x.detail ? `<div class="tiny muted mt2">${esc(String(x.detail).slice(0, 200))}</div>` : ''}
+        </div>`).join('')}${issues.length > 5 ? `<div class="tiny muted">还有 ${issues.length - 5} 项…</div>` : ''}</div>`
+      : '<div class="tiny muted">目前没有发现规则冲突、低分章节或暂停任务。</div>';
+  return `<div class="book-panel">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
+      <div style="min-width:0"><strong class="serif" style="font-size:15px">${esc(title)}</strong>
+        <div class="tiny muted" style="margin-top:2px">${esc(String(premise).slice(0, 80))}</div></div>
+      ${d?.trial ? '<span class="chip plain tiny">示例书</span>' : ''}
+    </div>
+    ${stats ? `<div class="row wrap" style="gap:6px;margin-top:8px">
+      <span class="chip tiny">已写 ${stats.writtenChapters}/${stats.targetChapters} 章</span>
+      <span class="chip tiny">${stats.words} 字</span>
+      <span class="chip tiny ${stats.hasBible ? 'ok' : 'warn'}">圣经${stats.hasBible ? '✓' : '缺'}</span>
+      <span class="chip tiny ${stats.hasRulebook ? 'ok' : 'warn'}">规则卡${stats.hasRulebook ? '✓' : '缺'}</span>
+      ${stats.volumes ? `<span class="chip tiny">${stats.volumes} 卷</span>` : ''}
+    </div>` : ''}
+    <div class="hr"></div>
+    <div class="row" style="justify-content:space-between"><strong class="serif">需要处理</strong><span class="tiny muted">${d ? `${issues.length} 项` : ''}</span></div>
+    <div id="st-issues" style="margin-top:6px">${issueHtml}</div>
+    <div id="st-quick" class="row wrap" style="gap:6px;margin-top:10px">
+      ${quick.map((q) => `<button class="chip tiny btn-chip" data-st-prompt="${esc(q.prompt)}">${esc(q.label)}</button>`).join('')}
+    </div>
+  </div>`;
+}
+
+function paintBookPanel() {
+  const box = $('#st-book');
+  if (!box) return;
+  box.innerHTML = bookPanelHtml();
+  $$('[data-st-prompt]', box).forEach((b) => b.addEventListener('click', () => sendPreset(b.dataset.stPrompt)));
+}
+
+function recentHtml() {
+  return `<div id="st-recent" class="col" style="gap:4px"><div class="tiny muted">读取中…</div></div>`;
+}
+
+async function paintRecent() {
+  const box = $('#st-recent');
+  if (!box) return;
+  try {
+    const d = await api.library();
+    const works = (d.works || []).slice(0, 5);
+    box.innerHTML = works.length
+      ? works.map((w) => `<button class="recent-work" data-open="${esc(w.pid)}">
+          <span class="rw-title">${esc(w.title)}</span>
+          <span class="tiny muted">${w.writtenChapters} 章 · ${w.words} 字</span>
+        </button>`).join('')
+      : '<div class="tiny muted">还没有落盘作品；生成完会自动出现在这里。</div>';
+    $$('.recent-work', box).forEach((b) => b.addEventListener('click', () => openWorkReader(b.dataset.open)));
+  } catch {
+    box.innerHTML = '<div class="tiny muted">作品库目录不可用，去设置里检查。</div>';
+  }
+}
+
+function jobToProducing(job, diag) {
+  return {
+    pid: job.projectId || state.pid,
+    jobId: job.id,
+    tag: job.title || job.type || '任务',
+    status: job.status,
+    steps: (job.steps || []).map((s) => ({ id: s.id, label: s.label || s.id, status: s.status })),
+    error: job.error || '',
+    cost: job.cost || 0,
+  };
+}
+
 function progressHtml() {
   const p = state.producing;
   if (!p) return '';
+  if (p.pid && state.mode === 'book' && state.pid && p.pid !== state.pid) return '';
   const steps = p.steps || [];
   const chips = { running: '进行中', queued: '排队中', done: '已完成', failed: '失败', paused: '已暂停', cancelled: '已取消', interrupted: '已中断' };
   const stage = p.tag || '';
@@ -152,36 +351,39 @@ function progressHtml() {
       <button class="btn ghost" id="st-open-folder">打开目录</button>
       <button class="btn ghost" id="st-library">作品库</button>
     </div>` : p.status === 'paused' ? `<div class="btn-row mt">
-      <button class="btn primary" id="st-resume">继续任务</button>
-      <button class="btn" id="st-fix">去构思页处理</button>
+      <button class="btn primary" id="st-resolve">让助手处理并继续</button>
+      <button class="btn" id="st-resume">直接继续任务</button>
       <button class="btn ghost" id="st-jobs">打开任务</button>
     </div>` : p.status === 'failed' ? `<div class="btn-row mt">
+      <button class="btn primary" id="st-resolve">让助手诊断处理</button>
       <button class="btn" id="st-jobs">查看任务</button>
-      <button class="btn ghost" id="st-retry">重新开始</button>
+      <button class="btn ghost" id="st-retry">关闭提示</button>
     </div>` : '';
   return `<div class="card flat" style="padding:12px">${head}${list}${error}${actions}</div>`;
 }
 
-function recentHtml() {
-  return `<div id="st-recent" class="col" style="gap:4px"><div class="tiny muted">读取中…</div></div>`;
+function paintProgress() {
+  const box = $('#st-progress');
+  if (!box) return;
+  box.innerHTML = progressHtml();
+  bindProgress();
 }
 
-async function paintRecent() {
-  const box = $('#st-recent');
-  if (!box) return;
-  try {
-    const d = await api.library();
-    const works = (d.works || []).slice(0, 5);
-    box.innerHTML = works.length
-      ? works.map((w) => `<button class="recent-work" data-open="${esc(w.pid)}">
-          <span class="rw-title">${esc(w.title)}</span>
-          <span class="tiny muted">${w.writtenChapters} 章 · ${w.words} 字</span>
-        </button>`).join('')
-      : `<div class="tiny muted">还没有落盘作品；生成完会自动出现在这里。</div>`;
-    $$('.recent-work', box).forEach((b) => b.addEventListener('click', () => openWorkReader(b.dataset.open)));
-  } catch {
-    box.innerHTML = '<div class="tiny muted">作品库目录不可用，去设置里检查。</div>';
-  }
+function bindProgress() {
+  $('#st-resolve')?.addEventListener('click', () => {
+    const paused = state.producing?.status === 'paused';
+    sendPreset(paused ? '帮我把暂停的任务处理掉并继续' : '诊断这本书：现在有什么问题？');
+  });
+  $('#st-resume')?.addEventListener('click', resumeTask);
+  $('#st-jobs')?.addEventListener('click', () => $('#btn-jobs')?.click());
+  $('#st-retry')?.addEventListener('click', () => { state.producing = null; paintProgress(); });
+  $('#st-read')?.addEventListener('click', () => { if (state.pid) openWorkReader(state.pid); });
+  $('#st-next')?.addEventListener('click', nextChapter);
+  $('#st-open-folder')?.addEventListener('click', async () => {
+    if (!state.pid) return;
+    try { await api.libraryOpen(state.pid); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#st-library')?.addEventListener('click', () => { location.hash = '#library'; });
 }
 
 function paintChat() {
@@ -201,11 +403,110 @@ function paintBrief() {
   bindBrief(box);
 }
 
-function paintProgress() {
-  const box = $('#st-progress');
-  if (box) box.innerHTML = progressHtml();
-  bindProgress();
+/* ---------------- 上下文切换 ---------------- */
+
+async function switchContext(key) {
+  saveSession();
+  state.producing = null;
+  state.diagnosis = null; state.diagnosisPid = null; state.jobs = [];
+  if (key === NEW_KEY) {
+    state.mode = 'new'; state.pid = null;
+    state.messages = (state.histories[NEW_KEY] || []).slice(-40);
+    saveSession();
+    render($('#view'));
+    return;
+  }
+  state.mode = 'book'; state.pid = key;
+  state.messages = (state.histories[key] || []).slice(-40);
+  saveSession();
+  try {
+    await loadProject(key);
+    // loadProject 的 project 事件会触发 renderView；保证上下文已经切换完
+    if (S.project?.id === key && !$('#st-ctx-select')) render($('#view'));
+  } catch (e) { toast(e.message, 'err'); }
 }
+
+/* ---------------- 任务轮询 ---------------- */
+
+async function poll(pid, jobId, tag, limitMs = 45 * 60 * 1000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < limitMs) {
+    await sleep(1200);
+    let job;
+    try { job = (await api.jobs(pid)).jobs.find((x) => x.id === jobId); } catch { continue; }
+    if (!job) continue;
+    if (state.mode === 'book' && state.pid === pid) {
+      state.producing = { ...jobToProducing(job, state.diagnosis), tag: tag || job.title || '任务' };
+      paintProgress();
+    }
+    if (['done', 'failed', 'paused', 'cancelled', 'interrupted'].includes(job.status)) return job;
+  }
+  throw new Error(`${tag || '任务'}超时`);
+}
+
+async function runJob(pid, jobId, tag) {
+  if (state.following.has(jobId)) return null;
+  state.following.add(jobId);
+  try {
+    const job = await poll(pid, jobId, tag);
+    if (state.mode === 'book' && state.pid === pid) {
+      state.producing = { ...jobToProducing(job, state.diagnosis), tag: tag || job.title || '任务' };
+      paintProgress();
+    }
+    const outStep = [...(job.steps || [])].reverse().find((s) => ['postprocess', 'write', 'outline', 'outline_batch', 'review', 'chronicle'].includes(s.id) && typeof s.output === 'string' && s.output.trim());
+    const lastOut = outStep?.output || [...(job.steps || [])].reverse().map((s) => s.output).find((x) => typeof x === 'string' && x.trim());
+    if (job.status === 'done') {
+      pushMessage(pid, { role: 'assistant', content: `【任务完成】${tag || job.title}${lastOut ? `：${String(lastOut).slice(0, 160)}` : ''}。可以继续说“写下一章”“诊断这本书”或“修一下有问题的章节”。` });
+    } else if (job.status === 'paused') {
+      pushMessage(pid, { role: 'assistant', content: `【任务暂停】${tag || job.title}：${job.error || '等待处理'}。\n你可以直接说「帮我把暂停的任务处理掉并继续」，我会先修能自动修的再继续；也可以在右侧点「让助手处理并继续」。` });
+    } else if (job.status === 'failed' || job.status === 'interrupted') {
+      pushMessage(pid, { role: 'assistant', content: `【任务${job.status === 'failed' ? '失败' : '中断'}】${tag || job.title}：${job.error || '没有完成'}。\n可以说「诊断这本书」看原因，或「继续任务」重试。` });
+    } else if (job.status === 'cancelled') {
+      pushMessage(pid, { role: 'assistant', content: `【任务取消】${tag || job.title} 已取消。` });
+    }
+    if (S.project?.id === pid) { try { await loadProject(pid); } catch {} }
+    if (state.mode === 'book' && state.pid === pid) await loadBookPanel(pid);
+    return job;
+  } catch (e) {
+    pushMessage(pid, { role: 'assistant', content: `【任务追踪失败】${e.message}` });
+    return null;
+  } finally {
+    state.following.delete(jobId);
+  }
+}
+
+async function loadBookPanel(pid) {
+  if (!pid) return;
+  try {
+    const [d, jr] = await Promise.all([api.diagnose(pid), api.jobs(pid).catch(() => ({ jobs: [] }))]);
+    if (!(state.mode === 'book' && state.pid === pid)) return;
+    state.diagnosis = d; state.diagnosisPid = pid; state.jobs = jr.jobs || [];
+    paintBookPanel();
+    const cur = state.producing && state.producing.pid === pid ? state.producing : null;
+    const active = state.jobs.find((j) => ['running', 'queued'].includes(j.status));
+    const latest = [...state.jobs].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))).pop();
+    if (active) {
+      if (!cur || cur.jobId !== active.id) {
+        state.producing = jobToProducing(active, d);
+        paintProgress();
+        runJob(pid, active.id, active.title);
+      }
+    } else if (latest && latest.status === 'paused' && (!cur || cur.jobId !== latest.id || cur.status !== 'paused')) {
+      state.producing = jobToProducing(latest, d);
+      paintProgress();
+    } else if (!cur) {
+      state.producing = null;
+      paintProgress();
+    }
+  } catch (e) {
+    if (state.mode === 'book' && state.pid === pid) {
+      const box = $('#st-book');
+      if (box) box.innerHTML = `<div class="tiny muted">体检失败：${esc(e.message)}</div>`;
+    }
+  }
+}
+
+/* ---------------- 设定卡 / 新书 ---------------- */
 
 function readBriefForm(root) {
   const title = $('#st-title', root)?.value.trim() || '';
@@ -215,9 +516,7 @@ function readBriefForm(root) {
   const styles = $$('[data-style].on', root).map((b) => b.dataset.style);
   const b = state.brief || {};
   return {
-    ...b,
-    title,
-    premise,
+    ...b, title, premise,
     genre: $('#st-genre', root)?.value || b.genre,
     styles: styles.length ? styles : b.styles,
     pov: $('#st-pov', root)?.value || b.pov,
@@ -228,39 +527,15 @@ function readBriefForm(root) {
   };
 }
 
-async function poll(pid, jobId, tag, limitMs = 45 * 60 * 1000) {
-  state.producing = { pid, jobId, tag, status: 'running', steps: [], error: '' };
-  paintProgress();
-  const t0 = Date.now();
-  while (Date.now() - t0 < limitMs) {
-    await sleep(1200);
-    let job;
-    try { job = (await api.jobs(pid)).jobs.find((x) => x.id === jobId); } catch { continue; }
-    if (!job) continue;
-    state.producing = {
-      ...state.producing,
-      status: job.status,
-      steps: (job.steps || []).map((s) => ({ id: s.id, label: s.label, status: s.status })),
-      error: job.error || '',
-      cost: job.cost || 0,
-    };
-    paintProgress();
-    if (['done', 'failed', 'paused', 'cancelled', 'interrupted'].includes(job.status)) return job;
-  }
-  throw new Error(`${tag}超时`);
-}
-
 async function produce(root) {
   if (state.busyProduce) return;
-  if (state.pid && state.producing?.status === 'done') {
+  if (state.mode === 'book' && state.pid && state.producing?.status === 'done') {
     const ok = await confirmDialog('再生成一本？', '当前设定已经生成过一本；再点会新建一部同名作品（不会覆盖已有的）。', { okText: '再生成一本' });
     if (!ok) return;
   }
   const b = readBriefForm(root);
   if (!b) return;
   state.busyProduce = true;
-  state.producing = { tag: '创建项目', status: 'running', steps: [], error: '' };
-  paintProgress();
   try {
     const p = await createProject({
       title: b.title, premise: b.premise, genre: b.genre, styles: b.styles, pov: b.pov, tense: b.tense || 'past',
@@ -268,26 +543,40 @@ async function produce(root) {
       lengthPlan: { targetChapters: b.chapterCount, wordsPerChapter: b.wordsPerChapter, volumes: 1 },
       settings: { ...(b.settings || {}), autoLoop: b.settings?.autoLoop !== false, goldenThree: true },
     });
-    state.pid = p.id;
-    state.brief = { ...b, chapterCount: b.chapterCount, wordsPerChapter: b.wordsPerChapter };
+    // 切到这本书的上下文，后面的任务与对话都留在当前书上
+    state.histories[NEW_KEY] = state.messages.slice(-40);
+    state.mode = 'book'; state.pid = p.id; state.messages = [];
+    state.brief = { ...b };
+    state.diagnosis = null; state.diagnosisPid = null;
+    state.producing = { pid: p.id, tag: '一键开书', status: 'running', steps: [], error: '' };
+    pushMessage(p.id, { role: 'assistant', content: `已创建《${p.title}》。我来开书：圣经 → 分卷 → 前 3 章大纲${state.tier !== 'skeleton' ? ' → 正文' : ''}。完成后我会在这里告诉你；期间可以随时问我“进度怎么样”。` });
     saveSession();
+    render($('#view'));
     const dir = (b.directions || [])[state.dirIndex] || (b.directions || [])[0] || { name: '按设定开书', angle: b.premise };
     const bs = await api.createJob(p.id, { type: 'bootstrap', direction: dir, outlineCount: 3 });
-    const boot = await poll(p.id, bs.job.id, '一键开书');
-    if (boot.status !== 'done') return;
+    state.producing = jobToProducing({ ...bs.job, projectId: p.id });
+    state.producing.tag = '一键开书';
+    paintProgress();
+    const boot = await runJob(p.id, bs.job.id, '一键开书');
+    if (boot?.status !== 'done') return;
     if (state.tier !== 'skeleton') {
       const to = state.tier === 'chapter3' ? 3 : 1;
       const bw = await api.createJob(p.id, { type: 'batch-write', from: 1, to, options: { drafts: 1, review: true, chronicle: true } });
-      await poll(p.id, bw.job.id, `批量写第 1–${to} 章`);
-    } else {
-      state.producing = { ...state.producing, status: 'done', error: '', steps: state.producing.steps || [] };
+      state.producing = jobToProducing({ ...bw.job, projectId: p.id });
+      state.producing.tag = `批量写第 1–${to} 章`;
       paintProgress();
+      const w = await runJob(p.id, bw.job.id, `批量写第 1–${to} 章`);
+      if (w?.status === 'done') toast('生成完成');
+    } else {
+      toast('骨架已生成');
     }
-    toast('生成完成');
   } catch (e) {
     state.producing = { ...(state.producing || {}), status: 'failed', error: e.message };
     paintProgress();
     toast(e.message, 'err');
+    if (state.mode === 'book' && state.pid) {
+      pushMessage(state.pid, { role: 'assistant', content: `过程中出错：${e.message}。可以在这个对话框里说“诊断这本书”，我来看看卡在哪。` });
+    }
   } finally {
     state.busyProduce = false;
     paintRecent();
@@ -299,8 +588,11 @@ async function resumeTask() {
   if (!p?.jobId) return;
   try {
     await api.resumeJob(p.jobId);
-    const job = await poll(p.pid, p.jobId, p.tag || '继续任务');
-    if (job.status === 'done') { toast('任务已完成'); paintRecent(); }
+    if (state.mode === 'book' && state.pid === (p.pid || state.pid)) {
+      state.producing = { ...p, status: 'running', error: '' };
+      paintProgress();
+    }
+    await runJob(p.pid || state.pid, p.jobId, p.tag || '继续任务');
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -311,51 +603,14 @@ async function nextChapter() {
     const meta = await api.chapters(pid);
     const written = (meta.chapters || []).filter((c) => c.wordCount > 0);
     const next = Math.max(0, ...written.map((c) => c.n)) + 1;
-    const target = Number(state.brief?.chapterCount) || 12;
-    if (next > target) return toast('已经写到计划章数上限', '');
+    const target = Number(state.diagnosis?.stats?.targetChapters) || Number(S.project?.lengthPlan?.targetChapters) || Number(state.brief?.chapterCount) || 0;
+    if (target && next > target) return toast('已经写到计划章数上限', '');
     const bw = await api.createJob(pid, { type: 'batch-write', from: next, to: next, options: { drafts: 1, review: true, chronicle: true } });
-    const job = await poll(pid, bw.job.id, `第 ${next} 章`);
-    if (job.status === 'done') { toast(`第 ${next} 章完成`); paintRecent(); }
-  } catch (e) { toast(e.message, 'err'); }
-}
-
-function bindProgress() {
-  $('#st-resume')?.addEventListener('click', resumeTask);
-  $('#st-fix')?.addEventListener('click', () => { location.hash = '#concept'; });
-  $('#st-jobs')?.addEventListener('click', () => { toggleJobsDrawer(); });
-  $('#st-retry')?.addEventListener('click', () => { state.producing = null; paintProgress(); });
-  $('#st-read')?.addEventListener('click', () => { if (state.pid) openWorkReader(state.pid); });
-  $('#st-next')?.addEventListener('click', nextChapter);
-  $('#st-open-folder')?.addEventListener('click', async () => {
-    if (!state.pid) return;
-    try { await api.libraryOpen(state.pid); } catch (e) { toast(e.message, 'err'); }
-  });
-  $('#st-library')?.addEventListener('click', () => { location.hash = '#library'; });
-}
-
-function toggleJobsDrawer() {
-  $('#btn-jobs')?.click();
-}
-
-async function openFullForm() {
-  try {
-    if (state.pid) {
-      await loadProject(state.pid);
-      location.hash = '#concept';
-      return;
-    }
-    const root = $('#view');
-    const b = state.brief ? readBriefForm(root) : null;
-    if (!b) { location.hash = '#concept'; return; }
-    const p = await createProject({
-      title: b.title, premise: b.premise, genre: b.genre, styles: b.styles, pov: b.pov, tense: b.tense || 'past',
-      platform: b.platform, namingStyle: 'shortdrama',
-      lengthPlan: { targetChapters: b.chapterCount, wordsPerChapter: b.wordsPerChapter, volumes: 1 },
-      settings: { ...(b.settings || {}), goldenThree: true },
-    });
-    state.pid = p.id;
-    toast('已按设定卡建好作品，去构思页继续');
-    location.hash = '#concept';
+    state.producing = jobToProducing({ ...bw.job, projectId: pid });
+    state.producing.tag = `第 ${next} 章`;
+    paintProgress();
+    const job = await runJob(pid, bw.job.id, `第 ${next} 章`);
+    if (job?.status === 'done') toast(`第 ${next} 章完成`);
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -380,11 +635,38 @@ function bindBrief(root) {
   $('#st-full-empty')?.addEventListener('click', openFullForm);
   $('#st-trial-empty')?.addEventListener('click', (e) => loadTrial(e.currentTarget));
   $('#st-clear', root)?.addEventListener('click', () => {
-    state = fresh();
+    state.brief = null; state.messages = []; state.histories[NEW_KEY] = [];
+    state.mode = 'new'; state.pid = null;
     saveSession();
     render($('#view'));
   });
 }
+
+async function openFullForm() {
+  try {
+    if (state.mode === 'book' && state.pid) {
+      await loadProject(state.pid);
+      location.hash = '#concept';
+      return;
+    }
+    const root = $('#view');
+    const b = state.brief ? readBriefForm(root) : null;
+    if (!b) { location.hash = '#concept'; return; }
+    const p = await createProject({
+      title: b.title, premise: b.premise, genre: b.genre, styles: b.styles, pov: b.pov, tense: b.tense || 'past',
+      platform: b.platform, namingStyle: 'shortdrama',
+      lengthPlan: { targetChapters: b.chapterCount, wordsPerChapter: b.wordsPerChapter, volumes: 1 },
+      settings: { ...(b.settings || {}), goldenThree: true },
+    });
+    state.histories[NEW_KEY] = state.messages.slice(-40);
+    state.mode = 'book'; state.pid = p.id; state.messages = [];
+    saveSession();
+    toast('已按设定卡建好作品，去构思页继续');
+    location.hash = '#concept';
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------------- 对话发送 ---------------- */
 
 async function send() {
   if (state.busy) return;
@@ -397,24 +679,71 @@ async function send() {
   saveSession();
   paintChat();
   try {
-    const r = await progress.track('开书策划', () => api.chatTurn({ messages: state.messages }), { detail: '整理设定卡' });
-    state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
-    if (r.ready && r.brief) {
-      state.brief = r.brief;
-      state.dirIndex = 0;
-      if (!state.pid) state.tier = state.tier || 'chapter1';
-      toast('设定卡整理好了，可以在右边改');
+    if (state.mode === 'book' && state.pid) {
+      const pid = state.pid;
+      const r = await progress.track('书稿助手', () => api.chatTurn({ projectId: pid, messages: state.messages.slice(-12) }), { detail: '理解意图并执行' });
+      if (r.contextSwitch === 'new') {
+        const bookMsgs = state.messages.slice();
+        if (bookMsgs.length && bookMsgs[bookMsgs.length - 1].role === 'user' && bookMsgs[bookMsgs.length - 1].content === text) bookMsgs.pop();
+        state.histories[pid] = bookMsgs.slice(-40);
+        state.mode = 'new'; state.pid = null;
+        state.messages = [
+          { role: 'user', content: text },
+          { role: 'assistant', content: r.reply || '好，我们新开一本。先说说想写什么故事？' },
+        ];
+        state.brief = r.brief || null;
+        if (r.brief) state.dirIndex = 0;
+        state.producing = null; state.diagnosis = null; state.diagnosisPid = null;
+        saveSession();
+        toast('已切到新书对话，右边是设定卡', 'ok');
+        render($('#view'));
+        return;
+      }
+      state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
+      saveSession();
+      paintChat();
+      if (r.job?.id) {
+        state.producing = jobToProducing({ ...r.job, projectId: pid }, state.diagnosis);
+        state.producing.tag = r.job.title || r.action?.type || '任务';
+        paintProgress();
+        runJob(pid, r.job.id, r.job.title || '任务');
+      }
+      if (r.action?.type && r.action.type !== 'none') {
+        if (S.project?.id === pid) { try { await loadProject(pid); } catch {} }
+      }
+      await loadBookPanel(pid);
+    } else {
+      const r = await progress.track('开书策划', () => api.chatTurn({ messages: state.messages }), { detail: '整理设定卡' });
+      state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
+      if (r.ready && r.brief) {
+        state.brief = r.brief;
+        state.dirIndex = 0;
+        if (!state.pid) state.tier = state.tier || 'chapter1';
+        toast('设定卡整理好了，可以在右边改');
+      }
+      if (r.warnings?.length) toast(r.warnings[0], '');
     }
-    if (r.warnings?.length) toast(r.warnings[0], '');
   } catch (e) {
-    state.messages.push({ role: 'assistant', content: `（Agent 暂时没接上：${e.message}）` });
+    state.messages.push({ role: 'assistant', content: `（助手暂时没接上：${e.message}）` });
     toast(e.message, 'err');
   } finally {
     state.busy = false;
     saveSession();
     paintChat();
-    paintBrief();
+    if (state.mode !== 'book') paintBrief();
   }
+}
+
+function sendPreset(text) {
+  if (state.busy) return;
+  if (state.mode !== 'book' || !state.pid) {
+    const input = $('#st-input');
+    if (input) { input.value = text; input.focus(); }
+    return;
+  }
+  const input = $('#st-input');
+  if (input) input.value = text;
+  send();
 }
 
 async function loadTrial(btn) {
@@ -430,6 +759,7 @@ async function loadTrial(btn) {
 }
 
 export function render(root) {
+  resolveContext();
   const isMock = S.config?.config?.provider === 'mock';
   const trialBanner = isMock ? `<div class="trial-banner">
     <div><strong>试用模式</strong> · 当前用内置演示模型（不调用真实 API），正文是演练模板；想看真实文笔，去设置里切真实接口。</div>
@@ -438,39 +768,64 @@ export function render(root) {
       <button class="btn sm ghost" id="st-trial-settings">切真实模型</button>
     </div>
   </div>` : '';
+  const bookMode = state.mode === 'book' && !!state.pid;
+  const title = bookMode ? (S.project?.id === state.pid ? S.project.title : (state.diagnosis?.title || '当前作品')) : '';
   root.innerHTML = `${trialBanner}
+    ${contextHtml()}
     <div class="studio-layout">
       <section class="card studio-chat">
         <div class="section-head">
-          <div><h2>对话开书</h2><div class="sub">说一句想法，Agent 回你一张设定卡；确认后走现有开书流水线。</div></div>
-          <span class="chip plain tiny">门禁照旧</span>
+          <div><h2>${bookMode ? '书稿助手' : '对话开书'}</h2><div class="sub">${bookMode
+            ? `当前书：《${esc(title)}》—— 改设定、列大纲、修冲突、写/修章节都可以直接说。`
+            : '说一句想法，Agent 回你一张设定卡；确认后走现有开书流水线。'}</div></div>
+          <span class="chip plain tiny">${bookMode ? '守门禁' : '门禁照旧'}</span>
         </div>
         <div class="chat-list" id="st-list">${chatHtml()}</div>
         <div class="chat-composer">
-          <textarea class="input" id="st-input" rows="1" placeholder="例如：穿书后我成了反派的账房，每天替他平账（Enter 发送）"></textarea>
+          <textarea class="input" id="st-input" rows="1" placeholder="${bookMode
+            ? '例如：第 2 章为什么被拦下？ / 帮我把暂停的任务修好并继续 / 写下一章（Enter 发送）'
+            : '例如：穿书后我成了反派的账房，每天替他平账（Enter 发送）'}"></textarea>
           <button class="btn primary" id="st-send">发送</button>
         </div>
-        <div class="tiny muted" style="margin-top:6px">Agent 只会整理设定；生成、审校、门禁都在后端按原规则执行。</div>
+        <div class="tiny muted" style="margin-top:6px">${bookMode
+          ? '助手只调度现有流水线与修复器；门禁、账本、审校仍按原规则执行，不跳过校验。'
+          : 'Agent 只会整理设定；生成、审校、门禁都在后端按原规则执行。'}</div>
       </section>
       <aside class="card studio-side">
-        <div class="section-head" style="margin-bottom:8px">
-          <strong class="serif">设定卡</strong>
-          <span class="chip tiny plain" id="st-status">${state.brief ? '可编辑' : '待生成'}</span>
-        </div>
-        <div id="st-brief">${briefHtml()}</div>
-        <div class="hr"></div>
-        <div class="row" style="justify-content:space-between">
-          <strong class="serif">最近生成</strong>
-          <a class="tiny muted" href="#library">作品库 →</a>
-        </div>
-        ${recentHtml()}
+        ${bookMode ? `
+          <div class="section-head" style="margin-bottom:8px">
+            <strong class="serif">当前作品</strong>
+            <span class="chip tiny plain">${state.diagnosisPid === state.pid ? '已体检' : '体检中'}</span>
+          </div>
+          <div id="st-book">${bookPanelHtml()}</div>
+          <div id="st-progress" class="mt"></div>
+          <div class="hr"></div>
+          <div class="row" style="justify-content:space-between"><strong class="serif">最近生成</strong><a class="tiny muted" href="#library">作品库 →</a></div>
+          ${recentHtml()}
+        ` : `
+          <div class="section-head" style="margin-bottom:8px">
+            <strong class="serif">设定卡</strong>
+            <span class="chip tiny plain" id="st-status">${state.brief ? '可编辑' : '待生成'}</span>
+          </div>
+          <div id="st-brief">${briefHtml()}</div>
+          <div class="hr"></div>
+          <div class="row" style="justify-content:space-between"><strong class="serif">最近生成</strong><a class="tiny muted" href="#library">作品库 →</a></div>
+          ${recentHtml()}
+        `}
       </aside>
     </div>`;
   paintChat();
-  bindBrief($('#st-brief'));
-  paintProgress();
+  if (bookMode) {
+    paintBookPanel();
+    paintProgress();
+    loadBookPanel(state.pid);
+  } else {
+    bindBrief($('#st-brief'));
+    paintProgress();
+  }
   paintRecent();
   $('#st-send')?.addEventListener('click', send);
+  $('#st-ctx-select')?.addEventListener('change', (e) => switchContext(e.target.value));
   $('#st-trial-seed')?.addEventListener('click', (e) => loadTrial(e.currentTarget));
   $('#st-trial-settings')?.addEventListener('click', () => $('#btn-config')?.click());
   const input = $('#st-input');
@@ -481,8 +836,8 @@ export function render(root) {
 }
 
 export function primary() {
-  if (state.producing?.status === 'done' && state.pid) return openWorkReader(state.pid);
-  if (state.brief) return produce($('#view'));
+  if (state.mode === 'book' && state.pid && state.producing?.status === 'done') return openWorkReader(state.pid);
+  if (state.mode !== 'book' && state.brief) return produce($('#view'));
   $('#st-input')?.focus();
-  toast('先说说想写的故事，再点生成', '');
+  toast(state.mode === 'book' ? '直接说要处理什么，例如“写下一章”或“处理冲突”' : '先说说想写的故事，再点生成', '');
 }

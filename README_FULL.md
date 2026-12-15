@@ -436,6 +436,24 @@ Mock 模式不需要 Key，所有流程都能跑通，但**正文是固定句式
 - **真实数据复验**：用 12-14 真实模型第 1 章（`p_46d55e75181f`，pov=first）复跑新代码：主角缺席误报消失；全 0 账本不再报缺 `ruleOps`；`outlineBlock` 已注入「苏小姐知情链」写前审校提醒
 - **回归**：两仓 **98/98**（新增试用载入/HTTP/重复不复制、黄金三章第一人称、零变化账本、写前审校注入；扩展注册/打包断言）
 
+### 4.40 书稿助手（挂在当前作品上的对话）
+
+- **问题背景**：原「对话」页只做开书设定卡，书已经开出来之后再聊，只会把新消息当新书去改设定卡，冲突与写作异常仍要手工跳页处理
+- **上下文绑定**：`#studio` 顶部新增「处理对象」选择器，默认绑定当前 `S.project`（进入页面即接着当前书聊），可选任意已有项目或「＋ 新开一本」；对话记录按项目分别保存在 localStorage（`histories[pid]` / `histories.__new__`）
+- **两套对话共用一页**：新书上下文仍走 `chatBookTurn`（设定卡 → bootstrap/batch-write）；带 `projectId` 调 `POST /api/chat` 走 `server/assistant.mjs` 的 `assistantTurn`，不再要求/覆盖 brief，也不会另开项目
+- **书稿助手动作白名单**（LLM 输出 JSON `{reply, action}`，服务端归一 + 校验 + 执行；Mock 用 `assistant_plan` 关键词路由保证无 Key 可测）：
+  - 诊断：`diagnose`（读 `GET /projects/:id/diagnose` 的同一份体检），回答类问题不走动作
+  - 设定：`patch_project`（书名/一句话/题材/文风/视角/时态/平台/章数/每章字数/自动闭环等开关，带范围校验）、`update_bible`（卖点/主题/核心冲突/结局意象/世界规则/禁忌/主线/主角字段；主角改名沿用现有改名级联）、`generate_directions`、`generate_bible`、`generate_rulebook`、`relabel_rulebook`、`check_rules`
+  - 大纲：`outline_one`（单章生成/重写，走 outline 任务并带规则冲突自动重建）、`outline_batch`、`outline_repair`（`regenerateOutlineForRuleConflict`）
+  - 写作：`write_chapter`、`next_chapter`、`batch_write`（任务走 JobRunner：chapter / batch-write，含审校与记忆，不绕过门禁）
+  - 异常/冲突：`repair_chapter`（`repairFromReview` 定点修复）、`review_chapter`、`resume_job`、`resolve_conflict`（自动按暂停原因修规则卡/缺大纲/规则账本/叙事数字/逻辑硬伤/低分修复后恢复；用户手动暂停或临时网络错误直接继续；修不了就说明需人工）、`cancel_job`
+  - 新开书：只有用户明确说“新开一本/另起一本/换个题材重开”才返回 `contextSwitch:'new'` 并转交开书策划，前端切到新书上下文；其他任何话都留在当前作品
+- **当前作品右侧面板**：显示作品统计、圣经/规则卡/卷数是否就绪、`需要处理` 列表（规则卡/大纲冲突、缺大纲、低分/遗留 high、暂停/失败任务）和快捷动作 chips（自动处理冲突并继续 / 列第 N 章大纲 / 修复第 N 章 / 写下一章 / 检查规则卡 / 诊断全书）
+- **任务联动**：助手返回 job 时前端复用轮询，任务完成/暂停/失败会写成对话消息并刷新右侧面板；刷新页面后若发现 active/paused 任务会自动接管进度显示；暂停卡片提供「让助手处理并继续 / 直接继续任务 / 打开任务」
+- **真实模型提示词**：`assistantMessages` 注入作品快照（圣经/规则卡/分卷/各章大纲与审校/任务）+ 诊断 + 最近对话，并列出全部动作与约束（用户说当前书不得选 new_book；模糊时选 none 反问）
+- **示例数据修正**：`demo/seed-bundle.json` 世界规则「只能转移给自愿承接者」改为「只能由自愿承接者接手」，避免严格规则卡校验误报「转」缺操作
+- **测试**：两仓回归 **101/101**（新增助手 Mock 路由全链路、前端接入断言、HTTP 隔离实例：诊断接口 → 对话诊断 → 写下一章任务完成 → 新开一本切换且原书不丢）；浏览器实测：绑定示例书 → 诊断 → 改每章字数 → 生成第4章大纲（任务完成回报）→ 写下一章（第 3 章落盘）→ 新开一本切换 → 切回原书保留历史 → 暂停任务一键由助手恢复 → 修第5章
+
 ### 5. 长期记忆
 
 - 人物卡、世界设定、地点卡（声音/气味/光线）、时间线、伏笔、章节摘要

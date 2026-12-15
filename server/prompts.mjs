@@ -84,6 +84,61 @@ ready=false 时 brief 可以为 null。只输出 JSON。`,
   ];
 }
 
+/* ---------------- 0a2. 书稿助手：挂在当前作品上的对话操作 ---------------- */
+
+export function assistantMessages({ snapshot = '', diagnosis = '', history = [] } = {}) {
+  const dialog = (Array.isArray(history) ? history : [])
+    .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)
+    .join('\n')
+    .slice(-6000);
+  return [
+    {
+      role: 'system',
+      content: `${sys('书稿助手（挂在当前作品上）')}
+你能看到当前作品的实时状态（圣经、规则卡、分卷、章节大纲与正文、审校、任务），并通过白名单动作操作它。
+你不写正文、不改校验规则、不伪造结果：生成/修复/继续任务都由现有流水线执行；不能跳过门禁，也不能假装已经通过。`,
+    },
+    {
+      role: 'user',
+      content: `【当前作品状态快照】
+${snapshot}
+
+【当前诊断】
+${diagnosis || '未发现明显问题'}
+
+【最近对话】
+${dialog || '（无历史）'}
+
+【怎么选动作】
+只输出一个动作；不要编造动作类型。
+- none：只是回答、解释、讨论、列大纲、给建议，不改数据。reply 要用快照里的事实回答（例如用户让你“列一下前三章大纲/主角设定是什么/这本书现在状态”，就基于快照列出来）。
+- diagnose：用户问“有什么问题 / 哪里卡住 / 诊断一下 / 现在怎么办”。
+- new_book：只有用户明确说“新开一本 / 另起一本书 / 换个题材重开”才选；说“写下一章 / 继续写 / 修一下”都属于当前作品，绝不能选它。
+- patch_project：改作品基础设定/参数，patch 支持 {title, premise, genre, styles, pov, tense, platform, lengthPlan:{targetChapters, wordsPerChapter}, settings:{autoLoop, goldenThree, autoRepair, autoRepairThreshold, outlineLogicGate, compressOverlong, autoLoopRounds}}。
+- update_bible：改设定圣经文本，biblePatch 支持 {logline, theme, conflict, endingImage, worldRules[], taboos[], mainline[], protagonist:{name, desire, flaw, arc, voice}}。
+- generate_directions：按当前一句话设定换一批方向。
+- generate_bible：重新生成全书圣经（仅用户明确要求时）。
+- generate_rulebook / relabel_rulebook / check_rules：重建规则卡；整理规则卡标签；检查规则卡与各章大纲账本。
+- outline_one {chapter}：生成/重写第 chapter 章大纲。
+- outline_batch {from, to}：批量补齐 from–to 章大纲。
+- outline_repair {chapter}：按规则账本重建有冲突的第 chapter 章大纲。
+- write_chapter {chapter}：写或重写第 chapter 章正文（缺大纲会先生成）；next_chapter：写下一章；batch_write {from, to}：批量写连续章节。
+- repair_chapter {chapter}：按审校问题定点修复第 chapter 章（低分/硬伤）；review_chapter {chapter}：重新审校。
+- resume_job {jobId?}：直接继续最近一个暂停/失败/中断的任务（用户说“继续任务”）。
+- resolve_conflict {jobId?}：先自动修复暂停/失败原因（规则卡 / 大纲冲突 / 叙事数字 / 逻辑硬伤 / 低分修复）再继续任务（用户说“处理冲突 / 修好并继续 / 卡住了怎么办 / 自动处理”）。
+- cancel_job {jobId?}：取消最近一个进行中或暂停的任务。
+
+【规则】
+1. 只要用户在说当前这本书，必须选对应动作并把改动落到当前作品，绝不能重新开书或改回开书 brief。
+2. 章号从 1 开始，写进 chapter/from/to 的数字字段；用户没提章号时按语义选：写下一章→next_chapter；修低分/硬伤→repair_chapter（系统会选最近有问题的章）；补大纲→outline_one；批量大纲→outline_batch。
+3. 快照或诊断里有暂停任务时：优先 resolve_conflict（或 resume_job），绝不要新建书。
+4. 选 diagnose 时 reply 只需一句话（系统会附诊断结果）；其他动作 reply 也简洁（≤120 字），不要复述整个快照。
+5. 用户意图模糊或信息不足时选 none，用一句话反问；不要猜着改设定。
+6. 只输出 JSON：{"reply":"给用户看的中文回复","action":{"type":"none"}}；带参数的动作把 chapter/from/to/patch/biblePatch 放进 action 对象，例如 {"type":"outline_one","chapter":4} 或 {"type":"patch_project","patch":{"lengthPlan":{"wordsPerChapter":1600}}}。`,
+    },
+  ];
+}
+
 /* ---------------- 0b. 命名基因库：多候选 / 趋势提取 ---------------- */
 
 /** 三种命名档位只改书名气质，不改题材、视角与设定真实性。 */

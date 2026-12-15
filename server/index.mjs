@@ -31,6 +31,7 @@ import { buildEpub, buildDocx, buildMarkdown, buildPlain, buildPlatformPackage }
 import * as Studio from './studio.mjs';
 import * as Library from './library.mjs';
 import * as Trial from './trial.mjs';
+import * as Assistant from './assistant.mjs';
 import { PLATFORM_PROFILES, getPlatformProfile, checkPlatformExport, complianceReport, DEFAULT_SENSITIVE_WORDS } from './platforms.mjs';
 import { buildRenameMap, applyCharacterRename } from './rename.mjs';
 import { analyzeText, buildProfile, compareStyle, rhythmFlags } from './style.mjs';
@@ -665,9 +666,13 @@ async function handle(req, res, url) {
     });
   }
 
-  /* --- 对话开书：一句话 → 设定卡（brief）--- */
+  /* --- 对话：新书=开书策划（设定卡）；带 projectId=书稿助手（挂在当前作品上操作） --- */
   if (a === 'chat' && !b && method === 'POST') {
     const input = await body(req);
+    if (input.projectId) {
+      const r = await Assistant.assistantTurn({ projectId: String(input.projectId), messages: input.messages, runner });
+      return ok(res, r);
+    }
     const r = await Studio.chatBookTurn({ messages: input.messages });
     return ok(res, r);
   }
@@ -748,6 +753,12 @@ async function handle(req, res, url) {
         deleteProject(id);
         return ok(res, { deleted: true });
       }
+    }
+
+    /* 当前作品的只读体检（助手与右侧面板共用）：规则/大纲冲突、低分章节、暂停任务 */
+    if (c === 'diagnose' && !d && method === 'GET') {
+      requireProject(id);
+      return ok(res, Assistant.diagnoseProject(id, { runner }));
     }
 
     /* chapters */

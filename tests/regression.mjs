@@ -1940,6 +1940,108 @@ await test('写手大纲块：注入写前审校 medium 提醒，不再注入已
   assert(!/已修复硬伤/.test(block), 'high 级问题不应注入写手');
 });
 
+/* ---------------- 书稿助手：挂在当前作品上的对话操作 ---------------- */
+await test('书稿助手：诊断/改设定/改圣经/列大纲/写下一章/处理冲突/新开书（Mock 路由）', async () => {
+  const Assistant = await importFile('server/assistant.mjs');
+  const prevProvider = store.getConfig().provider;
+  store.saveConfig({ provider: 'mock' });
+  const p = makeProject('助手测试', { lengthPlan: { targetChapters: 8, wordsPerChapter: 1400, volumes: 1 } });
+  A.ensureChapterMeta(p, 1);
+  store.saveProject(p);
+  store.saveChapter(p.id, {
+    n: 1, title: '第1章', status: 'drafted', text: '林砚站在门口。' + '雨下得很大。'.repeat(60),
+    outline: { title: '第1章', purpose: '测试', beats: [{ goal: 'a' }], targetWords: 1400, stateDelta: [{ key: 'credit', change: '0' }], ruleOps: [] },
+    versions: [], flags: [],
+  });
+  const created = [];
+  const resumed = [];
+  const fake = {
+    jobs: [],
+    list() { return this.jobs; },
+    create(pid, spec) {
+      const j = { id: `j_fake_${created.length + 1}`, projectId: pid, type: spec.type, title: spec.title, status: 'queued', createdAt: new Date().toISOString(), steps: spec.steps.map((s) => ({ ...s, status: 'pending' })) };
+      this.jobs.push(j); created.push(j); return j;
+    },
+    get(pid, id) { return this.jobs.find((j) => j.id === id) || null; },
+    resume(id) { resumed.push(id); const j = this.jobs.find((x) => x.id === id); if (j) j.status = 'queued'; return j; },
+  };
+  const turn = (text) => Assistant.assistantTurn({ projectId: p.id, messages: [{ role: 'user', content: text }], runner: fake });
+  try {
+    const d = await turn('诊断这本书：现在有什么问题？');
+    assert(d.action.type === 'diagnose' && d.result?.diagnosis?.projectId === p.id, `诊断动作异常：${JSON.stringify(d.action)}`);
+    const patch = await turn('把每章字数改成 1600，书名改成《助手改的书名》');
+    assert(patch.action.type === 'patch_project', `改设定动作异常：${JSON.stringify(patch.action)}`);
+    const p2 = store.getProject(p.id);
+    assert(p2.title === '助手改的书名' && p2.lengthPlan.wordsPerChapter === 1600, '设定没有落盘');
+    const b = await turn('把主题改成世界是一场交易');
+    assert(b.action.type === 'update_bible' && store.getProject(p.id).bible.theme === '世界是一场交易', '圣经修改未落盘');
+    const o = await turn('生成第4章大纲');
+    assert(o.action.type === 'outline_one' && o.job?.id && created.at(-1).type === 'outline' && created.at(-1).steps[0].id === 'outline', '大纲任务异常');
+    const w = await turn('写下一章');
+    assert(w.action.type === 'next_chapter' && w.job && created.at(-1).type === 'chapter' && created.at(-1).steps.some((s) => s.id === 'write'), '写下一章任务异常');
+    const nb = await turn('新开一本：想写个悬疑故事，快递员收到死者的包裹');
+    assert(nb.contextSwitch === 'new' && nb.brief?.title, '新开一本书切换异常');
+    fake.jobs.push({
+      id: 'j_paused_1', projectId: p.id, type: 'chapter', title: '生成第2章', status: 'paused',
+      error: 'fetch failed: 网络超时', createdAt: new Date().toISOString(),
+      steps: [{ id: 'write', label: '第2章', params: { n: 2 }, status: 'failed', error: 'fetch failed' }],
+    });
+    const rc = await turn('帮我把暂停的任务处理掉并继续');
+    assert(rc.action.type === 'resolve_conflict' && resumed.includes('j_paused_1'), `冲突任务未继续：${JSON.stringify(rc.action)} / ${String(rc.reply).slice(0, 120)}`);
+    const diag = Assistant.diagnoseProject(p.id, { runner: fake });
+    assert(diag.pausedJobs.length === 0, '诊断应反映任务已恢复为 queued');
+    const snap = Assistant.projectSnapshot(p.id, diag, fake);
+    assert(/当前作品/.test(snap) && /规则卡/.test(snap), '快照缺少作品状态');
+  } finally { store.saveConfig({ provider: prevProvider }); }
+});
+
+await test('书稿助手：前端上下文切换/诊断接口/提示词与 Mock 路由已接入', async () => {
+  const st = fs.readFileSync(path.join(ROOT, 'web/js/views/studio.js'), 'utf8');
+  assert(/st-ctx-select/.test(st) && /书稿助手/.test(st), '对话页缺少上下文切换/书稿助手标题');
+  assert(/data-st-prompt/.test(st) && /loadBookPanel/.test(st) && /diagnose/.test(st), '对话页缺少当前书面板/快速动作/诊断');
+  assert(/projectId: pid/.test(st) && /api\.chatTurn\(\{ messages: state\.messages \}\)/.test(st), '对话页未区分新书与当前书请求');
+  const apiJs = fs.readFileSync(path.join(ROOT, 'web/js/api.js'), 'utf8');
+  assert(/diagnose: \(id\) => request\(`\/projects\/\$\{id\}\/diagnose`\)/.test(apiJs), 'api.js 缺少 diagnose');
+  const idx = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
+  assert(/Assistant\.assistantTurn/.test(idx) && /c === 'diagnose'/.test(idx), 'index 缺少助手/诊断路由');
+  const pr = fs.readFileSync(path.join(ROOT, 'server/prompts.mjs'), 'utf8');
+  assert(/export function assistantMessages/.test(pr) && /resolve_conflict/.test(pr), 'prompts 缺少书稿助手提示词');
+  const mk = fs.readFileSync(path.join(ROOT, 'server/mock.mjs'), 'utf8');
+  assert(/task === 'assistant_plan'/.test(mk), 'mock 缺少 assistant_plan');
+});
+
+await test('HTTP 书稿助手：当前书上下文诊断/写下一章/新书切换（隔离实例）', async () => {
+  const srv = await startTestServer();
+  try {
+    await rawRequest(srv.base, 'PUT', '/api/config', JSON.stringify({ provider: 'mock' }));
+    const seed = JSON.parse((await rawRequest(srv.base, 'POST', '/api/trial/seed', '{}')).text);
+    const pid = seed.project.id;
+    const chat = async (text) => JSON.parse((await rawRequest(srv.base, 'POST', '/api/chat', JSON.stringify({ projectId: pid, messages: [{ role: 'user', content: text }] }))).text);
+    const dg = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/diagnose`)).text);
+    assert(dg.ok && dg.stats?.writtenChapters >= 2 && Array.isArray(dg.issues), `诊断接口异常：${JSON.stringify(dg).slice(0, 200)}`);
+    const diag = await chat('诊断这本书：现在有什么问题？');
+    assert(diag.ok && diag.action?.type === 'diagnose' && /诊断/.test(diag.reply), `诊断回复异常：${JSON.stringify(diag).slice(0, 200)}`);
+    const nxt = await chat('写下一章');
+    assert(nxt.ok && nxt.action?.type === 'next_chapter' && nxt.job?.id, `写下一章未创建任务：${JSON.stringify(nxt).slice(0, 220)}`);
+    let job = null;
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 500));
+      const jobs = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/jobs`)).text).jobs;
+      job = jobs.find((j) => j.id === nxt.job.id);
+      if (job && ['done', 'failed', 'paused', 'cancelled'].includes(job.status)) break;
+      if (Date.now() - t0 > 90000) throw new Error(`写章任务超时：${job?.status || '未知'}`);
+    }
+    assert(['done', 'paused'].includes(job.status), `写章异常：${job.status} ${job.error || ''}`);
+    const ch3 = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/chapters/3`)).text).chapter;
+    assert(ch3?.text && ch3.wordCount > 0, '下一章应有正文');
+    const nb = await chat('新开一本：写个悬疑故事，快递员收到死者的包裹');
+    assert(nb.ok && nb.contextSwitch === 'new' && nb.brief?.title, `新书切换失败：${JSON.stringify(nb).slice(0, 220)}`);
+    const proj = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}`)).text).project;
+    assert(proj.title && proj.chapters?.length >= 3, '原作品数据意外丢失');
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
 console.log(`
 结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
