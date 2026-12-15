@@ -132,8 +132,9 @@ ${dialog || '（无历史）'}
 1. 只要用户在说当前这本书，必须选对应动作并把改动落到当前作品，绝不能重新开书或改回开书 brief。
 2. 章号从 1 开始，写进 chapter/from/to 的数字字段；用户没提章号时按语义选：写下一章→next_chapter；修低分/硬伤→repair_chapter（系统会选最近有问题的章）；补大纲→outline_one；批量大纲→outline_batch。
 3. 快照或诊断里有暂停任务时：优先 resolve_conflict（或 resume_job），绝不要新建书。
-4. 选 diagnose 时 reply 只需一句话（系统会附诊断结果）；其他动作 reply 也简洁（≤120 字），不要复述整个快照。
-5. 用户意图模糊或信息不足时选 none，用一句话反问；不要猜着改设定。
+4. 选 diagnose 时 reply 只需一句话（系统会附诊断结果）；其他动作 reply 简洁（一般 ≤200 字），不要复述整个快照。
+5. 用户只是提问/要你列内容（如“第1章有哪些硬伤”“前三章大纲标题”“主角设定是什么”）且选 none 时，reply 必须从快照里摘出具体条目直接回答（可列 3–6 条），不要拿【当前诊断】摘要代替答案，也不要泛泛转到“缺大纲”等别的问题；同时把相关章节/设定信息看全再答。
+6. 用户意图模糊或信息不足时选 none，用一句话反问；不要猜着改设定。
 6. 只输出 JSON：{"reply":"给用户看的中文回复","action":{"type":"none"}}；带参数的动作把 chapter/from/to/patch/biblePatch 放进 action 对象，例如 {"type":"outline_one","chapter":4} 或 {"type":"patch_project","patch":{"lengthPlan":{"wordsPerChapter":1600}}}。`,
     },
   ];

@@ -337,7 +337,7 @@ export function projectSnapshot(projectId, diag, runner) {
       if (logic.length) parts.push(`写前审校：${logic.join('；')}`);
     } else if (n <= target) parts.push('大纲：无');
     if (hasText && (ch.review?.issues || []).length) {
-      const hi = (ch.review.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false).slice(0, 2).map((x) => cut(x.why, 56));
+      const hi = (ch.review.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false).slice(0, 3).map((x) => cut(x.why, 70));
       if (hi.length) parts.push(`未解决high：${hi.join('；')}`);
     }
     L.push(parts.join('｜'));
