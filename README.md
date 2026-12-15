@@ -3,7 +3,7 @@
 长篇小说创作 Agent 工作台。把"写一部长篇"拆成**可审计、可回滚、可干预**的流水线：模型负责想象，系统负责不跑偏。
 
 - 设计文档：[DESIGN.md](./DESIGN.md)
-- 交接卡片：[HANDOFF.md](./HANDOFF.md)
+- 交接卡片：[HANDOFF.md](./HANDOFF.md)（2026-12-15 更新，给接手优化的 Agent；旧设计卡见 [docs/HANDOFF_2026-11-25.md](./docs/HANDOFF_2026-11-25.md)）
 - 系统结构图：[ARCHITECTURE.md](./ARCHITECTURE.md)（契约 / 不变量 / 扩展点）· [architecture.html](./architecture.html)（单页图）
 - 形态：本地 Web（零依赖 Node 服务 + 原生前端），不需要 `npm install`
 - 存储：SQLite（Node 内置 `node:sqlite`），首次启动自动迁移旧版 JSON 数据
