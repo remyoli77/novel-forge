@@ -87,6 +87,39 @@ export const api = {
 
   directions: (id, premise, opts = {}) => request(`/projects/${id}/directions`, { method: 'POST', body: { premise, ...opts } }),
   chatTurn: (b) => request('/chat', { method: 'POST', body: b }),
+  /** 书稿助手流式接口：逐行读取 plan / progress 事件，最后返回 result；兼容非流式返回 */
+  chatTurnStream: async (body, onEvent) => {
+    const res = await fetch(BASE + '/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, stream: true }),
+    });
+    if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`);
+    const ctype = res.headers.get('content-type') || '';
+    if (!ctype.includes('ndjson')) return res.json();
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let result = null;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch { continue; }
+        if (ev.type === 'result') result = ev;
+        else if (ev.type === 'error') throw new Error(ev.error || '助手处理失败');
+        else if (onEvent) onEvent(ev);
+      }
+    }
+    if (!result) throw new Error('助手没有返回结果');
+    return result;
+  },
   diagnose: (id) => request(`/projects/${id}/diagnose`),
   trial: () => request('/trial'),
   trialSeed: () => request('/trial/seed', { method: 'POST', body: {} }),

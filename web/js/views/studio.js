@@ -31,14 +31,25 @@ const TIERS = [
   { id: 'chapter3', label: '骨架+前3章', desc: '连写 3 章，较慢、较贵（约 20–35 分钟）' },
 ];
 
+const ACTION_LABELS = {
+  none: '组织回答', diagnose: '体检当前作品', new_book: '切换到新书开书',
+  patch_project: '更新作品设定', update_bible: '更新设定圣经', generate_directions: '换一批构思方向',
+  generate_bible: '生成全书圣经', generate_rulebook: '生成规则卡', relabel_rulebook: '整理规则卡标签',
+  check_rules: '检查规则卡与账本', outline_one: '生成章节大纲', outline_batch: '批量生成大纲',
+  outline_repair: '按规则账本重建大纲', write_chapter: '写章节正文', next_chapter: '写下一章',
+  batch_write: '批量写章节', repair_chapter: '定点修复章节', review_chapter: '重新审校章节',
+  resume_job: '继续任务', resolve_conflict: '自动处理冲突并继续', cancel_job: '取消任务',
+};
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fresh = () => ({
   mode: null, pid: null, messages: [], histories: {}, brief: null, busy: false,
   producing: null, dirIndex: 0, tier: 'chapter1', busyProduce: false,
-  diagnosis: null, diagnosisPid: null, jobs: [],
+  diagnosis: null, diagnosisPid: null, jobs: [], live: null,
 });
 const state = fresh();
 let loaded = false;
+let liveTimer = null;
 state.following = new Set();
 
 const ctxKey = () => (state.mode === 'book' && state.pid ? state.pid : NEW_KEY);
@@ -112,8 +123,123 @@ function pushMessage(pid, msg) {
   saveSession();
 }
 
+/* ---------------- 对话里的实时处理进度（规划 / 同步动作 / 任务） ---------------- */
+
+const fmtSecs = (start) => Math.max(0, Math.floor((Date.now() - start) / 1000));
+
+function liveVisible() {
+  const L = state.live;
+  if (!L) return null;
+  if (L.pid && state.mode === 'book' && state.pid !== L.pid) return null;
+  if (!L.pid && state.mode !== 'new') return null;
+  return L;
+}
+
+function liveHtml() {
+  const L = liveVisible();
+  if (!L) return '';
+  const secs = fmtSecs(L.startedAt);
+  if (L.kind === 'job') {
+    const chips = { running: '进行中', queued: '排队中', done: '已完成', paused: '已暂停', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
+    const steps = L.steps || [];
+    const done = steps.filter((s) => ['done', 'skipped'].includes(s.status)).length;
+    const total = steps.length;
+    const pct = total ? Math.round((done / total) * 100) : null;
+    const active = ['queued', 'running'].includes(L.status);
+    const spinner = active ? '<span class="live-spin"></span>' : '';
+    const meta = total
+      ? `${done}/${total} 步${L.status === 'running' ? ` · 正在执行${steps.find((s) => s.status === 'running') ? `：${steps.find((s) => s.status === 'running').label}` : ''}` : ''}`
+      : (L.detail || (L.status === 'queued' ? '任务已提交，正在排队…' : '正在读取任务状态…'));
+    return `<div class="chat-msg assistant">
+      <div class="chat-who">墨</div>
+      <div class="chat-bubble live job ${esc(L.status || 'running')}">
+        <div class="live-head">${spinner}<strong>${esc(L.title || '任务')}</strong><span class="chip ${L.status === 'done' ? 'ok' : L.status === 'paused' ? 'warn' : L.status === 'failed' ? 'bad' : 'plain'} tiny">${esc(chips[L.status] || L.status || '')}</span><span class="live-time">${secs}s</span></div>
+        <div class="live-bar ${pct == null || L.status === 'queued' ? 'indeterminate' : ''}"><i style="${pct == null || L.status === 'queued' ? '' : `width:${pct}%`}"></i></div>
+        <div class="live-meta tiny muted">${esc(meta)}</div>
+        ${total ? `<div class="live-steps">${steps.slice(0, 8).map((s) => `<div class="live-step ${esc(s.status || 'pending')}"><span class="dot ${esc(s.status || 'pending')}"></span><span class="live-step-label">${esc(s.label || s.id)}</span><span class="tiny muted">${esc(chips[s.status] || s.status || '')}</span></div>`).join('')}${steps.length > 8 ? `<div class="tiny muted">还有 ${steps.length - 8} 步…</div>` : ''}</div>` : ''}
+        ${L.error ? `<div class="live-error tiny">${esc(String(L.error).slice(0, 240))}</div>` : ''}
+      </div>
+    </div>`;
+  }
+  return `<div class="chat-msg assistant">
+    <div class="chat-who">墨</div>
+    <div class="chat-bubble live plan">
+      <div class="live-head"><span class="live-spin"></span><strong>${esc(L.stage || '正在理解你的请求…')}</strong><span class="live-time">${secs}s</span></div>
+      <div class="live-bar indeterminate"><i></i></div>
+      <div class="live-meta tiny muted">${esc(L.detail || '助手正在处理，请稍候；完成、暂停或失败都会显示在这里')}</div>
+    </div>
+  </div>`;
+}
+
+function paintLive() {
+  const slot = $('#st-live-slot');
+  if (slot) {
+    slot.innerHTML = liveHtml();
+    const list = $('#st-list');
+    if (list) list.scrollTop = list.scrollHeight;
+  }
+}
+
+function ensureLiveTick() {
+  if (liveTimer) return;
+  liveTimer = setInterval(() => {
+    if (!state.live) { clearInterval(liveTimer); liveTimer = null; return; }
+    $$('.chat-bubble.live .live-time').forEach((el) => { el.textContent = `${fmtSecs(state.live.startedAt)}s`; });
+  }, 500);
+}
+
+function startLive(pid, stage, detail = '') {
+  state.live = { pid: pid || null, kind: 'plan', stage, detail, startedAt: Date.now() };
+  ensureLiveTick();
+  paintChat();
+}
+
+function updateLive(stage, detail) {
+  if (!state.live || state.live.kind !== 'plan') return;
+  if (stage) state.live.stage = stage;
+  if (detail !== undefined) state.live.detail = detail;
+  paintLive();
+}
+
+function setLiveJob(pid, job, tag) {
+  const prev = state.live && state.live.kind === 'job' && state.live.jobId === job.id ? state.live : null;
+  state.live = {
+    pid: pid || null, kind: 'job', jobId: job.id,
+    title: tag || job.title || job.type || '任务',
+    status: job.status || 'queued',
+    steps: (job.steps || []).map((s) => ({ id: s.id, label: s.label || s.id, status: s.status })),
+    error: job.error || '',
+    startedAt: prev?.startedAt || Date.now(),
+  };
+  ensureLiveTick();
+  paintLive();
+}
+
+function syncLiveJob(job) {
+  if (!state.live || state.live.kind !== 'job' || state.live.jobId !== job.id) return;
+  const steps = (job.steps || []).map((s) => ({ id: s.id, label: s.label || s.id, status: s.status }));
+  if (steps.length) state.live.steps = steps;
+  if (job.status) state.live.status = job.status;
+  state.live.error = job.error || '';
+  paintLive();
+}
+
+function clearLive() {
+  if (!state.live) return;
+  state.live = null;
+  paintLive();
+}
+
+function clearLiveJob(jobId) {
+  if (state.live && state.live.kind === 'job' && state.live.jobId === jobId) {
+    state.live = null;
+    paintLive();
+  }
+}
+
 function chatHtml() {
-  if (!state.messages.length) {
+  const live = liveVisible();
+  if (!state.messages.length && !live) {
     const isBook = state.mode === 'book';
     const examples = isBook ? BOOK_EXAMPLES : EXAMPLES;
     const title = isBook ? `正在处理《${esc(S.project?.title || '当前作品')}》` : '说一句话，我来整理设定';
@@ -131,8 +257,7 @@ function chatHtml() {
     <div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}">
       <div class="chat-who">${m.role === 'user' ? '你' : '墨'}</div>
       <div class="chat-bubble">${esc(m.content)}</div>
-    </div>`).join('') + (state.busy ? `
-    <div class="chat-msg assistant"><div class="chat-who">墨</div><div class="chat-bubble typing"><span class="loading-dots">···</span> 正在想</div></div>` : '');
+    </div>`).join('') + `<div id="st-live-slot">${liveHtml()}</div>`;
 }
 
 function contextHtml() {
@@ -438,6 +563,7 @@ async function poll(pid, jobId, tag, limitMs = 45 * 60 * 1000) {
     if (state.mode === 'book' && state.pid === pid) {
       state.producing = { ...jobToProducing(job, state.diagnosis), tag: tag || job.title || '任务' };
       paintProgress();
+      syncLiveJob(job);
     }
     if (['done', 'failed', 'paused', 'cancelled', 'interrupted'].includes(job.status)) return job;
   }
@@ -447,14 +573,19 @@ async function poll(pid, jobId, tag, limitMs = 45 * 60 * 1000) {
 async function runJob(pid, jobId, tag) {
   if (state.following.has(jobId)) return null;
   state.following.add(jobId);
+  if (state.mode === 'book' && state.pid === pid && !(state.live?.kind === 'job' && state.live.jobId === jobId)) {
+    setLiveJob(pid, { id: jobId, title: tag || '任务', status: 'running', steps: [] }, tag);
+  }
   try {
     const job = await poll(pid, jobId, tag);
     if (state.mode === 'book' && state.pid === pid) {
       state.producing = { ...jobToProducing(job, state.diagnosis), tag: tag || job.title || '任务' };
       paintProgress();
+      syncLiveJob(job);
     }
     const outStep = [...(job.steps || [])].reverse().find((s) => ['postprocess', 'write', 'outline', 'outline_batch', 'review', 'chronicle'].includes(s.id) && typeof s.output === 'string' && s.output.trim());
     const lastOut = outStep?.output || [...(job.steps || [])].reverse().map((s) => s.output).find((x) => typeof x === 'string' && x.trim());
+    clearLiveJob(jobId);
     if (job.status === 'done') {
       pushMessage(pid, { role: 'assistant', content: `【任务完成】${tag || job.title}${lastOut ? `：${String(lastOut).slice(0, 160)}` : ''}。可以继续说“写下一章”“诊断这本书”或“修一下有问题的章节”。` });
     } else if (job.status === 'paused') {
@@ -468,6 +599,7 @@ async function runJob(pid, jobId, tag) {
     if (state.mode === 'book' && state.pid === pid) await loadBookPanel(pid);
     return job;
   } catch (e) {
+    clearLiveJob(jobId);
     pushMessage(pid, { role: 'assistant', content: `【任务追踪失败】${e.message}` });
     return null;
   } finally {
@@ -489,6 +621,7 @@ async function loadBookPanel(pid) {
       if (!cur || cur.jobId !== active.id) {
         state.producing = jobToProducing(active, d);
         paintProgress();
+        setLiveJob(pid, active);
         runJob(pid, active.id, active.title);
       }
     } else if (latest && latest.status === 'paused' && (!cur || cur.jobId !== latest.id || cur.status !== 'paused')) {
@@ -675,14 +808,26 @@ async function send() {
   if (!text) return;
   input.value = '';
   state.messages.push({ role: 'user', content: text });
+  const bookMode = state.mode === 'book' && !!state.pid;
+  const pid = bookMode ? state.pid : null;
   state.busy = true;
   saveSession();
   paintChat();
+  startLive(pid, bookMode ? '正在理解你的请求…' : '正在理解你的想法…', bookMode ? '助手正在读取当前作品状态并选择动作' : '开书策划正在整理设定卡');
   try {
-    if (state.mode === 'book' && state.pid) {
-      const pid = state.pid;
-      const r = await progress.track('书稿助手', () => api.chatTurn({ projectId: pid, messages: state.messages.slice(-12) }), { detail: '理解意图并执行' });
+    if (bookMode) {
+      const r = await progress.track('书稿助手', () => api.chatTurnStream({ projectId: pid, messages: state.messages.slice(-12) }, (ev) => {
+        if (ev.type === 'plan') {
+          const label = ev.action?.type && ev.action.type !== 'none'
+            ? `已理解指令 · 准备「${ACTION_LABELS[ev.action.type] || '处理'}」`
+            : '正在组织回答…';
+          updateLive(label, ev.reply ? `助手：${ev.reply}` : '');
+        } else if (ev.type === 'progress') {
+          updateLive(`正在${ev.label || '处理'}…`, ev.detail || '需要一点时间，请稍候');
+        }
+      }), { detail: '理解意图并执行' });
       if (r.contextSwitch === 'new') {
+        clearLive();
         const bookMsgs = state.messages.slice();
         if (bookMsgs.length && bookMsgs[bookMsgs.length - 1].role === 'user' && bookMsgs[bookMsgs.length - 1].content === text) bookMsgs.pop();
         state.histories[pid] = bookMsgs.slice(-40);
@@ -701,11 +846,13 @@ async function send() {
       }
       state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
       saveSession();
+      clearLive();
       paintChat();
       if (r.job?.id) {
         state.producing = jobToProducing({ ...r.job, projectId: pid }, state.diagnosis);
         state.producing.tag = r.job.title || r.action?.type || '任务';
         paintProgress();
+        setLiveJob(pid, { ...r.job, projectId: pid }, r.job.title || '任务');
         runJob(pid, r.job.id, r.job.title || '任务');
       }
       if (r.action?.type && r.action.type !== 'none') {
@@ -714,6 +861,7 @@ async function send() {
       await loadBookPanel(pid);
     } else {
       const r = await progress.track('开书策划', () => api.chatTurn({ messages: state.messages }), { detail: '整理设定卡' });
+      clearLive();
       state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
       if (r.ready && r.brief) {
         state.brief = r.brief;
@@ -724,6 +872,7 @@ async function send() {
       if (r.warnings?.length) toast(r.warnings[0], '');
     }
   } catch (e) {
+    clearLive();
     state.messages.push({ role: 'assistant', content: `（助手暂时没接上：${e.message}）` });
     toast(e.message, 'err');
   } finally {

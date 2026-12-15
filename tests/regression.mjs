@@ -2000,8 +2000,10 @@ await test('书稿助手：前端上下文切换/诊断接口/提示词与 Mock 
   assert(/st-ctx-select/.test(st) && /书稿助手/.test(st), '对话页缺少上下文切换/书稿助手标题');
   assert(/data-st-prompt/.test(st) && /loadBookPanel/.test(st) && /diagnose/.test(st), '对话页缺少当前书面板/快速动作/诊断');
   assert(/projectId: pid/.test(st) && /api\.chatTurn\(\{ messages: state\.messages \}\)/.test(st), '对话页未区分新书与当前书请求');
+  assert(/chatTurnStream/.test(st) && /liveHtml/.test(st) && /live-step/.test(st) && /startLive/.test(st), '对话页缺少流式进度卡片');
   const apiJs = fs.readFileSync(path.join(ROOT, 'web/js/api.js'), 'utf8');
   assert(/diagnose: \(id\) => request\(`\/projects\/\$\{id\}\/diagnose`\)/.test(apiJs), 'api.js 缺少 diagnose');
+  assert(/chatTurnStream: async/.test(apiJs), 'api.js 缺少流式对话接口');
   const idx = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
   assert(/Assistant\.assistantTurn/.test(idx) && /c === 'diagnose'/.test(idx), 'index 缺少助手/诊断路由');
   const pr = fs.readFileSync(path.join(ROOT, 'server/prompts.mjs'), 'utf8');
@@ -2039,6 +2041,27 @@ await test('HTTP 书稿助手：当前书上下文诊断/写下一章/新书切�
     assert(nb.ok && nb.contextSwitch === 'new' && nb.brief?.title, `新书切换失败：${JSON.stringify(nb).slice(0, 220)}`);
     const proj = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}`)).text).project;
     assert(proj.title && proj.chapters?.length >= 3, '原作品数据意外丢失');
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('HTTP 书稿助手流式：NDJSON 先推 plan/progress 再推 result', async () => {
+  const srv = await startTestServer();
+  try {
+    await rawRequest(srv.base, 'PUT', '/api/config', JSON.stringify({ provider: 'mock' }));
+    const seed = JSON.parse((await rawRequest(srv.base, 'POST', '/api/trial/seed', '{}')).text);
+    const pid = seed.project.id;
+    const raw = await rawRequest(srv.base, 'POST', '/api/chat', JSON.stringify({
+      projectId: pid, stream: true,
+      messages: [{ role: 'user', content: '把每章字数改成 1700' }],
+    }));
+    const lines = raw.text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const types = lines.map((x) => x.type);
+    assert(types.includes('plan') && types.includes('result'), `缺少 plan/result 事件：${types.join(',')}`);
+    assert(types.indexOf('plan') < types.indexOf('result'), 'plan 应在 result 之前');
+    const result = lines.find((x) => x.type === 'result');
+    assert(result.action?.type === 'patch_project' && result.ok, `流式结果动作异常：${JSON.stringify(result.action)}`);
+    const proj = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}`)).text).project;
+    assert(proj.lengthPlan.wordsPerChapter === 1700, '流式执行后设定未落盘');
   } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
 });
 

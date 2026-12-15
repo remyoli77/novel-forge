@@ -38,6 +38,18 @@ export const ACTION_TYPES = [
   'resume_job', 'resolve_conflict', 'cancel_job',
 ];
 
+/** 前端/进度事件用的动作中文名 */
+export const ACTION_LABELS = {
+  none: '组织回答', diagnose: '体检当前作品', new_book: '切换到新书开书',
+  patch_project: '更新作品设定', update_bible: '更新设定圣经',
+  generate_directions: '换一批构思方向', generate_bible: '生成全书圣经',
+  generate_rulebook: '生成规则卡', relabel_rulebook: '整理规则卡标签', check_rules: '检查规则卡与账本',
+  outline_one: '生成章节大纲', outline_batch: '批量生成大纲', outline_repair: '按规则账本重建大纲',
+  write_chapter: '写章节正文', next_chapter: '写下一章', batch_write: '批量写章节',
+  repair_chapter: '定点修复章节', review_chapter: '重新审校章节',
+  resume_job: '继续任务', resolve_conflict: '自动处理冲突并继续', cancel_job: '取消任务',
+};
+
 const toIdMap = (list) => new Map(list.flatMap((x) => [[x.id, x.id], [x.label, x.id]]));
 const GENRE_MAP = toIdMap(GENRE_LIST);
 const STYLE_MAP = toIdMap(STYLE_LIST);
@@ -654,8 +666,10 @@ function makeJobSafely(runner, projectId, spec) {
   return { job: runner.get(projectId, job.id) || job, queuedNote };
 }
 
-async function autoResolveJob(projectId, jobId, runner) {
+async function autoResolveJob(projectId, jobId, runner, onEvent = null) {
+  const progress = (label, detail = '') => { if (typeof onEvent === 'function') { try { onEvent({ type: 'progress', label, detail }); } catch {} } };
   if (!runner || typeof runner.list !== 'function') throw new Error('任务队列不可用');
+  progress('检查暂停任务', '正在读取任务失败原因与当前作品状态');
   const jobs = runner.list(projectId) || [];
   const target = jobId
     ? jobs.find((j) => j.id === jobId)
@@ -683,6 +697,7 @@ async function autoResolveJob(projectId, jobId, runner) {
   if (/规则卡/.test(errText)) {
     const errs = (validateRulebook(p, { strict: true }).issues || []).filter((x) => x.level === 'error');
     if (errs.length) {
+      progress('重新生成规则卡', '原规则卡不可执行，正在按圣经重建并进行结构校验');
       try {
         const r = await A.generateRulebook(p);
         p.bible = p.bible || {};
@@ -702,6 +717,7 @@ async function autoResolveJob(projectId, jobId, runner) {
     if (!ch) continue;
     if (!(ch.outline && (ch.outline.title || (ch.outline.beats || []).length))) {
       if (p.bible) {
+        progress(`生成第${n}章大纲`, '失败步骤缺大纲，先补出这一章大纲');
         try { await A.generateOutline(p, n); saveProject(p); fixes.push(`第${n}章大纲已生成`); } catch (e) { fixes.push(`第${n}章大纲生成失败：${e.message}`); }
       }
       continue;
@@ -712,6 +728,7 @@ async function autoResolveJob(projectId, jobId, runner) {
       ...(validateOutlineRuleMath(p, ch, { memory }).issues || []),
     ].filter((x) => x.level === 'error');
     if (ruleErrs.length) {
+      progress(`重建第${n}章大纲`, '按规则账本修正操作与状态变化（最多尝试 3 次）');
       try {
         const r = await A.regenerateOutlineForRuleConflict(p, n, { maxAttempts: 3 });
         saveProject(p);
@@ -722,6 +739,7 @@ async function autoResolveJob(projectId, jobId, runner) {
     ch = getChapter(projectId, n);
     const narr = (validateOutlineNarrative(p, ch).issues || []).filter((x) => x.level === 'error');
     if (narr.length) {
+      progress(`校正第${n}章大纲叙事数字`, '让大纲里的数字与写前账本一致');
       try {
         const r = await A.repairOutlineNarrative(p, n, { maxAttempts: 2 });
         saveProject(p);
@@ -732,6 +750,7 @@ async function autoResolveJob(projectId, jobId, runner) {
     const logicAll = ch?.outline?.logicAudit?.issues || [];
     const logicHigh = logicAll.filter((x) => x.severity === 'high');
     if (logicHigh.length || /逻辑审校|逻辑硬伤/.test(errText)) {
+      progress(`修复第${n}章大纲逻辑硬伤`, '按审校问题重写冲突片段并复核');
       try {
         const r = await A.repairOutlineLogic(p, n, { issues: logicHigh.length ? logicHigh : logicAll, maxAttempts: 2 });
         saveProject(p);
@@ -745,6 +764,7 @@ async function autoResolveJob(projectId, jobId, runner) {
     for (const n of chapterNums.slice(0, 2)) {
       const ch = getChapter(projectId, n);
       if (!ch?.text || !ch.review) continue;
+      progress(`定点修复第${n}章`, '按审校问题分批修改并复核');
       try {
         const r = await A.repairFromReview(p, n, { maxIssues: 4 });
         saveProject(p);
@@ -771,7 +791,8 @@ async function autoResolveJob(projectId, jobId, runner) {
   };
 }
 
-async function executeAction({ projectId, action, runner }) {
+async function executeAction({ projectId, action, runner, onEvent = null }) {
+  const progress = (label, detail = '') => { if (typeof onEvent === 'function') { try { onEvent({ type: 'progress', label, detail }); } catch {} } };
   const p = getProject(projectId);
   const memory = getMemory(projectId);
   const type = action.type;
@@ -808,6 +829,7 @@ async function executeAction({ projectId, action, runner }) {
     case 'generate_directions': {
       const p2 = requireProject(projectId);
       if (!p2.premise) throw new Error('还没有一句话设定，先告诉我故事想法');
+      progress('换一批方向', '按当前一句话设定生成新的方向卡');
       const r = await A.generateDirections(p2, p2.premise, { variation: Date.now() });
       saveProject(p2);
       const dirs = r.directions || [];
@@ -817,6 +839,7 @@ async function executeAction({ projectId, action, runner }) {
     case 'generate_bible': {
       const p2 = requireProject(projectId);
       if (!p2.premise) throw new Error('还没有一句话设定，先告诉我故事想法');
+      progress('生成全书圣经', '重新生成圣经与规则卡（真实模型可能需要 1–2 分钟）');
       const r = await A.generateBible(p2, p2._direction || r0(p2));
       saveProject(p2);
       return { ok: true, summary: `全书圣经已生成：${clean(r.bible?.logline || '', 80)}。`, result: { bible: r.bible } };
@@ -824,6 +847,7 @@ async function executeAction({ projectId, action, runner }) {
 
     case 'generate_rulebook': {
       const p2 = requireProject(projectId);
+      progress('生成规则卡', '按圣经抽取规则状态、操作与代价，并做严格校验');
       const r = await A.generateRulebook(p2);
       p2.bible = p2.bible || {};
       p2.bible.rulebook = r.rulebook;
@@ -838,6 +862,7 @@ async function executeAction({ projectId, action, runner }) {
       if (!p2.bible?.rulebook?.state?.length) throw new Error('还没有规则卡，先生成规则卡');
       const active = (runner?.list(projectId) || []).find((j) => ['running', 'queued'].includes(j.status));
       if (active) throw new Error(`任务「${active.title}」正在进行，等它结束再整理规则卡（避免写到一半标签变了）`);
+      progress('整理规则卡标签', '把状态标签压短并补表现词，数值与 key 不变');
       const r = await A.relabelRulebook(p2);
       p2.bible.rulebook = r.rulebook;
       saveProject(p2);
@@ -882,6 +907,7 @@ async function executeAction({ projectId, action, runner }) {
       const n = action.chapter;
       const ch = getChapter(projectId, n);
       if (!ch?.outline) throw new Error(`第${n}章还没有大纲，先让我生成大纲`);
+      progress(`重建第${n}章大纲`, '按规则账本修正操作与状态变化（最多尝试 3 次）');
       const r = await A.regenerateOutlineForRuleConflict(p2, n, { maxAttempts: 3 });
       saveProject(p2);
       if (!r.fixed) {
@@ -933,6 +959,7 @@ async function executeAction({ projectId, action, runner }) {
       const n = action.chapter;
       const ch = getChapter(projectId, n);
       if (!ch?.text?.trim()) throw new Error(`第${n}章还没有正文，没法修复`);
+      progress(`定点修复第${n}章`, '按审校问题分批修改并复核（可能需要几十秒）');
       const r = await A.repairFromReview(p2, n, { maxIssues: action.maxIssues || 4 });
       saveProject(p2);
       if (r.after != null && r.before != null && r.after < r.before) {
@@ -946,6 +973,7 @@ async function executeAction({ projectId, action, runner }) {
       const n = action.chapter;
       const ch = getChapter(projectId, n);
       if (!ch?.text?.trim()) throw new Error(`第${n}章还没有正文，先让我写这一章`);
+      progress(`重新审校第${n}章`, '主审 + 对抗审并行复核');
       const r = await A.reviewChapter(p2, n);
       saveProject(p2);
       const high = (r.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed').length;
@@ -967,7 +995,7 @@ async function executeAction({ projectId, action, runner }) {
     }
 
     case 'resolve_conflict': {
-      const r = await autoResolveJob(projectId, action.jobId, runner);
+      const r = await autoResolveJob(projectId, action.jobId, runner, onEvent);
       if (!r.ok) return { ok: false, summary: r.error || '没能自动处理', job: r.job || null, result: r };
       return { ok: true, job: r.job, summary: r.summary, result: r };
     }
@@ -1012,7 +1040,8 @@ function defaultReplyFor(type) {
  * 书稿助手一轮对话：理解意图 → 选白名单动作 → 执行 → 返回 reply + action + job。
  * 用户明确要“新开一本”时转交 chatBookTurn 并返回 contextSwitch:'new'。
  */
-export async function assistantTurn({ projectId, messages = [], runner } = {}) {
+export async function assistantTurn({ projectId, messages = [], runner, onEvent = null } = {}) {
+  const emit = (ev) => { if (typeof onEvent === 'function') { try { onEvent(ev); } catch {} } };
   const p = requireProject(projectId);
   const history = (Array.isArray(messages) ? messages : [])
     .filter((m) => m && ['user', 'assistant'].includes(m.role) && clean(m.content, 4000))
@@ -1036,6 +1065,8 @@ export async function assistantTurn({ projectId, messages = [], runner } = {}) {
 
   // 明确要新开一本：交给开书策划，前端会切到“新书”上下文
   if (action.type === 'new_book') {
+    emit({ type: 'plan', reply: '', action });
+    emit({ type: 'progress', label: '切换到新书开书', detail: '正在整理新书设定卡…' });
     const r = await chatBookTurn({ messages: [lastUser] });
     return {
       reply: r.reply || '好，我们新开一本。先说说想写什么故事？',
@@ -1045,14 +1076,17 @@ export async function assistantTurn({ projectId, messages = [], runner } = {}) {
     };
   }
 
+  emit({ type: 'plan', reply: modelReply, action });
+
   if (action.type === 'none' && action.reason) {
     const reply = modelReply || action.reason;
     return { reply, action: { type: 'none' }, projectId, usage: res.usage, cost: res.cost };
   }
 
   let exec;
+  if (action.type !== 'none') emit({ type: 'progress', label: ACTION_LABELS[action.type] || '处理中', detail: '助手正在执行这一步，请稍候…' });
   try {
-    exec = await executeAction({ projectId, action, runner });
+    exec = await executeAction({ projectId, action, runner, onEvent: emit });
   } catch (e) {
     const status = e.status ? `（${e.status}）` : '';
     exec = { ok: false, error: `${e.message}${status}`, summary: '', job: null };
