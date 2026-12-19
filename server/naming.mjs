@@ -35,8 +35,8 @@ const titleFitsStyle = (title, titleStyle) => {
 };
 
 /**
- * 书名可读性：参考 671 条榜单书名的结构——短、具体、一个钩子。
- * 拒绝 20+ 字、嵌套时间从句（“他恨你那年”）、多个逗号/分号堆设定。
+ * 书名可读性：参考 671 条榜单书名的结构——短、顺口、目标明确、一个钩子。
+ * 拒绝 17+ 字、嵌套时间从句（“他恨你那年”）、多个逗号/分号堆设定、14+ 字无停顿憋气长句、虚词堆砌。
  */
 export function titleReadable(title) {
   const t = String(title || '').trim();
@@ -46,7 +46,38 @@ export function titleReadable(title) {
   const marks = (t.match(/[，,：:；;？?！!]/g) || []).length;
   if (marks > 2) return false;
   if (/(他|你|我).{0,6}(那年|那夜|那天|那时)/.test(t)) return false;
+  // 14–16 字毫无停顿标点念起来太憋气，不朗朗上口
+  if (t.length >= 14 && marks === 0) return false;
+  // 虚词堆砌（的/了/着/把/被/给 >= 4 次）拖沓拗口
+  if ((t.match(/[的了着把被给]/g) || []).length >= 4) return false;
   return true;
+}
+
+/**
+ * 书名朗朗上口与目标明确度打分（0–1，确定性 0 token）：
+ * 奖励均衡停顿节奏、清晰手段/目标动词与爽感抓手；惩罚绕口否定与虚词堆砌。
+ */
+export function titleCatchinessScore(title, titleStyle = 'hybrid') {
+  const t = String(title || '').trim();
+  if (!t) return 0;
+  let score = 0.55;
+  const parts = t.split(/[，,：:？?！!]/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 2) {
+    const [a, b] = parts;
+    if (a.length >= 3 && a.length <= 8 && b.length >= 4 && b.length <= 9) score += 0.16;
+  } else if (parts.length === 1 && titleStyle === 'classic' && t.length >= 4 && t.length <= 8) {
+    score += 0.12;
+  } else if (parts.length === 1 && t.length >= 12) {
+    score -= 0.14;
+  }
+  // 手段/动作/目标明确词（如“靠…保命 / 成首富 / 买下 / 翻盘 / 当县令 / 平账”）
+  if (/(我靠|靠.{1,4}(保命|成|翻|赢|赚|买|洗|破|镇|杀|升|立|平|换)|反手|开局|穿书|重生|退婚|贬谪|接手)/.test(t)) score += 0.14;
+  if (/(保命|首富|首辅|翻盘|买下|掌门|宗门|逆袭|洗冤|暴富|封神|成圣|登顶|赚|赢|抢|收|镇|破)/.test(t)) score += 0.08;
+  // 惩罚绕口否定句与多余虚词
+  if (/我不.{1,6}我只|不是来.{1,6}/.test(t)) score -= 0.18;
+  const fillers = (t.match(/[的了着把被给]/g) || []).length;
+  if (fillers >= 3) score -= 0.12;
+  return Math.max(0.1, Math.min(0.98, Math.round(score * 100) / 100));
 }
 
 const clean = (s, max = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -614,20 +645,140 @@ export function purgeExpiredThemes() {
 
 export function trimThemePool(max = THEME_POOL_MAX) {
   purgeExpiredThemes();
-  const rows = db.prepare(`
-    SELECT id FROM naming_themes
-    ORDER BY CASE WHEN COALESCE(last_used_at, '') = '' THEN 1 ELSE 0 END,
-             COALESCE(last_used_at, created_at) ASC
-  `).all();
-  let total = rows.length;
+  const rows = db.prepare('SELECT id, data, score, last_used_at, created_at FROM naming_themes').all();
   let removed = 0;
-  for (const row of rows) {
-    if (total <= max) break;
-    db.prepare('DELETE FROM naming_themes WHERE id = ?').run(row.id);
-    total--;
-    removed++;
+  const kept = [];
+  for (const r of rows) {
+    let card = null;
+    try { card = JSON.parse(r.data); } catch {}
+    // 1) 自动清洗：不过新版可读性门禁的旧/畸形书名直接移出主题池
+    if (!card || !titleReadable(card.title)) {
+      db.prepare('DELETE FROM naming_themes WHERE id = ?').run(r.id);
+      removed++;
+      continue;
+    }
+    const catchiness = typeof card.catchiness === 'number' ? card.catchiness : titleCatchinessScore(card.title, card.titleStyle);
+    const v2 = (Number(card.titleVersion) || 0) >= 2 ? 1 : 0;
+    const score = Number(card.score ?? r.score) || 0.5;
+    kept.push({ id: r.id, v2, catchiness, score, used: r.last_used_at ? 1 : 0, ts: r.last_used_at || r.created_at || '' });
   }
-  return { total, removed };
+  // 2) 超出上限时优先淘汰：旧版低顺口度卡 → 低分卡 → 已用早卡
+  if (kept.length > max) {
+    kept.sort((a, b) => (
+      (a.v2 - b.v2)
+      || (a.catchiness - b.catchiness)
+      || (a.score - b.score)
+      || (b.used - a.used)
+      || String(a.ts).localeCompare(String(b.ts))
+    ));
+    const over = kept.length - max;
+    for (let i = 0; i < over; i++) {
+      db.prepare('DELETE FROM naming_themes WHERE id = ?').run(kept[i].id);
+      removed++;
+    }
+  }
+  return { total: Math.min(kept.length, max), removed };
+}
+
+/** 淘汰或跳过主题卡：remove=true 立刻移出主题池并重扣来源基因；remove=false（换一批跳过）微降权。 */
+export function rejectThemeCard({ id = '', ids = [], seedIds = [], remove = true } = {}) {
+  const idList = uniq([id, ...(Array.isArray(ids) ? ids : [])].map((x) => clean(x, 60)).filter(Boolean));
+  const affectedSeeds = new Set((Array.isArray(seedIds) ? seedIds : []).map((x) => clean(x, 60)).filter(Boolean));
+  let removed = 0;
+  let demoted = 0;
+  for (const tid of idList) {
+    const row = db.prepare('SELECT data FROM naming_themes WHERE id = ?').get(tid);
+    if (!row) continue;
+    let card = null;
+    try { card = JSON.parse(row.data); } catch {}
+    for (const sid of (card?.seedIds || [])) if (sid) affectedSeeds.add(sid);
+    if (card?.seedId) affectedSeeds.add(card.seedId);
+    if (remove) {
+      db.prepare('DELETE FROM naming_themes WHERE id = ?').run(tid);
+      removed++;
+    } else if (card) {
+      card.score = Math.max(0.15, Math.round(((Number(card.score) || 0.6) - 0.05) * 1000) / 1000);
+      card.updatedAt = nowISO();
+      db.prepare('UPDATE naming_themes SET score = ?, data = ? WHERE id = ?').run(card.score, JSON.stringify(card), tid);
+      demoted++;
+    }
+  }
+  const delta = remove ? -0.12 : -0.04;
+  let seedsUpdated = 0;
+  for (const sid of affectedSeeds) {
+    const row = db.prepare('SELECT data FROM naming_patterns WHERE id = ?').get(sid);
+    if (!row) continue;
+    let card = null;
+    try { card = JSON.parse(row.data); } catch {}
+    if (!card) continue;
+    card.score = Math.max(0.05, Math.min(1, Math.round(((Number(card.score) || 0.6) + delta) * 1000) / 1000));
+    card.updatedAt = nowISO();
+    db.prepare('UPDATE naming_patterns SET score = ?, data = ? WHERE id = ?').run(card.score, JSON.stringify(card), sid);
+    seedsUpdated++;
+  }
+  return { ok: true, removed, demoted, seedsUpdated };
+}
+
+/** 采纳书名正反馈闭环：用户真正用某书名创建项目时，给来源基因加分并将顺口好书名沉淀回基因库。 */
+export function recordAdoptedTitle({ title = '', premise = '', genre = '', platform = '', seedIds = [], themeId = '' } = {}) {
+  const cleanTitle = clean(title, 30).replace(/[《》「」『』"'“”]/g, '');
+  const cleanPremise = clean(premise, 120);
+  const seeds = new Set((Array.isArray(seedIds) ? seedIds : []).map((x) => clean(x, 60)).filter(Boolean));
+  if (themeId) {
+    const row = db.prepare('SELECT data FROM naming_themes WHERE id = ?').get(clean(themeId, 60));
+    if (row) {
+      try {
+        const card = JSON.parse(row.data);
+        for (const sid of (card.seedIds || [])) if (sid) seeds.add(sid);
+        if (card.seedId) seeds.add(card.seedId);
+        card.score = Math.min(0.98, Math.round(((Number(card.score) || 0.66) + 0.08) * 1000) / 1000);
+        card.updatedAt = nowISO();
+        db.prepare('UPDATE naming_themes SET score = ?, data = ? WHERE id = ?').run(card.score, JSON.stringify(card), clean(themeId, 60));
+      } catch {}
+    }
+  }
+  let boosted = 0;
+  for (const sid of seeds) {
+    try { feedbackNaming({ id: sid, verdict: 'good', note: `采纳开书：${cleanTitle.slice(0, 20)}` }); boosted++; } catch {}
+  }
+  let learned = false;
+  const catchiness = titleCatchinessScore(cleanTitle, cleanTitle.length >= 10 ? 'shortdrama' : 'classic');
+  if (cleanTitle.length >= 4 && titleReadable(cleanTitle) && catchiness >= 0.65 && cleanPremise.length >= 8) {
+    const r = addNamingItems([{
+      theme: cleanPremise.slice(0, 80),
+      shape: titleShape(cleanTitle),
+      conflict: cleanPremise,
+      tone: toneForGenre(genre),
+      motifs: genre ? [GENRE_LABELS[genre] || genre] : [],
+      tags: genre ? [GENRE_LABELS[genre] || genre] : [],
+      examples: [{ title: cleanTitle, premise: cleanPremise }],
+      affinity: { genres: genre ? [genre] : [], platforms: platform ? [platform] : [] },
+      source: 'llm',
+      kind: 'gene',
+      score: Math.max(0.76, Math.min(0.95, catchiness)),
+    }]);
+    learned = (r.added?.length || 0) > 0;
+  }
+  return { ok: true, boosted, learned, catchiness };
+}
+
+/** 提取当前库里最顺口的高分书名骨架参考，供对话开书等入口复用。 */
+export function topNamingHints({ genre = '', limit = 3 } = {}) {
+  const pool = listThemeCards()
+    .filter((c) => c.title && titleReadable(c.title) && (!genre || !c.genre || c.genre === genre))
+    .map((c) => ({
+      title: c.title,
+      shape: c.gene?.shape || titleShape(c.title),
+      score: titleCatchinessScore(c.title, c.titleStyle || 'shortdrama') + ((Number(c.titleVersion) || 0) >= 2 ? 0.25 : 0),
+    }))
+    .sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const item of pool) {
+    if (out.length >= limit) break;
+    if (out.some((x) => tooClose(x.title, [item.title], 0.55))) continue;
+    out.push({ title: item.title, shape: item.shape });
+  }
+  return out;
 }
 
 function normalizeThemeCard(raw, { genre = '', platform = '', titleStyle = 'hybrid', seedIds = [] } = {}) {
@@ -638,6 +789,9 @@ function normalizeThemeCard(raw, { genre = '', platform = '', titleStyle = 'hybr
   const now = nowISO();
   const ids = uniq([...(Array.isArray(raw.usedSeedIds) ? raw.usedSeedIds : []), ...seedIds, raw.seedId]
     .map((x) => clean(x, 40)).filter(Boolean)).slice(0, 8);
+  const catchiness = titleCatchinessScore(cand.title, titleStyle);
+  const baseScore = Number(raw.score) || 0.66;
+  const score = Math.max(0.4, Math.min(0.96, Math.round((baseScore * 0.55 + catchiness * 0.45) * 100) / 100));
   return {
     ...cand,
     id: clean(raw.id, 40) || uid('nt'),
@@ -645,11 +799,13 @@ function normalizeThemeCard(raw, { genre = '', platform = '', titleStyle = 'hybr
     genre,
     platform,
     titleStyle,
+    titleVersion: 2,
+    catchiness,
     seedIds: ids,
     recipe: Array.isArray(raw.recipe) ? raw.recipe.slice(0, 8) : [],
     fingerprint: shortHash(normText(theme)),
     status: 'fresh',
-    score: Math.max(0.4, Math.min(0.95, Number(raw.score) || 0.66)),
+    score,
     createdAt: now,
     updatedAt: now,
     lastUsedAt: '',
@@ -684,7 +840,11 @@ function addThemeCards(cards = []) {
 }
 
 function weightedTheme(list) {
-  const weight = (c) => Math.max(0.05, 0.35 + (Number(c.score) || 0.5) + (c.lastUsedAt ? 0 : 0.9));
+  const weight = (c) => {
+    const catchScore = typeof c.catchiness === 'number' ? c.catchiness : titleCatchinessScore(c.title, c.titleStyle);
+    const vBonus = (Number(c.titleVersion) || 0) >= 2 ? 0.85 : 0;
+    return Math.max(0.05, 0.25 + (Number(c.score) || 0.5) * 0.6 + catchScore * 0.8 + vBonus + (c.lastUsedAt ? 0 : 0.9));
+  };
   const total = list.reduce((s, c) => s + weight(c), 0);
   let r = Math.random() * total;
   for (const c of list) {
@@ -791,16 +951,16 @@ function rejectSummary(a) {
 }
 
 
-/** 新建长篇：mode=full 走“碎片组合 → 主题卡池 → 随机抽”；title/premise 只改单个字段。 */
+/** 新建长篇：mode=full 走“碎片组合 → 主题卡池 → 随机抽”；skipPool=true 跳过旧池直接 AI 现想；title/premise 只改单个字段。 */
 export async function generateNamingCandidates({
   genre = '', platform = '', pov = '', style = [], count = 3, mode = 'full',
-  current = {}, recent = [], titleStyle = 'hybrid',
+  current = {}, recent = [], titleStyle = 'hybrid', skipPool = false,
 } = {}) {
   const namingStyle = titleStyleOf(titleStyle);
   const n = Math.max(1, Math.min(5, Number(count) || 3));
   const recentList = normalizeRecent(recent);
   if (mode === 'full') {
-    return generateFullThemeCandidates({ n, namingStyle, genre, platform, pov, style, recentList });
+    return generateFullThemeCandidates({ n, namingStyle, genre, platform, pov, style, recentList, skipPool: !!skipPool });
   }
   return generateFieldCandidates({ n, namingStyle, genre, platform, pov, style, mode, current, recentList });
 }
@@ -908,6 +1068,7 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
     };
   }
 
+  accepted.sort((a, b) => titleCatchinessScore(b.title, namingStyle) - titleCatchinessScore(a.title, namingStyle));
   return {
     candidates: accepted,
     seeds: [],
@@ -925,7 +1086,7 @@ async function generateFieldCandidates({ n, namingStyle, genre, platform, pov, s
   };
 }
 
-async function generateFullThemeCandidates({ n, namingStyle, genre, platform, pov, style, recentList }) {
+async function generateFullThemeCandidates({ n, namingStyle, genre, platform, pov, style, recentList, skipPool = false }) {
   const existing = listNamingItems();
   const existingThemes = listThemeCards().map((c) => c.theme).filter(Boolean);
   const existingTitles = [
@@ -937,10 +1098,13 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
   const usedTitles = [...existingTitles, ...recentList.map((r) => r.title).filter(Boolean)];
   const usedPremises = [...existingPremises, ...recentList.map((r) => r.premise).filter(Boolean)];
 
+  const audit = newAudit();
   const poolArgs = { count: n, genre, platform, titleStyle: namingStyle, recent: recentList };
-  let picked = pickThemeCards(poolArgs);
-  let freshPicked = picked.filter((c) => !c.lastUsedAt).length;
-  if (freshPicked >= n) {
+  let picked = skipPool ? [] : pickThemeCards(poolArgs);
+  // 只有未用过的、且带新版质量标记（titleVersion >= 2）的旧池卡才直接免调用返回；旧版存货自动降权并触发新生成
+  let freshPicked = skipPool ? 0 : picked.filter((c) => !c.lastUsedAt && (Number(c.titleVersion) || 0) >= 2).length;
+  if (!skipPool && freshPicked >= n) {
+    picked.sort((a, b) => titleCatchinessScore(b.title, namingStyle) - titleCatchinessScore(a.title, namingStyle));
     markThemeCardsUsed(picked.map((c) => c.id));
     return fullResult(picked, { n, namingStyle, usage: null, cost: 0, fromPool: true, warning: '', audit });
   }
@@ -949,13 +1113,13 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
   let cost = 0;
   let warning = '';
   let lastError = null;
-  const audit = newAudit();
   let generated = 0;
+  const newlyAdded = [];
   let offGenre = 0;
   const offGenreLabels = new Set();
   const allSeeds = [];
   const deadline = Date.now() + NAMING_BUDGET_MS;
-  for (let attempt = 0; attempt < 2 && freshPicked < n; attempt++) {
+  for (let attempt = 0; attempt < 2 && (skipPool ? newlyAdded.length < n : freshPicked < n); attempt++) {
     if (Date.now() >= deadline) {
       warning = '本次生成超过总等待预算，已停止重试';
       break;
@@ -1033,6 +1197,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
       if (batch.length) {
         const added = addThemeCards(batch);
         generated += added.added.length;
+        newlyAdded.push(...added.added);
         if (!added.added.length) warning = '模型候选与主题池过近，已全部丢弃';
       } else {
         warning = offGenre
@@ -1046,10 +1211,17 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
       if (e.budgetExceeded || Date.now() >= deadline) break;
     }
     picked = pickThemeCards(poolArgs);
-    freshPicked = picked.filter((c) => !c.lastUsedAt).length;
+    freshPicked = picked.filter((c) => !c.lastUsedAt && (Number(c.titleVersion) || 0) >= 2).length;
   }
 
-  picked = pickThemeCards(poolArgs);
+  // 本轮有新生成卡时，按朗朗上口评分优先展示本轮新卡，不够再用池里补位
+  const sortedNew = [...newlyAdded].sort((a, b) => titleCatchinessScore(b.title, namingStyle) - titleCatchinessScore(a.title, namingStyle));
+  if (sortedNew.length >= n) {
+    picked = sortedNew.slice(0, n);
+  } else {
+    const poolRest = pickThemeCards(poolArgs).filter((c) => !sortedNew.some((x) => x.id === c.id));
+    picked = [...sortedNew, ...poolRest].slice(0, n);
+  }
   if (picked.length) {
     markThemeCardsUsed(picked.map((c) => c.id));
     const genes = picked.map((c) => c.gene).filter(Boolean).slice(0, 2);
@@ -1060,7 +1232,7 @@ async function generateFullThemeCandidates({ n, namingStyle, genre, platform, po
     const seedIds = uniq([...picked.flatMap((c) => c.seedIds || []), ...allSeeds.map((s) => s.id)]);
     touchNaming(seedIds);
     return fullResult(picked, {
-      n, namingStyle, usage, cost, fromPool: true, audit,
+      n, namingStyle, usage, cost, fromPool: generated === 0, audit,
       warning: [
         picked.length < n ? `主题池只抽出 ${picked.length} 张，可再换一批` : '',
         generated ? '' : '本次没有新增主题卡，返回的是池中未用过的卡',

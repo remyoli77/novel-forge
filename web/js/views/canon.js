@@ -23,7 +23,7 @@ export function render(root) {
       <div><h2>设定库</h2><span class="sub">这里的条目是硬约束，生成时会强制注入</span></div>
       <div class="btn-row">
         <button class="btn" id="btn-impact">影响面分析</button>
-        ${S.canonTab === 'props' ? '' : `<button class="btn primary" id="btn-add">＋ 新增${tabLabel()}</button>`}
+        ${['props', 'facts', 'relations'].includes(S.canonTab) ? '' : `<button class="btn primary" id="btn-add">＋ 新增${tabLabel()}</button>`}
       </div>
     </div>
     <div class="tabs">${TABS.map(([k, l]) => `<button class="tab ${S.canonTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
@@ -158,10 +158,11 @@ function propsHtml(m) {
           ${p.holder ? `<span class="tiny muted">持有：${esc(p.holder)}</span>` : ''}
           ${p.place ? `<span class="tiny muted">位置：${esc(p.place)}</span>` : ''}
           <span class="tiny muted" style="margin-left:auto">第${p.chapter || '?'}章</span>
+          <button class="btn tiny ghost" data-del-prop="${esc(p.id || p.name || '')}">删除</button>
         </div>
         ${p.note ? `<div class="ci-body">${esc(p.note)}</div>` : ''}
         ${p.knownBy?.length ? `<div class="tiny muted">知情：${p.knownBy.map(esc).join('、')}</div>` : ''}
-        ${(p.history || []).length > 1 ? `<div class="tiny muted" style="margin-top:4px">履历：${p.history.map((h) => `第${h.ch}章 ${stateLabel[h.state] || h.state}${h.holder ? ` ${h.holder}` : ''}${h.place ? ` 在${h.place}` : ''}`).join(' → ')}</div>` : ''}
+        ${(p.history || []).length > 1 ? `<div class="tiny muted" style="margin-top:4px">履历：${p.history.map((h) => `第${esc(h.ch)}章 ${esc(stateLabel[h.state] || h.state)}${h.holder ? ` ${esc(h.holder)}` : ''}${h.place ? ` 在${esc(h.place)}` : ''}`).join(' → ')}</div>` : ''}
       </div>`).join('')}</div>`;
 }
 
@@ -174,6 +175,7 @@ function relationsHtml(m) {
       <span class="ci-title">${esc(r.from)} → ${esc(r.to)}</span>
       <span class="chip plain tiny">${esc(r.type || '关系')}</span>
       <span class="tiny muted" style="margin-left:auto">第${r.chapter || '?'}章${r.retiredChapter ? ` · 第${r.retiredChapter}章结束` : ''}</span>
+      <button class="btn tiny ghost" data-del-rel="${esc(r.id || `${r.from || ''}->${r.to || ''}:${r.chapter || ''}`)}">删除</button>
     </div>
     ${r.note ? `<div class="ci-body">${esc(r.note)}</div>` : ''}
   </div>`;
@@ -296,6 +298,22 @@ function bind(root) {
     await refreshMemory();
     render(root);
   }));
+  $$('[data-del-prop]', root).forEach((b) => b.addEventListener('click', async () => {
+    const ok = await confirmDialog('删除这条物证记录？', '删除后不再参与物件连续性检查；正文不受影响。', { danger: true, okText: '删除' });
+    if (!ok) return;
+    await api.memoryAction(S.project.id, { action: 'delete', kind: 'prop', id: b.dataset.delProp });
+    await refreshMemory();
+    render($('#view'));
+    toast('已删除物证');
+  }));
+  $$('[data-del-rel]', root).forEach((b) => b.addEventListener('click', async () => {
+    const ok = await confirmDialog('删除这条关系记录？', '删除后不再注入后续章节上下文；正文不受影响。', { danger: true, okText: '删除' });
+    if (!ok) return;
+    await api.memoryAction(S.project.id, { action: 'delete', kind: 'relation', id: b.dataset.delRel });
+    await refreshMemory();
+    render($('#view'));
+    toast('已删除关系');
+  }));
   $$('[data-fs-del]', root).forEach(() => {});
 }
 
@@ -399,7 +417,7 @@ function openEditor(item) {
     </div>`, {
     onMount(m) {
       $('#f-save', m).addEventListener('click', async () => {
-        const item2 = collect(kind, m);
+        const item2 = collect(kind, m, editing);
         if (!item2) return;
         try {
           await api.memoryAction(S.project.id, {
@@ -415,18 +433,21 @@ function openEditor(item) {
   });
 }
 
-function collect(kind, m) {
+function collect(kind, m, editing = false) {
   const v = (id) => $(id, m)?.value.trim() || '';
   if (kind === 'character') {
     const name = v('#f-name');
     if (!name) { toast('姓名不能为空', 'err'); return null; }
-    return {
+    const payload = {
       name, role: v('#f-role'), desire: v('#f-desire'), flaw: v('#f-flaw'),
       fear: v('#f-fear'), secret: v('#f-secret'), voice: v('#f-voice'),
       traits: v('#f-traits').split(/[，,]/).map((s) => s.trim()).filter(Boolean),
       relationships: v('#f-rel').split(/[，,]/).map((s) => s.trim()).filter(Boolean),
-      arc: v('#f-arc'), state: {},
+      arc: v('#f-arc'),
     };
+    // 编辑态不覆盖 state，保留角色已累计的位置/持有/已知状态
+    if (!editing) payload.state = {};
+    return payload;
   }
   if (kind === 'canon') {
     const title = v('#f-title');
@@ -512,13 +533,14 @@ async function runImpact(term, container) {
             <span class="tiny muted" style="margin-left:auto">${esc(a.reasons.join(' / '))}</span>
           </div>
         </div>`).join('')}</div>` : ''}
-      <div class="btn-row mt">
+      ${r.affected.length ? `<div class="btn-row mt">
         <button class="btn sm" id="imp-mark">仅标记需复核</button>
         <button class="btn sm" id="imp-recompute">重算摘要</button>
         <button class="btn sm danger" id="imp-cascade">级联重写</button>
       </div>
-      <div class="small muted mt">标记最安全；重算摘要不重写正文；级联重写消耗最大，需二次确认。</div>`;
+      <div class="small muted mt">标记最安全；重算摘要不重写正文；级联重写消耗最大，需二次确认。</div>` : '<div class="small muted mt">没有受影响章节，无需重算或重写。</div>'}`;
     const chapters = r.affected.map((a) => a.n);
+    if (!chapters.length) return;
     $('#imp-mark', body).addEventListener('click', async () => {
       await progress.track('标记需复核', () => api.post(`/projects/${S.project.id}/impact/apply`, { action: 'mark', chapters }), { detail: `${chapters.length} 章` });
       await refreshMemory();

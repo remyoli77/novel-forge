@@ -19,14 +19,17 @@ let pasteHandler = null;
 let craftFilter = 'all';
 
 export async function render(root) {
+  const pid = S.project?.id;
+  if (!pid) return;
   const [r, rr, cc, tk, su, rk] = await Promise.all([
-    api.materials(S.project.id).catch(() => ({ materials: [] })),
-    api.references(S.project.id).catch(() => ({ references: [] })),
-    api.craftCards(S.project.id).catch(() => ({ craftCards: [] })),
+    api.materials(pid).catch(() => ({ materials: [] })),
+    api.references(pid).catch(() => ({ references: [] })),
+    api.craftCards(pid).catch(() => ({ craftCards: [] })),
     api.techniques().catch(() => ({ techniques: [], types: {} })),
-    api.sourceUsage(S.project.id).catch(() => ({ items: [] })),
+    api.sourceUsage(pid).catch(() => ({ items: [] })),
     api.rankings().catch(() => ({ entries: [] })),
   ]);
+  if (S.view !== 'materials' || S.project?.id !== pid) return;
   materials = r.materials || [];
   references = rr.references || [];
   craftCards = cc.craftCards || [];

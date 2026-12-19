@@ -12,6 +12,15 @@ let ctxData = null;
 let versions = [];
 let selRange = null;
 let detectorResults = {};
+let lastWritePid = null;
+const detKey = () => `${S.project?.id || ''}:${S.n}`;
+on('project', () => {
+  const pid = S.project?.id || null;
+  if (pid !== lastWritePid) {
+    lastWritePid = pid;
+    detectorResults = {};
+  }
+});
 
 export function render(root) {
   const p = S.project;
@@ -251,8 +260,6 @@ function bind(root) {
       let adopt = false;
       if (cmp.winner === 'B') {
         adopt = await confirmDialog('B 组稿胜出', `${cmp.reason || ''}\n\n当前稿：${cmp.a.words} 字（${s(cmp.scoresA)}）\nB 组稿：第 ${draft.v} 版 · ${draft.words} 字（${s(cmp.scoresB)}）\n\n是否把 B 组稿设为当前稿？（原稿保留在版本里）`, { okText: '应用 B 稿' });
-      } else {
-        await toastAsync(`${label(cmp.winner)}：${cmp.reason || ''}`);
       }
       if (adopt) {
         await api.restore(S.project.id, S.n, draft.v);
@@ -550,11 +557,13 @@ on('chapter-text', async (d) => {
 
 on('job-done', async (job) => {
   if (S.streaming && job.steps?.some((s) => s.params?.n === S.streaming.n)) {
+    const pid = S.project?.id;
     S.streaming = null;
     const ta = $('#editor');
     if (ta) ta.readOnly = false;
+    if (!pid || S.view !== 'write') return;
     await loadChapter(S.n);
-    render($('#view'));
+    if (S.view === 'write' && S.project?.id === pid) render($('#view'));
   }
 });
 
@@ -963,9 +972,9 @@ async function renderReader(box) {
         ${S.config?.config?.detector?.url
           ? `<div class="tiny muted" style="margin-top:3px">已配置：${esc(S.config.config.detector.url)}</div>`
           : `<div class="tiny muted" style="margin-top:3px">未配置检测接口（设置 → 高级参数）</div>`}
-        ${detectorResults[S.n] ? `<div class="row wrap" style="margin-top:8px">
-          <span class="chip ${detectorResults[S.n].flagged ? 'bad' : 'ok'}">AI 概率 ${Math.round(detectorResults[S.n].score * 100)}%</span>
-          <span class="tiny muted">阈值 ${Math.round(detectorResults[S.n].threshold * 100)}%</span>
+        ${detectorResults[detKey()] ? `<div class="row wrap" style="margin-top:8px">
+          <span class="chip ${detectorResults[detKey()].flagged ? 'bad' : 'ok'}">AI 概率 ${Math.round(detectorResults[detKey()].score * 100)}%</span>
+          <span class="tiny muted">阈值 ${Math.round(detectorResults[detKey()].threshold * 100)}%</span>
         </div>` : ''}
         <button class="btn sm" id="reader-detect" style="margin-top:10px">检测本章</button>
         <div class="tiny muted mt">正文会发送到该外部接口；结果只作参考，不自动改写、不阻断定稿。</div>
@@ -979,7 +988,7 @@ async function renderReader(box) {
     if (!ok) return;
     try {
       const r = await progress.track('外部 AI 检测', () => api.detect(S.project.id, S.n), { detail: '发送正文到检测接口' });
-      detectorResults[S.n] = r;
+      detectorResults[detKey()] = r;
       renderReader(box);
       toast(`AI 概率 ${Math.round(r.score * 100)}%`);
     } catch (e) { toast(e.message, 'err'); }

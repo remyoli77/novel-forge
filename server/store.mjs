@@ -985,7 +985,7 @@ export function bibleSettingsStale(p) {
 
 export function deleteProject(id) {
   const tx = () => {
-    for (const t of ['chapters', 'materials', 'jobs', 'memories', 'evals', 'projects']) {
+    for (const t of ['chapters', 'chapter_commits', 'chapter_trash', 'materials', 'jobs', 'memories', 'evals', 'projects']) {
       db.prepare(`DELETE FROM ${t} WHERE ${t === 'projects' ? 'id' : 'project_id'} = ?`).run(id);
     }
   };

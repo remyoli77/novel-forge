@@ -2,11 +2,11 @@
  * 对话开书：把一句自然语言变成一份可编辑的「设定卡」（brief），再交给现有开书流水线。
  * 只负责“理解 + 归一”，不绕过任何门禁：真正的生成走 POST /jobs（bootstrap / batch-write）。
  */
-import { chatJSON } from './llm.mjs';
+import { chatJSON, addUsage } from './llm.mjs';
 import * as P from './prompts.mjs';
 import { GENRE_LIST, STYLE_LIST, POV_LIST, TENSE_LIST, PLATFORM_LIST } from './templates.mjs';
 import { cleanBookTitle } from './util.mjs';
-import { titleReadable } from './naming.mjs';
+import { titleReadable, titleCatchinessScore, topNamingHints } from './naming.mjs';
 
 const toIdMap = (list) => new Map(list.flatMap((x) => [[x.id, x.id], [x.label, x.id]]));
 const GENRE_MAP = toIdMap(GENRE_LIST);
@@ -94,7 +94,8 @@ export function normalizeChatBrief(raw = {}) {
 
   return {
     brief: {
-      title, premise, genre, styles, pov, tense, platform,
+      title, titleCatchiness: titleCatchinessScore(title, title.length >= 10 ? 'shortdrama' : 'classic'),
+      premise, genre, styles, pov, tense, platform,
       chapterCount, wordsPerChapter,
       settings: { autoLoop: raw.autoLoop !== false, goldenThree: true },
       directions,
@@ -109,16 +110,45 @@ export async function chatBookTurn({ messages } = {}) {
     .filter((m) => m && ['user', 'assistant'].includes(m.role) && clean(m.content, 4000))
     .slice(-12)
     .map((m) => ({ role: m.role, content: clean(m.content, 4000) }));
-  if (!history.some((m) => m.role === 'user')) throw new Error('先说说你想写一个什么故事');
+  const lastUser = [...history].reverse().find((m) => m.role === 'user');
+  if (!lastUser) throw new Error('先说说你想写一个什么故事');
 
-  const res = await chatJSON({
-    messages: P.chatBookMessages({ history }),
+  const assistantTurns = history.filter((m) => m.role === 'assistant').length;
+  const lastText = lastUser.content || '';
+  const discardOld = /(换个主题|换主题|换个设定|换设定|题材一起换|换个题材|换题材|你来想|帮我想|随便来|来个新的|重新想|换一个|另想一个|别用这个|不要这个)/.test(lastText);
+  const directApprove = /^(可以|行|好|好的|都行|你定|随便|直接来|直接出卡|出卡)$/.test(lastText.trim());
+  // 最多澄清 1 轮：一旦助手已回复过至少 1 轮，或用户明确要求换新/授权 AI 决定，强制直接出设定卡
+  const forceReady = assistantTurns >= 1 || discardOld || directApprove;
+
+  const namingHints = topNamingHints({ limit: 3 });
+
+  let res = await chatJSON({
+    messages: P.chatBookMessages({ history, forceReady, discardOld, namingHints }),
     role: 'outliner', task: 'chat_brief',
-    ctx: { extra: { messages: history } },
+    ctx: { extra: { messages: history, forceReady, discardOld } },
     temperature: 0.7,
     maxTokens: 2400,
   });
-  const data = res.data || {};
+  let data = res.data || {};
+  let usage = res.usage || { prompt: 0, completion: 0 };
+  let cost = res.cost || 0;
+
+  // 服务端硬兜底：强制出卡模式下模型仍反问（ready=false 或缺 brief），补发一次严禁追问的重试
+  if (forceReady && (!data.ready || !data.brief)) {
+    const retry = await chatJSON({
+      messages: P.chatBookMessages({ history, forceReady: true, discardOld, retryStrict: true, namingHints }),
+      role: 'outliner', task: 'chat_brief',
+      ctx: { extra: { messages: history, forceReady: true, discardOld, retryStrict: true } },
+      temperature: 0.65,
+      maxTokens: 2400,
+    });
+    usage = addUsage(usage, retry.usage || { prompt: 0, completion: 0 });
+    cost += retry.cost || 0;
+    if (retry.data?.brief) {
+      data = { ...retry.data, ready: true };
+    }
+  }
+
   const ready = !!data.ready && !!data.brief;
   const reply = clean(data.reply, 200) || (ready ? '设定整理好了，看看右边的设定卡。' : '再给我一点信息？');
   const norm = ready ? normalizeChatBrief(data.brief) : { brief: null, warnings: [] };
@@ -127,7 +157,7 @@ export async function chatBookTurn({ messages } = {}) {
     ready: !!norm.brief,
     brief: norm.brief,
     warnings: norm.warnings,
-    usage: res.usage || null,
-    cost: res.cost || 0,
+    usage,
+    cost,
   };
 }

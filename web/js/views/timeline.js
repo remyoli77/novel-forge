@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { $, $$, esc, toast, openModal, closeModal, emptyState } from '../ui.js';
+import { $, $$, esc, toast, openModal, closeModal, confirmDialog, emptyState } from '../ui.js';
 import { S, refreshMemory } from '../store.js';
 
 export function render(root) {
@@ -17,11 +17,24 @@ export function render(root) {
         <div class="tl-time">${esc(e.storyTime || '时间未记')}</div>
         <div class="tl-event">${esc(e.event)}</div>
         <div class="tl-detail">${e.cause ? `因：${esc(e.cause)}　` : ''}${e.effect ? `果：${esc(e.effect)}` : ''}</div>
-        <div class="tl-ch">第 ${e.chapter} 章</div>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="tl-ch">第 ${esc(e.chapter)} 章</div>
+          ${e.id ? `<button class="btn tiny danger" data-tl-del="${esc(e.id)}">删除</button>` : ''}
+        </div>
       </div>`).join('')}</div>`
       : emptyState('时', '时间线还是空的', '定稿每一章后，编年史官会自动登记本章的时间与因果。')}
   `;
   $('#tl-add', root).addEventListener('click', addEvent);
+  $$('[data-tl-del]', root).forEach((b) => b.addEventListener('click', async () => {
+    const ok = await confirmDialog('删除这条时间线事件？', '删除后无法恢复。', { danger: true, okText: '删除' });
+    if (!ok) return;
+    try {
+      await api.memoryAction(S.project.id, { action: 'delete', kind: 'timeline', id: b.dataset.tlDel });
+      await refreshMemory();
+      render($('#view'));
+      toast('已删除');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
 }
 
 export function primary() { addEvent(); }
@@ -39,7 +52,7 @@ function ruleLedgerHtml(m) {
       <span class="chip ${entries.length ? 'teal' : 'plain'} tiny">${entries.length ? `已登记 ${entries.length} 章` : '尚未登记'}</span>
     </div>
     <div class="row wrap mt" style="gap:6px">${chips || '<span class="small muted">还没有数值状态</span>'}</div>
-    ${entries.length ? `<div class="col mt" style="gap:4px">${entries.map((e) => `<div class="tiny muted">第${e.n}章：${Object.entries(e.values || {}).map(([k, v]) => `${labels.get(k) || k}=${v}`).join('，')}</div>`).join('')}</div>` : ''}
+    ${entries.length ? `<div class="col mt" style="gap:4px">${entries.map((e) => `<div class="tiny muted">第${esc(e.n)}章：${Object.entries(e.values || {}).map(([k, v]) => `${esc(labels.get(k) || k)}=${esc(v)}`).join('，')}</div>`).join('')}</div>` : ''}
   </div>`;
 }
 

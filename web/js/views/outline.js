@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { previewBatch } from '../batch.js';
 import * as progress from '../progress.js';
 import { $, $$, esc, toast, emptyState, confirmDialog, openModal, closeModal } from '../ui.js';
-import { S, emit, refreshProject, refreshJobs, navigate, loadChapter, volumesStale } from '../store.js';
+import { S, emit, on, refreshProject, refreshJobs, navigate, loadChapter, volumesStale } from '../store.js';
 
 export function render(root) {
   const p = S.project;
@@ -63,6 +63,14 @@ export function primary() {
 }
 
 const batchSel = new Set();
+let lastOutlinePid = null;
+on('project', () => {
+  const pid = S.project?.id || null;
+  if (pid !== lastOutlinePid) {
+    lastOutlinePid = pid;
+    batchSel.clear();
+  }
+});
 
 function batchBarHtml() {
   return `<div class="btn-row mb" id="batch-bar" ${batchSel.size ? '' : 'style="display:none"'}>
@@ -586,7 +594,7 @@ async function checkOutlineRules() {
       <div class="m-sub">按已保存的分镜核对；未保存的修改请先保存再查。</div>
       <div class="flag-row" style="margin:10px 0">
         <span class="chip ${r.ok ? 'teal' : 'bad'} tiny">${r.ok ? '通过' : '有冲突'}</span>
-        <span>${esc(math.source || '')}${math.prior ? ` · 账本：${Object.entries(math.prior).map(([k, v]) => `${k}=${v}`).join('，')}` : ''}</span>
+        <span>${esc(math.source || '')}${math.prior ? ` · 账本：${Object.entries(math.prior).map(([k, v]) => `${esc(k)}=${esc(v)}`).join('，')}` : ''}</span>
       </div>
       ${(broken.length || breachEarlier) ? `<div class="flag-row" style="margin:8px 0">
         <span class="chip bad tiny">${breachEarlier ? '前文大纲越界' : '前文已登记账本越界'}</span>

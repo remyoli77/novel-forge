@@ -1825,6 +1825,14 @@ await test('作品库：自定义目录写入/列出/读取/路径安全', async
     assert(list.works.some((x) => x.pid === p.id), '列表缺少作品');
     const read = Library.readWork(p.id);
     assert(read.chapters[0].text.includes('第一段') && read.work.title === p.title, '读取内容不一致');
+    // 删除作品库落盘目录：目录应被移除，但 SQLite 主库项目不受影响，重复删除报 404
+    const del = Library.deleteWork(p.id);
+    assert(del.ok && !fs.existsSync(w.dir), '删除作品库落盘目录失败');
+    assert(!Library.listWorks().works.some((x) => x.pid === p.id), '删除后列表仍残留作品');
+    assert(!!store.getProject(p.id), '删除作品库不应删除主库项目数据');
+    let delAgain = null;
+    try { Library.deleteWork(p.id); } catch (e) { delAgain = e; }
+    assert(delAgain?.status === 404, '重复删除不存在的作品应 404');
     let bogus = null;
     try { Library.readWork('p_not_exists'); } catch (e) { bogus = e; }
     assert(bogus?.status === 404, '不存在的作品应 404');
@@ -1857,6 +1865,9 @@ await test('对话/作品库已接入侧栏与路由，自动落盘钩子存在'
   assert(/trial-banner/.test(stJ) && /st-trial-seed/.test(stJ), '对话页缺少试用提示/入口');
   const libJ = fs.readFileSync(path.join(ROOT, 'web/js/views/library.js'), 'utf8');
   assert(/lib-trial/.test(libJ), '作品库缺少试用示例入口');
+  assert(/data-del=/.test(libJ) && /id="wr-del"/.test(libJ) && /libraryDelete/.test(libJ) && /confirmDialog/.test(libJ), '作品库缺少删除按钮或二次确认');
+  const apiJ = fs.readFileSync(path.join(ROOT, 'web/js/api.js'), 'utf8');
+  assert(/libraryDelete:/.test(apiJ) && /Library\.deleteWork/.test(idx), '缺少作品库删除接口/路由');
   assert(/trial-proj/.test(appJ) && /S\.view !== 'library'\) return/.test(libJ), '项目库弹窗试用入口或作品库竞态守卫缺失');
   const pkg = fs.readFileSync(path.join(ROOT, 'scripts/package-portable.mjs'), 'utf8');
   assert(/INCLUDE_DIRS = \[[^\]]*'demo'/.test(pkg), '打包脚本未包含 demo 数据');
@@ -2083,6 +2094,321 @@ await test('HTTP 书稿助手流式：NDJSON 先推 plan/progress 再推 result'
     const autoRes = autoLines.find((x) => x.type === 'result');
     assert(autoRes?.ok && autoRes.autoContinue === true && autoRes.action?.type === 'outline_one' && autoRes.action.chapter === 4 && autoRes.job?.id, `自动继续计划异常：${JSON.stringify(autoRes).slice(0, 300)}`);
   } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('书稿助手加固：浮点参数/记账/逻辑大纲修复/修失败不盲目resume/前端熔断', async () => {
+  const Assistant = await import('../server/assistant.mjs');
+  const Trial = await import('../server/trial.mjs');
+  const prevProvider = store.getConfig().provider;
+  store.saveConfig({ provider: 'mock' });
+  try {
+    const seeded = Trial.seedTrial();
+    const pid = seeded.project.id;
+    const beforeCalls = store.getProject(pid).stats?.calls || 0;
+    const beforeLogLen = (store.getProject(pid).usageLog || []).length;
+
+    // 1) 浮点设置不被 Math.round 改歪
+    const fp = await Assistant.assistantActionTurn({
+      projectId: pid,
+      action: { type: 'patch_project', patch: { settings: { autoRepairThreshold: 3.5, autoLoopAcceptScore: 3.85, autoLoopMaxCost: 0.75, autoLoopRounds: 4 } } },
+    });
+    assert(fp.ok, `浮点参数修改失败：${JSON.stringify(fp)}`);
+    const pAfter = store.getProject(pid);
+    assert(pAfter.settings.autoRepairThreshold === 3.5, `autoRepairThreshold 被四舍五入：${pAfter.settings.autoRepairThreshold}`);
+    assert(pAfter.settings.autoLoopAcceptScore === 3.85, `autoLoopAcceptScore 被四舍五入：${pAfter.settings.autoLoopAcceptScore}`);
+    assert(pAfter.settings.autoLoopMaxCost === 0.75, `autoLoopMaxCost 被四舍五入：${pAfter.settings.autoLoopMaxCost}`);
+    assert(pAfter.settings.autoLoopRounds === 4, `autoLoopRounds 异常：${pAfter.settings.autoLoopRounds}`);
+
+    // 2) assistantTurn 规划调用写入 project.usageLog 和 stats.calls
+    const turnRes = await Assistant.assistantTurn({
+      projectId: pid,
+      messages: [{ role: 'user', content: '诊断这本书：现在有什么问题？' }],
+    });
+    assert(turnRes.ok && turnRes.action?.type === 'diagnose', '诊断失败');
+    const pAcc = store.getProject(pid);
+    assert((pAcc.stats?.calls || 0) > beforeCalls, 'assistantTurn 未计入 stats.calls');
+    assert((pAcc.usageLog || []).length > beforeLogLen && pAcc.usageLog.at(-1)?.task === 'assistant_plan', `assistantTurn 未记入 usageLog：${JSON.stringify(pAcc.usageLog?.at(-1))}`);
+
+    // 3) outline_repair 覆盖大纲逻辑硬伤修复（不仅限于规则账本）
+    const ch1 = store.getChapter(pid, 1);
+    const origLogic = ch1.outline?.logicAudit;
+    ch1.outline.logicAudit = {
+      ok: false,
+      issues: [{ severity: 'high', where: 'beats[0]', why: '物证钥匙尚未取出却已被使用', quote: '', fix: '补齐取出动作' }],
+    };
+    store.saveChapter(pid, ch1);
+    const rep = await Assistant.assistantActionTurn({
+      projectId: pid,
+      action: { type: 'outline_repair', chapter: 1 },
+    });
+    assert(rep.ok && /逻辑硬伤/.test(rep.reply), `outline_repair 未触发逻辑硬伤修复：${JSON.stringify(rep).slice(0, 260)}`);
+    const ch1After = store.getChapter(pid, 1);
+    ch1After.outline.logicAudit = origLogic;
+    store.saveChapter(pid, ch1After);
+
+    // 4) autoResolveJob 无法自动修复时绝不盲目 resume
+    const resumedIds = [];
+    const fakeRunner = {
+      jobs: [{
+        id: 'j_unfixable', projectId: pid, type: 'chapter', title: '生成第99章', status: 'paused',
+        error: '第99章大纲需要作者手工决策主线走向',
+        steps: [{ id: 'write', label: '第99章', params: { n: 99 }, status: 'failed', error: '第99章需要人工确认' }],
+      }],
+      list() { return this.jobs; },
+      get(_p, id) { return this.jobs.find((j) => j.id === id) || null; },
+      resume(id) { resumedIds.push(id); return this.jobs.find((j) => j.id === id); },
+    };
+    const unfix = await Assistant.assistantActionTurn({
+      projectId: pid,
+      action: { type: 'resolve_conflict', jobId: 'j_unfixable' },
+      runner: fakeRunner,
+    });
+    assert(unfix.ok === false && resumedIds.length === 0, `无法修复的任务不应被 resume：${JSON.stringify(unfix)}`);
+
+    // 5) 源码防回归断言：熔断/停止按钮/HTTP流式保活与超时/prompt示例层级
+    const st = fs.readFileSync(path.join(ROOT, 'web/js/views/studio.js'), 'utf8');
+    assert(/st-stop-auto/.test(st) && /stagnantRounds/.test(st) && /自动处理已熔断/.test(st), 'studio.js 缺少熔断或手动停止控制');
+    const idx = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
+    assert(/server\.requestTimeout\s*=\s*0/.test(idx) && /type:\s*'ping'/.test(idx), 'index.mjs 缺少长流超时放开或 ping 保活');
+    const apiJs = fs.readFileSync(path.join(ROOT, 'web/js/api.js'), 'utf8');
+    assert(/ev\.type === 'ping'/.test(apiJs), 'api.js 未忽略 ping 心跳');
+    const pr = fs.readFileSync(path.join(ROOT, 'server/prompts.mjs'), 'utf8');
+    assert(/"action":\{"type":"outline_one","chapter":4\},"autoContinue":false/.test(pr), 'prompts.mjs 规则 8 的 autoContinue 示例层级仍未修正');
+  } finally { store.saveConfig({ provider: prevProvider }); }
+});
+
+await test('书稿助手 Phase 3：长动作 Job 化（repair_chapter/outline_repair/generate_volumes）与长书视野窗口', async () => {
+  const Assistant = await import('../server/assistant.mjs');
+  // 1) 长书窗口测试：50 章项目，第 45 章有逻辑硬伤 → diagnose 和 snapshot 均必须命中第 45 章
+  const longP = store.createProject({ title: '长篇窗口测', premise: '主角在五十章里追查一个跨越十年的账本秘密', lengthPlan: { targetChapters: 50, wordsPerChapter: 1400, volumes: 2 } });
+  longP.bible = { logline: '测试长篇', theme: '真相', conflict: '查账', worldRules: [], protagonist: { name: '林七' }, cast: [] };
+  longP.volumes = [{ n: 1, title: '卷一', fromChapter: 1, toChapter: 50, goal: '查清真相' }];
+  longP.chapters = [];
+  for (let n = 1; n <= 50; n++) {
+    longP.chapters.push({ n, title: `第${n}章`, status: n <= 44 ? 'drafted' : 'planned', wordCount: n <= 44 ? 1200 : 0 });
+    store.saveChapter(longP.id, {
+      n, title: `第${n}章`, status: n <= 44 ? 'drafted' : 'planned',
+      text: n <= 44 ? '正文内容'.repeat(100) : '',
+      wordCount: n <= 44 ? 1200 : 0,
+      outline: {
+        title: `第${n}章大纲`,
+        purpose: '推进主线',
+        beats: [{ goal: '调查', turn: '发现线索' }],
+        ...(n === 45 ? { logicAudit: { ok: false, issues: [{ severity: 'high', where: 'beats[0]', why: '第45章缺失钥匙却被直接使用' }] } } : {}),
+      },
+    });
+  }
+  store.saveProject(longP);
+  const longDiag = Assistant.diagnoseProject(longP.id);
+  assert(longDiag.issues.some((x) => x.code === 'outline_logic_high' && x.chapter === 45), `50章长篇诊断漏掉第45章逻辑硬伤：${JSON.stringify(longDiag.issues)}`);
+  const longSnap = Assistant.projectSnapshot(longP.id, longDiag);
+  assert(/第45章/.test(longSnap), `50章长篇快照未包含第45章：${longSnap.slice(-400)}`);
+
+  // 2) HTTP 隔离实例下，repair_chapter / outline_repair / generate_volumes 走 JobRunner 队列并返回 job.id
+  const srv = await startTestServer();
+  try {
+    await rawRequest(srv.base, 'PUT', '/api/config', JSON.stringify({ provider: 'mock' }));
+    const seed = JSON.parse((await rawRequest(srv.base, 'POST', '/api/trial/seed', '{}')).text);
+    const pid = seed.project.id;
+    const waitJob = async (jobId) => {
+      const t0 = Date.now();
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 300));
+        const jobs = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}/jobs`)).text).jobs;
+        const j = jobs.find((x) => x.id === jobId);
+        if (j && ['done', 'failed', 'paused', 'cancelled'].includes(j.status)) return j;
+        if (Date.now() - t0 > 60000) throw new Error(`任务超时：${jobId}`);
+      }
+    };
+    const act = async (action) => JSON.parse((await rawRequest(srv.base, 'POST', '/api/chat', JSON.stringify({ projectId: pid, action, messages: [] }))).text);
+
+    const volRes = await act({ type: 'generate_volumes' });
+    assert(volRes.ok && volRes.job?.id && volRes.job.type === 'volumes', `generate_volumes 未走 Job：${JSON.stringify(volRes).slice(0, 220)}`);
+    const volJob = await waitJob(volRes.job.id);
+    assert(volJob.status === 'done', `generate_volumes 任务未完成：${volJob.status} ${volJob.error || ''}`);
+
+    const repRes = await act({ type: 'repair_chapter', chapter: 1 });
+    assert(repRes.ok && repRes.job?.id && repRes.job.type === 'repair-chapter', `repair_chapter 未走 Job：${JSON.stringify(repRes).slice(0, 220)}`);
+    const repJob = await waitJob(repRes.job.id);
+    assert(repJob.status === 'done', `repair_chapter 任务未完成：${repJob.status} ${repJob.error || ''}`);
+
+    const orRes = await act({ type: 'outline_repair', chapter: 1 });
+    assert(orRes.ok && orRes.job?.id && orRes.job.type === 'outline-repair', `outline_repair 未走 Job：${JSON.stringify(orRes).slice(0, 220)}`);
+    const orJob = await waitJob(orRes.job.id);
+    assert(orJob.status === 'done', `outline_repair 任务未完成：${orJob.status} ${orJob.error || ''}`);
+
+    // 3) 源码防回归：regenerateOutlineForRuleConflict 必须纳入 validateOutlineContinuity 校验
+    const agSrc = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+    const regenBlock = agSrc.slice(agSrc.indexOf('export async function regenerateOutlineForRuleConflict'), agSrc.indexOf('export async function repairOutlineNarrative'));
+    assert(/validateOutlineContinuity\(project,\s*ch,\s*\{\s*memory\s*\}\)/.test(regenBlock), 'regenerateOutlineForRuleConflict 缺少 validateOutlineContinuity 校验');
+    const repBlock = agSrc.slice(agSrc.indexOf('export async function repairFromReview'), agSrc.indexOf('export async function repairFromReview') + 1600);
+    assert(/sevRank/.test(repBlock) && /status !== 'fixed'/.test(repBlock), 'repairFromReview 缺少 high 优先排序或未过滤已修复项');
+
+    // 4) HTTP DELETE /api/library/:pid 端到端删除验证（只删落盘目录，主库项目仍在）
+    const libBefore = JSON.parse((await rawRequest(srv.base, 'GET', '/api/library')).text);
+    assert(libBefore.works?.some((w) => w.pid === pid), '示例书应已写入作品库');
+    const libDel = JSON.parse((await rawRequest(srv.base, 'DELETE', `/api/library/${pid}`)).text);
+    assert(libDel.ok && libDel.pid === pid, `HTTP 作品库删除失败：${JSON.stringify(libDel)}`);
+    const libAfter = JSON.parse((await rawRequest(srv.base, 'GET', '/api/library')).text);
+    assert(!libAfter.works?.some((w) => w.pid === pid), 'HTTP 删除后作品库仍包含该作品');
+    const projStill = JSON.parse((await rawRequest(srv.base, 'GET', `/api/projects/${pid}`)).text);
+    assert(projStill.ok && projStill.project?.id === pid, '删除作品库后主库项目不应丢失');
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+});
+
+await test('全栈深度体检修复：min:null/余量正则/备份路径安全/XML清洗/单换行导入/前端P0防回归', async () => {
+  const Util = await import('../server/util.mjs');
+  const RB = await import('../server/rulebook.mjs');
+  const Exp = await import('../server/export.mjs');
+  const Imp = await import('../server/importer.mjs');
+
+  // 1) normalizeRulebook 与 buildRuleModel：min: null 不得被 Number(null) 静默变成 0
+  const rbNorm = Util.normalizeRulebook({
+    principles: ['允许透支信用'],
+    state: [{ key: 'credit', label: '信用分', initial: '10', type: 'number', unit: '分', min: null }],
+    terms: [{ name: '透支', cost: '信用分-20', effects: [{ key: 'credit', delta: -20 }] }],
+  });
+  assert(rbNorm.state[0].min === null, `normalizeRulebook 把 min:null 误转为：${rbNorm.state[0].min}`);
+  const model = RB.buildRuleModel({ bible: { rulebook: rbNorm } });
+  assert(model.states[0].min === null, `buildRuleModel 把 min:null 误转为：${model.states[0].min}`);
+
+  // 2) validateOutlineNarrative：单单位“还剩X层”匹配生效且比对写后账本 next
+  const pNar = makeProject('余量正则测试');
+  pNar.bible = {
+    rulebook: Util.normalizeRulebook({
+      principles: ['每次消耗1层'],
+      state: [{ key: 'layers', label: '灵盾', initial: '5层', type: 'number', unit: '层', min: 0 }],
+      terms: [{ name: '护体', cost: '灵盾-1层', effects: [{ key: 'layers', delta: -1 }] }],
+    }),
+  };
+  const chNarBad = {
+    n: 1,
+    outline: {
+      title: '第1章',
+      beats: [{ goal: '护体后还剩2层', turn: '脱险' }],
+      ruleOps: [{ op: '护体', cost: '灵盾-1层', state: '灵盾-1' }],
+      stateDelta: [{ key: 'layers', delta: -1, reason: '护体消耗' }],
+    },
+  };
+  const narRes = RB.validateOutlineNarrative(pNar, chNarBad, { prior: { layers: 5 }, next: { layers: 4 } });
+  assert(!narRes.ok && narRes.issues.some((x) => /还剩2层/.test(x.message)), `单单位余量正则未命中错误：${JSON.stringify(narRes)}`);
+  const chNarOk = { ...chNarBad, outline: { ...chNarBad.outline, beats: [{ goal: '护体后还剩4层', turn: '脱险' }] } };
+  const narOk = RB.validateOutlineNarrative(pNar, chNarOk, { prior: { layers: 5 }, next: { layers: 4 } });
+  assert(narOk.ok, `正确的单单位余量不应误报：${JSON.stringify(narOk)}`);
+
+  // 3) export.xml 清洗 XML 1.0 非法控制字符 + DOCX 含 document.xml.rels
+  const cleaned = Exp.xml('你好\x00\x0B\x1F<世界>&');
+  assert(cleaned === '你好&lt;世界&gt;&amp;', `xml() 未清洗控制字符：${JSON.stringify(cleaned)}`);
+  const docxBuf = Exp.buildDocx({ title: '测试书', premise: '简介' }, [{ n: 1, title: '第一章', text: '第一段\x00内容' }]);
+  assert(docxBuf.includes(Buffer.from('word/_rels/document.xml.rels')), 'DOCX 缺少 word/_rels/document.xml.rels');
+
+  // 4) importer：单章标题按 1 章保留 + 单换行长文本自动分段切章
+  const oneCh = Imp.splitChapters('第1章 唯一开篇\n这是正文内容。');
+  assert(oneCh.detected === 'heading' && oneCh.chapters.length === 1 && oneCh.chapters[0].title === '唯一开篇', `单章标题切分异常：${JSON.stringify(oneCh)}`);
+  const singleNl = Array.from({ length: 120 }, (_, i) => `这是第${i + 1}行单换行长文本内容用于测试自动分章。`).join('\n');
+  const chunked = Imp.splitChapters(singleNl, { chunkSize: 600 });
+  assert(chunked.chapters.length >= 2, `单换行长文本未按单换行切分：${chunked.chapters.length}`);
+
+  // 5) deleteProject 同步清理 chapter_commits（无孤儿记录）
+  const dp = makeProject('删库清理测');
+  store.addChapterCommit(dp.id, 1, { v: 1, text: 'abc' });
+  store.deleteProject(dp.id);
+  const orphan = store.db.prepare('SELECT COUNT(*) c FROM chapter_commits WHERE project_id = ?').get(dp.id).c;
+  assert(orphan === 0, `deleteProject 残留 chapter_commits：${orphan}`);
+
+  // 6) HTTP POST /api/system/backup 路径穿越拦截
+  const srv = await startTestServer();
+  try {
+    const badBk = await rawRequest(srv.base, 'POST', '/api/system/backup', JSON.stringify({ file: '../outside.db' }));
+    assert(badBk.status === 400 || JSON.parse(badBk.text).file?.includes('backup'), `backup 路径穿越未拦截：${badBk.status} ${badBk.text}`);
+    const badName = await rawRequest(srv.base, 'POST', '/api/system/backup', JSON.stringify({ file: '..' }));
+    assert(badName.status === 400, `backup 非法文件名应返回 400：${badName.status}`);
+  } finally { srv.child.kill(); try { fs.rmSync(srv.dataDir, { recursive: true, force: true }); } catch {} }
+
+  // 7) 前端 P0/P1 防回归源码断言
+  const writeJs = fs.readFileSync(path.join(ROOT, 'web/js/views/write.js'), 'utf8');
+  assert(!/toastAsync\(/.test(writeJs), 'write.js 仍残留未定义 toastAsync');
+  const libJs = fs.readFileSync(path.join(ROOT, 'web/js/views/library.js'), 'utf8');
+  assert(/id="wr-toc"/.test(libJs), 'library.js 阅读器目录缺少 id="wr-toc"');
+  const uiJs = fs.readFileSync(path.join(ROOT, 'web/js/ui.js'), 'utf8');
+  assert(/confirm-mask/.test(uiJs), 'ui.js confirmDialog 未使用独立确认遮罩');
+  const canonJs = fs.readFileSync(path.join(ROOT, 'web/js/views/canon.js'), 'utf8');
+  assert(/if \(!editing\) payload\.state = \{\}/.test(canonJs), 'canon.js 编辑人物卡可能清空 state');
+  const progJs = fs.readFileSync(path.join(ROOT, 'web/js/progress.js'), 'utf8');
+  assert(/const immediate = !!tickTimer/.test(progJs), 'progress.js 缺少并发进度条立显修复');
+  const tlJs = fs.readFileSync(path.join(ROOT, 'web/js/views/timeline.js'), 'utf8');
+  assert(/data-tl-del/.test(tlJs), 'timeline.js 缺少删除按钮');
+
+  // 8) 开书对话防连环反问：提示词含强制出卡与换新规则，且 chatBookTurn 在“你来想一个新的”时直接出设定卡
+  const prSrc = fs.readFileSync(path.join(ROOT, 'server/prompts.mjs'), 'utf8');
+  assert(/本轮强制出卡/.test(prSrc) && /立刻换新/.test(prSrc), 'chatBookMessages 缺少防连环反问规则');
+  const Studio = await import('../server/studio.mjs');
+  const prevP = store.getConfig().provider;
+  store.saveConfig({ provider: 'mock' });
+  try {
+    const turnNew = await Studio.chatBookTurn({
+      messages: [
+        { role: 'user', content: '换个主题' },
+        { role: 'assistant', content: '你想换哪一层？' },
+        { role: 'user', content: '你来想一个新的' },
+      ],
+    });
+    assert(turnNew.ready && turnNew.brief?.title && turnNew.brief?.directions?.length >= 1, `开书对话未直接出卡：${JSON.stringify(turnNew).slice(0, 220)}`);
+
+    // 9) 书名朗朗上口与目标明确升级：可读性门禁 + catchiness 打分 + skipPool + 前端按钮
+    assert(N.titleReadable('穿书当账房，我靠平账保命'), '好书名被误杀');
+    assert(!N.titleReadable('我今天在仙门后山捡到一本无字天书'), '14+字无停顿憋气长句未拦截');
+    assert(!N.titleReadable('我把他的账给的了结着'), '虚词堆砌书名未拦截');
+    const sGood = N.titleCatchinessScore('穿书当账房，我靠平账保命', 'shortdrama');
+    const sFlat = N.titleCatchinessScore('我不赌天骄输，我赌谁替他去死', 'shortdrama');
+    assert(sGood > sFlat + 0.2, `catchiness 区分度不足：good=${sGood} flat=${sFlat}`);
+    const freshDraw = await N.generateNamingCandidates({ genre: 'history', platform: 'fanqie', count: 3, titleStyle: 'shortdrama', skipPool: true });
+    assert(freshDraw.usage !== null && freshDraw.candidates.length >= 1, `skipPool 未跳过旧池现想：${JSON.stringify(freshDraw).slice(0, 200)}`);
+    assert(freshDraw.fromPool === false, `skipPool 现想时 fromPool 应为 false：${freshDraw.fromPool}`);
+    const appSrc = fs.readFileSync(path.join(ROOT, 'web/js/app.js'), 'utf8');
+    assert(/np-theme-fresh/.test(appSrc) && /skipPool/.test(appSrc), 'app.js 缺少跳过旧池现想按钮');
+    assert(/data-np-reject/.test(appSrc) && /namingThemeFeedback/.test(appSrc) && /namingAdopt/.test(appSrc), 'app.js 缺少淘汰/跳过/采纳闭环');
+    const stSrc = fs.readFileSync(path.join(ROOT, 'web/js/views/studio.js'), 'utf8');
+    assert(/st-reroll-title/.test(stSrc) && /namingAdopt/.test(stSrc), 'studio.js 缺少换顺口书名或采纳回流');
+    assert(/lastGlobalPid/.test(stSrc) && /on\('project'/.test(stSrc), 'studio.js 缺少新建/切换项目自动同步上下文');
+
+    // 10) 卡池自进化：一键淘汰移出池并降权、采纳好书名正反馈回流、trimThemePool 自动清洗不顺口旧卡
+    const adoptRes = N.recordAdoptedTitle({
+      title: '贬谪当县令，我靠修路成首辅',
+      premise: '被贬到穷县当县令，他靠修官道收路税一步步杀回中枢成首辅。',
+      genre: 'history', platform: 'fanqie',
+    });
+    assert(adoptRes.ok && adoptRes.catchiness >= 0.75, `采纳好书名评分异常：${JSON.stringify(adoptRes)}`);
+    // 往主题池塞一条不过 titleReadable 的旧卡，验证 trimThemePool 自动清洗
+    store.db.prepare('INSERT INTO naming_themes (id, genre, platform, title_style, status, score, created_at, last_used_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('nt_bad_old', 'xuanhuan', 'fanqie', 'shortdrama', 'fresh', 0.5, new Date().toISOString(), '', JSON.stringify({ id: 'nt_bad_old', title: '我把他的账给的了结着还剩半条命的', theme: '旧卡测试', premise: '测试' }));
+    N.trimThemePool();
+    assert(!store.db.prepare('SELECT id FROM naming_themes WHERE id = ?').get('nt_bad_old'), 'trimThemePool 未自动清洗不顺口旧卡');
+    // 测试 rejectThemeCard 一键移出
+    store.db.prepare('INSERT INTO naming_themes (id, genre, platform, title_style, status, score, created_at, last_used_at, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('nt_reject_1', 'xuanhuan', 'fanqie', 'shortdrama', 'fresh', 0.6, new Date().toISOString(), '', JSON.stringify({ id: 'nt_reject_1', title: '开局当杂役，我靠扫地成圣', theme: '测试淘汰', premise: '测试' }));
+    const rej = N.rejectThemeCard({ id: 'nt_reject_1', remove: true });
+    assert(rej.ok && rej.removed === 1 && !store.db.prepare('SELECT id FROM naming_themes WHERE id = ?').get('nt_reject_1'), `rejectThemeCard 未移出主题卡：${JSON.stringify(rej)}`);
+
+    // 11) mustAvoid 不误伤单字词干 + 扫描多处出现；物证/关系删除支持
+    const pMa = makeProject('mustAvoid 精校');
+    const memMa = store.getMemory(pMa.id);
+    const maNoHit = runChecks({
+      project: pMa,
+      chapter: { n: 1, outline: { mustAvoid: ['不写老周开口', '不写老周当众认错'] } },
+      text: '老周开了门，转身走进当铺后院，始终一言未发。',
+      memory: memMa,
+    });
+    assert(!maNoHit.flags.some((f) => f.type === 'must_avoid'), `单字词干误伤：${JSON.stringify(maNoHit.flags)}`);
+    const maMulti = runChecks({
+      project: pMa,
+      chapter: { n: 1, outline: { mustAvoid: ['不写老周开口'] } },
+      text: `老周站在巷口抽烟。${'雨点打在青石板上，街巷里静悄悄的。'.repeat(12)}过了半晌，老周终于开口说了实话。`,
+      memory: memMa,
+    });
+    assert(maMulti.flags.some((f) => f.type === 'must_avoid'), '人名第二次出现时的 mustAvoid 未命中');
+    assert(/data-del-prop/.test(canonJs) && /data-del-rel/.test(canonJs), 'canon.js 缺少物证/关系删除按钮');
+  } finally { store.saveConfig({ provider: prevP }); }
 });
 
 console.log(`

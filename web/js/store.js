@@ -132,7 +132,10 @@ export async function deleteProject(id) {
   if (S.project?.id === id) {
     const next = S.projects[0];
     if (next) await loadProject(next.id);
-    else { S.project = null; S.chapters = []; S.chapter = null; }
+    else {
+      S.project = null; S.chapters = []; S.chapter = null;
+      S.memory = null; S.jobs = []; S.streaming = null; S.activeJobId = null; S.pending = 0;
+    }
     emit('project');
   }
 }

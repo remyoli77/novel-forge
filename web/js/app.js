@@ -21,6 +21,7 @@ import * as notify from './notify.js';
 import { drawThemes } from './themes.js';
 import { initAppearance } from './appearance.js';
 import { openAppearance } from './appearance-panel.js';
+import { initFx } from './fx.js';
 
 const VIEWS = { concept, intro, outline, write, canon, timeline, materials, eval: evalView, reviewrules, studio, library: libraryView };
 const NO_PROJECT_VIEWS = new Set(['studio', 'library']);
@@ -68,11 +69,14 @@ function moveNavIndicator() {
 let chainTimer = 0;
 let chainDismissed = false;
 async function refreshChain({ immediate = false } = {}) {
-  if (!S.project) return;
+  if (!S.project) { renderChainBar(null); return; }
+  const pid = S.project.id;
   clearTimeout(chainTimer);
   const run = async () => {
+    if (!S.project || S.project.id !== pid) { renderChainBar(null); return; }
     let audit;
-    try { audit = await api.chain(S.project.id); } catch { return; }
+    try { audit = await api.chain(pid); } catch { return; }
+    if (!S.project || S.project.id !== pid) return;
     renderChainBar(audit);
   };
   if (immediate) return run();
@@ -191,13 +195,21 @@ function renderTopbar() {
   }
 }
 
+let lastRenderedView = null;
 function renderView() {
   if (!S.ready) return;
   renderNav();
   renderTopbar();
   const root = $('#view');
+  const viewChanged = lastRenderedView !== S.view;
+  lastRenderedView = S.view;
   const viewClass = { write: 'view write-view', outline: 'view outline-view' }[S.view] || 'view';
   root.className = viewClass;
+  if (viewChanged) {
+    root.classList.remove('view-enter');
+    void root.offsetWidth;
+    root.classList.add('view-enter');
+  }
   if (!S.project && !NO_PROJECT_VIEWS.has(S.view)) {
     root.innerHTML = `<div class="empty" style="margin-top:12vh">
       <div class="e-icon">卷</div><h3>还没有作品</h3>
@@ -452,6 +464,7 @@ function openNewProject() {
       </div>
       <div class="row wrap mt" style="gap:8px;align-items:center">
         <button class="btn primary" type="button" id="np-theme">AI 抽 3 个主题</button>
+        <button class="btn ghost" type="button" id="np-theme-fresh">跳过旧池现想</button>
         <span class="tiny muted">每张卡包含主题句、书名和一句话设定；通常 10–40 秒，超过 100 秒会自动停止等待。</span>
       </div>
     </div>
@@ -467,6 +480,7 @@ function openNewProject() {
         <div class="grid-3" id="np-theme-cards" style="gap:8px"></div>
         <div class="row wrap mt" style="gap:6px">
           <button class="btn tiny" type="button" id="np-theme-more">换一批</button>
+          <button class="btn tiny ghost" type="button" id="np-theme-more-fresh">AI 现想一批</button>
           <button class="btn tiny ghost" type="button" id="np-theme-title">只换书名</button>
           <button class="btn tiny ghost" type="button" id="np-theme-premise">只换设定</button>
           <span class="tiny muted">点候选卡填入；库会记住最近用过的书名/设定，下一批自动避开。</span>
@@ -495,6 +509,7 @@ function openNewProject() {
       const TITLE_STYLE_LABEL = { classic: '古典克制', hybrid: '混合偏短剧', shortdrama: '短剧爆点' };
       let candidates = [];
       let candidateMode = 'full';
+      let selectedCandidateIdx = -1;
       let selectedTheme = '';
       let candidatesStale = false;
       const recentKey = 'novel.naming.recent';
@@ -570,23 +585,51 @@ function openNewProject() {
           const genreId = c.genre || (c.gene?.affinity?.genres || [])[0] || '';
           const genreLabel = GENRE_LABELS[genreId] || (genreId && !/^[a-z]+$/.test(genreId) ? genreId : '');
           return `
-          <button class="card flat" data-np-cand="${i}" type="button"
-            style="text-align:left;padding:10px;border:1px solid ${i === 0 ? 'var(--accent)' : 'var(--line)'};background:transparent;cursor:pointer">
-            <div class="tiny muted">${mode === 'full' ? esc(c.theme || '') : mode === 'title' ? '新书名' : '新设定'}</div>
+          <div class="card flat" data-np-cand="${i}" role="button" tabindex="0"
+            style="text-align:left;padding:10px;border:1px solid ${i === 0 ? 'var(--accent)' : 'var(--line)'};background:transparent;cursor:pointer;position:relative">
+            <div class="row" style="justify-content:space-between;align-items:flex-start;gap:6px">
+              <div class="tiny muted">${mode === 'full' ? esc(c.theme || '') : mode === 'title' ? '新书名' : '新设定'}</div>
+              ${mode === 'full' ? `<button class="btn tiny ghost" type="button" data-np-reject="${i}" title="从卡池删除并降权这类风格" style="padding:1px 6px;font-size:11px;flex-shrink:0">× 不合适</button>` : ''}
+            </div>
             <div style="font-weight:600;margin-top:3px">${esc(c.title || '')}</div>
             ${mode !== 'title' ? `<div class="tiny muted mt">${esc(c.premise || '')}</div>` : ''}
             ${c.reason ? `<div class="tiny muted mt">${esc(String(c.reason).slice(0, 60))}</div>` : ''}
             <div class="row wrap mt" style="gap:4px">${genreLabel ? `<span class="chip tiny" style="border-color:var(--accent);color:var(--accent)">${esc(genreLabel)}</span>` : ''}${(c.tags || []).map((t) => `<span class="chip tiny">${esc(t)}</span>`).join('')}</div>
-          </button>`;
+          </div>`;
         }).join('');
         panel.style.display = '';
         const themes = r.library?.themes || {};
         libEl.textContent = `碎片 ${r.library?.total ?? '—'}/${r.library?.max ?? 500} · 主题池 ${themes.total ?? 0}（未用 ${themes.fresh ?? 0}） · ${r.fallback ? '本地兜底' : (r.fromPool ? '主题池抽取' : '碎片组合')}`;
-        $$('[data-np-cand]', cardsEl).forEach((el) => el.addEventListener('click', () => applyCandidate(Number(el.dataset.npCand))));
+        $$('[data-np-cand]', cardsEl).forEach((el) => el.addEventListener('click', (e) => {
+          if (e.target.closest('[data-np-reject]')) return;
+          applyCandidate(Number(el.dataset.npCand));
+        }));
+        $$('[data-np-reject]', cardsEl).forEach((btn) => btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.npReject);
+          const c = candidates[idx];
+          if (!c) return;
+          btn.disabled = true;
+          try {
+            await api.namingThemeFeedback({
+              action: 'reject',
+              id: c.id || '',
+              seedIds: [...(c.seedIds || []), c.seedId].filter(Boolean),
+            });
+            const cardEl = btn.closest('[data-np-cand]');
+            if (cardEl) cardEl.remove();
+            candidates[idx] = null;
+            toast(`已从卡池淘汰「${c.title || '该候选'}」并降权同类风格`, 'ok');
+          } catch (err) {
+            btn.disabled = false;
+            toast(err.message, 'err');
+          }
+        }));
       };
       const applyCandidate = (idx) => {
         const c = candidates[idx];
         if (!c) return;
+        selectedCandidateIdx = idx;
         if (candidateMode === 'full') {
           titleEl.value = c.title || '';
           premiseEl.value = c.premise || '';
@@ -619,15 +662,17 @@ function openNewProject() {
           setReason({ theme: theme.theme, reason: 'AI 起名失败，已用本地主题兜底' });
         }
       };
-      const drawNaming = async (mode = 'full') => {
+      const drawNaming = async (mode = 'full', { skipPool = false } = {}) => {
         const btn = $('#np-theme', m);
+        const freshBtn = $('#np-theme-fresh', m);
         const oldText = btn.textContent;
         if (candidatesStale && mode !== 'full') return toast('基础设定已变，请先按新设定重抽，再只换书名/设定', 'err');
         if (mode === 'title' && !premiseEl.value.trim()) return toast('先有一句话设定，再只换书名', 'err');
         if (mode === 'premise' && !titleEl.value.trim()) return toast('先有书名，再只换设定', 'err');
         btn.disabled = true;
+        if (freshBtn) freshBtn.disabled = true;
         const startedAt = Date.now();
-        const busyLabel = mode === 'full' ? 'AI 抽题中' : '生成候选中';
+        const busyLabel = skipPool ? 'AI 现想中' : (mode === 'full' ? 'AI 抽题中' : '生成候选中');
         btn.textContent = `${busyLabel}…`;
         const tick = setInterval(() => {
           if (!btn.isConnected) return;
@@ -645,6 +690,7 @@ function openNewProject() {
             titleStyle,
             count: 3,
             mode,
+            skipPool,
             current: {
               theme: selectedTheme || '',
               title: titleEl.value.trim(),
@@ -679,6 +725,7 @@ function openNewProject() {
           clearInterval(tick);
           clearTimeout(abortTimer);
           btn.disabled = false;
+          if (freshBtn) freshBtn.disabled = false;
           btn.textContent = oldText;
         }
       };
@@ -702,8 +749,18 @@ function openNewProject() {
       }));
       povEl.addEventListener('change', markStale);
       platformEl.addEventListener('change', markStale);
+      const demoteSkipped = () => {
+        if (candidateMode !== 'full' || !candidates.length) return;
+        const skipped = candidates.filter((c) => c && c.id);
+        if (!skipped.length) return;
+        const ids = skipped.map((c) => c.id);
+        const seedIds = skipped.flatMap((c) => [...(c.seedIds || []), c.seedId].filter(Boolean));
+        api.namingThemeFeedback({ action: 'skip', ids, seedIds }).catch(() => {});
+      };
       $('#np-theme', m).addEventListener('click', () => drawNaming('full'));
-      $('#np-theme-more', m).addEventListener('click', () => drawNaming('full'));
+      $('#np-theme-fresh', m)?.addEventListener('click', () => { demoteSkipped(); drawNaming('full', { skipPool: true }); });
+      $('#np-theme-more', m).addEventListener('click', () => { demoteSkipped(); drawNaming('full'); });
+      $('#np-theme-more-fresh', m)?.addEventListener('click', () => { demoteSkipped(); drawNaming('full', { skipPool: true }); });
       $('#np-theme-title', m).addEventListener('click', () => drawNaming('title'));
       $('#np-theme-premise', m).addEventListener('click', () => drawNaming('premise'));
       $('#np-stale-regen', m).addEventListener('click', () => drawNaming('full'));
@@ -723,12 +780,19 @@ function openNewProject() {
         }
         rememberRecent({ title, premise });
         try {
+          const pickedCand = selectedCandidateIdx >= 0 ? candidates[selectedCandidateIdx] : null;
           const p = await createProject({
             title, premise, genre, styles: [...stylesSel],
             pov: $('#np-pov', m).value, platform: $('#np-platform', m).value,
             namingStyle: titleStyle,
             lengthPlan: { targetChapters: Number($('#np-chapters', m).value) || 40, wordsPerChapter: 2400, volumes: 4 },
           });
+          // 正反馈闭环：把最终采用（含润色后）的好书名与来源基因反馈给卡池
+          api.namingAdopt({
+            title, premise, genre, platform: $('#np-platform', m).value,
+            themeId: pickedCand?.id || '',
+            seedIds: pickedCand ? [...(pickedCand.seedIds || []), pickedCand.seedId].filter(Boolean) : [],
+          }).catch(() => {});
           closeModal();
           S.n = 1;
           navigate('concept');
@@ -2002,6 +2066,7 @@ async function openConfig() {
         try {
           S.config = await api.saveConfig(patch);
           closeModal();
+          renderTopbar();
           toast('已保存');
         } catch (e) { toast(e.message, 'err'); }
       });
@@ -2217,6 +2282,7 @@ async function openPlatformExport() {
 async function init() {
   // 外观先于一切渲染，避免首屏闪一下默认配色
   initAppearance();
+  initFx();
   $('#brand').addEventListener('click', openLibrary);
   $('#btn-config').addEventListener('click', openConfig);
   $('#btn-appearance')?.addEventListener('click', openAppearance);

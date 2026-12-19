@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import * as progress from '../progress.js';
 import { $, $$, esc, toast, openModal, closeModal, emptyState, confirmDialog } from '../ui.js';
-import { S, refreshProject, navigate, genreLabel, styleLabels, volumesStale } from '../store.js';
+import { S, on, refreshProject, navigate, genreLabel, styleLabels, volumesStale } from '../store.js';
 import { openThemePicker } from '../theme-picker.js';
 
 let directions = [];
@@ -9,6 +9,17 @@ let chosen = null;
 let busy = false;
 let selectedAngles = ['concept', 'emotion', 'subversion'];
 let bibleDirty = false;
+let lastConceptPid = null;
+
+on('project', () => {
+  const pid = S.project?.id || null;
+  if (pid !== lastConceptPid) {
+    lastConceptPid = pid;
+    directions = [];
+    chosen = null;
+    bibleDirty = false;
+  }
+});
 
 const NAME_POOLS = {
   ancient: {

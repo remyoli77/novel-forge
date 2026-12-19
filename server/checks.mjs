@@ -421,22 +421,31 @@ export function runChecks({ project, chapter, text, memory }) {
     const actionWords = ['递票', '递上', '交出', '签字', '签名', '认下', '当众', '出场', '现身', '开口', '承认', '接下', '收下'];
     const hitActions = actionWords.filter((w) => rule.includes(w));
     if (!hitActions.length) continue;
-    // 动作词用“动词词干”匹配：规则写“递票”，正文可能写“把票递上来”；
-    // 只看该条 mustAvoid 点名的动词是否出现在人名附近，避免泛化误报。
-    const stemOf = (w) => w.slice(0, 1);
+    // 动作词匹配：默认整词（避免单字词干把“开门/当铺/出门”误判）；
+    // 对“递票”兼容动宾分离写法（如“把死当票递上来”），并扫描正文中该人名的全部出现位置。
+    const matchAction = (win, w) => (
+      w === '递票' ? (win.includes('递票') || (win.includes('递') && win.includes('票'))) : win.includes(w)
+    );
+    let matched = false;
     for (const name of named) {
-      const idx = text.indexOf(name);
-      if (idx < 0) continue;
-      const win = text.slice(Math.max(0, idx - 40), idx + name.length + 60);
-      const hit = hitActions.find((w) => win.includes(w) || win.includes(stemOf(w)));
-      if (hit) {
-        flags.push({
-          type: 'must_avoid', severity: 'high',
-          detail: `mustAvoid 要求「${rule}」，但正文里「${name}」附近出现了「${hit}」（或同动词）`,
-          evidence: [{ rule, name, action: hit }],
-        });
-        break;
+      let pos = 0;
+      while (pos < text.length) {
+        const idx = text.indexOf(name, pos);
+        if (idx < 0) break;
+        pos = idx + name.length;
+        const win = text.slice(Math.max(0, idx - 40), idx + name.length + 60);
+        const hit = hitActions.find((w) => matchAction(win, w));
+        if (hit) {
+          flags.push({
+            type: 'must_avoid', severity: 'high',
+            detail: `mustAvoid 要求「${rule}」，但正文里「${name}」附近出现了「${hit}」`,
+            evidence: [{ rule, name, action: hit }],
+          });
+          matched = true;
+          break;
+        }
       }
+      if (matched) break;
     }
   }
 

@@ -207,7 +207,7 @@ export function normalizeRulebook(input) {
         notes: String(s.notes || '').trim(),
         type: ['number', 'text'].includes(s.type) ? s.type : '',
         unit: String(s.unit || '').trim(),
-        min: Number.isFinite(Number(s.min)) ? Number(s.min) : null,
+        min: (s.min !== null && s.min !== undefined && s.min !== '' && Number.isFinite(Number(s.min))) ? Number(s.min) : null,
       };
       st.cues = keepCues(st, cueList(s.cues));
       return st;

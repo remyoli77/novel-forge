@@ -1,10 +1,10 @@
 /** 作品库：生成结果落盘目录的列表与阅读器 */
 import { api } from '../api.js';
-import { $, $$, esc, toast, openModal, closeModal, emptyState, fmt, timeAgo } from '../ui.js';
+import { $, $$, esc, toast, openModal, closeModal, confirmDialog, emptyState, fmt, timeAgo } from '../ui.js';
 import { S, genreLabel, startTrial } from '../store.js';
 
 let cached = null;
-let loading = false;
+let inflight = null;
 
 function fmtWords(n) {
   const v = Number(n) || 0;
@@ -25,6 +25,7 @@ function row(w) {
           <button class="btn tiny ghost" data-read="${esc(w.pid)}">阅读</button>
           <button class="btn tiny ghost" data-write="${esc(w.pid)}">重新写入</button>
           <button class="btn tiny ghost" data-folder="${esc(w.pid)}">文件夹</button>
+          <button class="btn tiny danger" data-del="${esc(w.pid)}" data-title="${esc(w.title)}">删除</button>
         </span>
       </div>
       <div class="ci-body muted small">${esc((w.premise || '').slice(0, 120))}</div>
@@ -34,22 +35,27 @@ function row(w) {
 
 export async function loadLibrary({ force = false } = {}) {
   if (cached && !force) return cached;
-  if (loading) return cached;
-  loading = true;
-  try {
-    const data = await api.library();
+  if (inflight) return inflight;
+  inflight = api.library().then((data) => {
     cached = data;
     return data;
-  } finally {
-    loading = false;
-  }
+  }).finally(() => {
+    inflight = null;
+  });
+  return inflight;
 }
 
 export async function render(root) {
-  const data = await loadLibrary({ force: true });
+  let data;
+  try {
+    data = await loadLibrary({ force: true });
+  } catch (e) {
+    if (S.view !== 'library') return;
+    data = { ok: false, root: '', custom: false, works: [], error: e.message || '加载作品库失败' };
+  }
   // 异步加载期间可能已切走页面（例如载入试用示例后跳到写作页），不要把旧页面盖回去
   if (S.view !== 'library') return;
-  const works = data.works || [];
+  const works = data?.works || [];
   root.innerHTML = `
     <div class="section-head">
       <div>
@@ -119,6 +125,22 @@ export async function render(root) {
       await refresh();
     } catch (err) { toast(err.message, 'err'); }
   }));
+  $$('[data-del]', root).forEach((b) => b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const pid = b.dataset.del;
+    const title = b.dataset.title || '这部作品';
+    const ok = await confirmDialog(
+      `从作品库删除《${title}》？`,
+      '只删除作品库目录中已落盘的文件（book.json / book.md / chapters），不会删除墨炉里的项目数据；需要时可随时重新写入。',
+      { danger: true, okText: '删除' },
+    );
+    if (!ok) return;
+    try {
+      await api.libraryDelete(pid);
+      toast(`已从作品库删除《${title}》`, 'ok');
+      await refresh();
+    } catch (err) { toast(err.message, 'err'); }
+  }));
 }
 
 /** 阅读器：章节目录 + 原文（纯文本预排版，复用 .work-text） */
@@ -150,11 +172,12 @@ export async function openWorkReader(pid) {
       <div class="btn-row">
         <button class="btn ghost" id="wr-open">在文件夹中显示</button>
         <a class="btn ghost" href="${api.exportUrl(pid, 'md')}" download>导出 Markdown</a>
+        <button class="btn danger" id="wr-del">删除</button>
         <button class="btn ghost" data-close>关闭</button>
       </div>
     </div>
     <div class="work-reader mt">
-      <div class="work-toc">
+      <div class="work-toc" id="wr-toc">
         ${chapters.map((c) => `<button class="work-toc-item" data-n="${c.n}">第${c.n}章　${esc(c.title)}</button>`).join('')}
       </div>
       <div class="work-text-pane" id="wr-text"></div>
@@ -165,6 +188,25 @@ export async function openWorkReader(pid) {
       $$('#wr-toc [data-n]', m).forEach((b) => b.addEventListener('click', () => paint(Number(b.dataset.n))));
       $('#wr-open', m)?.addEventListener('click', async () => {
         try { await api.libraryOpen(pid); } catch (e) { toast(e.message, 'err'); }
+      });
+      $('#wr-del', m)?.addEventListener('click', async () => {
+        const title = work.title || '这部作品';
+        const ok = await confirmDialog(
+          `从作品库删除《${title}》？`,
+          '只删除作品库目录中已落盘的文件（book.json / book.md / chapters），不会删除墨炉里的项目数据；需要时可随时重新写入。',
+          { danger: true, okText: '删除' },
+        );
+        if (!ok) return;
+        try {
+          await api.libraryDelete(pid);
+          cached = null;
+          closeModal();
+          toast(`已从作品库删除《${title}》`, 'ok');
+          if (S.view === 'library') {
+            const viewEl = $('#view');
+            if (viewEl) await render(viewEl);
+          }
+        } catch (e) { toast(e.message, 'err'); }
       });
       paint(chapters[0]?.n);
     },

@@ -107,7 +107,9 @@ function modelStates(rb = {}) {
     label: s.label || s.key,
     kind: stateKind(s),
     unit: stateUnit(s),
-    min: Number.isFinite(Number(s.min)) ? Number(s.min) : (/寿|年|岁/.test(s.label || '') ? 0 : null),
+    min: (s.min !== null && s.min !== undefined && s.min !== '' && Number.isFinite(Number(s.min)))
+      ? Number(s.min)
+      : (/寿|年|岁/.test(s.label || '') ? 0 : null),
     initialRaw: s.initial || '',
     initial: stateKind(s) === 'number' ? (firstAmount(s.initial || '')?.value ?? 0) : String(s.initial || ''),
     aliases: stateAliases(s),
@@ -698,16 +700,25 @@ export function validateOutlineNarrative(project, chapter, { prior: priorOverrid
       if (hit || !st.unit || !safeUnits.includes(st.unit) || unitCount.get(st.unit) !== 1) continue;
       const unit = st.unit;
       const unitRe = new RegExp(`(?:从)?([${NA_NUM}]+)${unit}(?:剩到|降到|变成|变到|到)([${NA_NUM}]+)${unit}`);
-      const remRe = new RegExp(`(?:还剩|只剩|还有|余下|剩下?)(${NA_NUM}${'{1,6}'})${unit}`);
-      const layers = text.match(unitRe) || text.match(remRe);
-      if (!layers) continue;
-      const before = parseCnNumber(layers[1]);
-      const after = layers[2] ? parseCnNumber(layers[2]) : null;
-      if (before != null && prior?.[st.key] != null && before !== Number(prior[st.key])) {
-        add(where, st.key, `叙事数字「${layers[0]}」与写前账本「${st.label}=${prior[st.key]}」不一致`);
+      const remRe = new RegExp(`(?:还剩|只剩|还有|余下|剩下?)([${NA_NUM}]{1,6})${unit}`);
+      const layers = text.match(unitRe);
+      if (layers) {
+        const before = parseCnNumber(layers[1]);
+        const after = layers[2] ? parseCnNumber(layers[2]) : null;
+        if (before != null && prior?.[st.key] != null && before !== Number(prior[st.key])) {
+          add(where, st.key, `叙事数字「${layers[0]}」与写前账本「${st.label}=${prior[st.key]}」不一致`);
+        }
+        if (after != null && next?.[st.key] != null && after !== Number(next[st.key])) {
+          add(where, st.key, `叙事数字「${layers[0]}」与写后账本「${st.label}=${next[st.key]}」不一致`);
+        }
+        continue;
       }
-      if (after != null && next?.[st.key] != null && after !== Number(next[st.key])) {
-        add(where, st.key, `叙事数字「${layers[0]}」与写后账本「${st.label}=${next[st.key]}」不一致`);
+      const rem = text.match(remRe);
+      if (rem) {
+        const after = parseCnNumber(rem[1]);
+        if (after != null && next?.[st.key] != null && after !== Number(next[st.key])) {
+          add(where, st.key, `叙事数字「${rem[0]}」与写后账本「${st.label}=${next[st.key]}」不一致`);
+        }
       }
     }
   }

@@ -17,7 +17,7 @@ import { stylePromptBlock, antiAiBlock, analyzeText, compareStyle, findAiParagra
 
 /* ---------------- 通用 ---------------- */
 
-function account(project, result) {
+export function account(project, result) {
   project.stats = project.stats || { words: 0, cost: 0, calls: 0 };
   project.stats.calls = (project.stats.calls || 0) + 1;
   project.stats.cost = Math.round(((project.stats.cost || 0) + (result.cost || 0)) * 1e6) / 1e6;
@@ -1057,6 +1057,7 @@ export async function regenerateOutlineForRuleConflict(project, n, { maxAttempts
     return [
       ...validateOutlineRules(project, ch).issues,
       ...validateOutlineRuleMath(project, ch, { memory }).issues,
+      ...validateOutlineContinuity(project, ch, { memory }).issues,
     ].filter((x) => x.level === 'error');
   };
   let issues = collectIssues();
@@ -1102,6 +1103,7 @@ ${JSON.stringify(original, null, 2).slice(0, 9000)}
 - 如果冲突来自例外分支的「减半/加倍/免除」这类数值（effects 没定义）：把相关 stateDelta 改成 0，reason 写「例外数值未在规则卡定义，待作者确认」，并在 openQuestions 记一条；不要自造 0.5/1.5 这类小数。
 - 如果操作成功、但例外只影响其中一项或几项数值：其它项按 effects 照记，被例外影响的项写 0 + openQuestions 说明。
 - 如果问题来自对账本的误读（把 initial 当累计、把 ruleOps.state 当 stateDelta、或引用 ruleAudit/日志）：不要为它改剧情；把 ruleOps.state 改成与 effects 一致的数值，并在 stateDelta.reason 里写清与写前账本的关系（如「已含于初始值 7」「已在前文发生」）。
+- 如果冲突来自物证状态或连续性（例如物件在前章已锁起/遗失/被夺/损毁，本章却直接使用）：在对应 beat 里补写合法取回/解锁/归还过程，或改用其他在手物件/线索，不能凭空直接使用不可用物证。
 - 如果剧情动作本身违反公理，改成本章能合法成立的动作，保留转折、冲突与钩子；
 ${bookHints}
 - 不得新增规则卡里没有的操作，不得让代价凭空消失，不得把累计状态直接重置为初值；
@@ -1425,11 +1427,134 @@ ${attempt > 1 ? '- 这是第 2 次修复：上一轮仍有问题，说明只改�
   }
   const ch = getChapter(project.id, n);
   ch.outline = original;
+  // 恢复原大纲时保留本次失败的 logicAudit，让大纲页能直接标红显示未解决的逻辑硬伤
+  if (ch.outline && lastIssues.length) {
+    ch.outline.logicAudit = {
+      ok: false, issues: lastIssues, at: nowISO(), source: '大纲逻辑修复未通过',
+    };
+  }
   ch.title = originalTitle || ch.title;
   saveChapter(project.id, ch);
   const meta = project.chapters.find((c) => c.n === n);
   if (meta) meta.title = originalMetaTitle || meta.title;
   return { fixed: false, attempts, outline: original, issues: lastIssues, usage, cost };
+}
+
+/** 单章大纲综合修复：依次检查并修复规则账本/连续性 → 叙事数字 → 逻辑硬伤。
+ * 供 pipeline step 与 assistant 共用，避免诊断报逻辑硬伤却只跑规则重建。 */
+export async function repairOutlineComprehensive(project, n, { memory = null, progress = () => {}, errText = '', forceRuleRebuild = false } = {}) {
+  const projectId = project.id;
+  const mem = memory || getMemory(projectId);
+  let ch = getChapter(projectId, n);
+  if (!ch?.outline) return { attempted: 0, repaired: 0, failed: 1, ok: false, notes: [`第${n}章还没有大纲`], lastResult: null, usage: { prompt: 0, completion: 0 }, cost: 0 };
+
+  let attempted = 0;
+  let repaired = 0;
+  let failed = 0;
+  const notes = [];
+  let lastResult = null;
+  let usage = { prompt: 0, completion: 0 };
+  let cost = 0;
+
+  const ruleErrs = [
+    ...(validateOutlineRules(project, ch).issues || []),
+    ...(validateOutlineRuleMath(project, ch, { memory: mem }).issues || []),
+    ...(validateOutlineContinuity(project, ch, { memory: mem }).issues || []),
+  ].filter((x) => x.level === 'error');
+  if (ruleErrs.length) {
+    attempted += 1;
+    progress(`重建第${n}章大纲`, '按规则账本与连续性修正操作与状态变化（最多尝试 3 次）');
+    try {
+      const r = await regenerateOutlineForRuleConflict(project, n, { maxAttempts: 3 });
+      saveProject(project);
+      lastResult = r;
+      usage = addUsage(usage, r.usage);
+      cost += r.cost || 0;
+      if (r.fixed) {
+        repaired += 1;
+        notes.push(`第${n}章大纲已按规则账本重建并通过校验`);
+      } else {
+        failed += 1;
+        notes.push(`第${n}章大纲重建 ${r.attempts} 次仍未通过：${formatRuleIssues(r.issues || []).slice(0, 160)}`);
+      }
+    } catch (e) {
+      failed += 1;
+      notes.push(`第${n}章大纲重建失败：${e.message}`);
+    }
+  }
+
+  ch = getChapter(projectId, n);
+  const narrErrs = (validateOutlineNarrative(project, ch).issues || []).filter((x) => x.level === 'error');
+  if (narrErrs.length) {
+    attempted += 1;
+    progress(`校正第${n}章大纲叙事数字`, '让大纲里的数字与写前账本一致');
+    try {
+      const r = await repairOutlineNarrative(project, n, { maxAttempts: 2 });
+      saveProject(project);
+      lastResult = r;
+      usage = addUsage(usage, r.usage);
+      cost += r.cost || 0;
+      if (r.fixed) {
+        repaired += 1;
+        notes.push(`第${n}章大纲叙事数字已校正`);
+      } else {
+        failed += 1;
+        notes.push(`第${n}章大纲叙事数字 ${r.attempts} 次仍未校正`);
+      }
+    } catch (e) {
+      failed += 1;
+      notes.push(`第${n}章大纲叙事数字校正失败：${e.message}`);
+    }
+  }
+
+  ch = getChapter(projectId, n);
+  const logicAll = ch?.outline?.logicAudit?.issues || [];
+  const logicHigh = logicAll.filter((x) => x.severity === 'high');
+  if (logicHigh.length || /逻辑审校|逻辑硬伤/.test(String(errText || ''))) {
+    attempted += 1;
+    progress(`修复第${n}章大纲逻辑硬伤`, '按审校问题重写冲突片段并复核');
+    try {
+      const r = await repairOutlineLogic(project, n, { issues: logicHigh.length ? logicHigh : logicAll, maxAttempts: 2 });
+      saveProject(project);
+      lastResult = r;
+      usage = addUsage(usage, r.usage);
+      cost += r.cost || 0;
+      if (r.fixed) {
+        repaired += 1;
+        notes.push(`第${n}章大纲逻辑硬伤已修复`);
+      } else {
+        failed += 1;
+        notes.push(`第${n}章大纲逻辑修复 ${r.attempts} 次仍未通过`);
+      }
+    } catch (e) {
+      failed += 1;
+      notes.push(`第${n}章大纲逻辑修复失败：${e.message}`);
+    }
+  }
+
+  if (attempted === 0 && forceRuleRebuild) {
+    attempted += 1;
+    progress(`重建第${n}章大纲`, '按规则账本重新校验并优化大纲（最多尝试 3 次）');
+    try {
+      const r = await regenerateOutlineForRuleConflict(project, n, { maxAttempts: 3 });
+      saveProject(project);
+      lastResult = r;
+      usage = addUsage(usage, r.usage);
+      cost += r.cost || 0;
+      if (r.fixed) {
+        repaired += 1;
+        notes.push(`第${n}章大纲已按规则账本重建并通过校验（${r.attempts} 次尝试）`);
+      } else {
+        failed += 1;
+        notes.push(`第${n}章大纲重建 ${r.attempts} 次仍未通过：${formatRuleIssues(r.issues || []).slice(0, 260)}`);
+      }
+    } catch (e) {
+      failed += 1;
+      notes.push(`第${n}章大纲重建失败：${e.message}`);
+    }
+  }
+
+  return { attempted, repaired, failed, ok: failed === 0 && (repaired > 0 || attempted === 0), notes, lastResult, usage, cost };
 }
 
 /** 把预取的大纲落到当前 project 对象；标题查重与 ruleAudit 仍走 applyOutline */
@@ -1805,10 +1930,10 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
             compressNote = `已压缩到 ${cw} 字`;
             break;
           }
-          // 字数达标但账本/契约被压坏：把这一版当底稿，第二轮带着警告再压一次
+          // 字数达标但账本/契约被压坏：保持原稿 text 作为底稿重试（避免拿缺数字坏稿重压或因 baseWords<=hi 直接 break）
           if (attempt === 1) {
-            base = compressed;
-            guardHint = '注意：上一版压缩把账本/关键数字写丢了。这一轮必须原样保留所有含数字、状态名、物证、金额、笔数的句子，删描写而不是删事实。';
+            base = text;
+            guardHint = '注意：上一版压缩把账本/关键数字写丢了。这一轮必须从原稿重新压缩，原样保留所有含数字、状态名、物证、金额、笔数的句子，删描写而不是删事实。';
             compressAudit[compressAudit.length - 1].guardFailed = true;
             continue;
           }
@@ -2019,7 +2144,7 @@ export async function continueChapter(project, n, { onDelta, signal, targetWords
 
 /* ---------------- 6. 审校 ---------------- */
 
-export async function reviewSnapshot(project, chapter, { previousIssues = [], repairSummary = '' } = {}) {
+export async function reviewSnapshot(project, chapter, { previousIssues = [], repairSummary = '', signal } = {}) {
   const memory = getMemory(project.id);
   if (!chapter?.text) throw new Error('本章还没有正文');
   const tpl = composeTemplate(project);
@@ -2072,14 +2197,14 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
     chatJSON({
       messages: P.reviewMessages(shared),
       role: 'critic', task: 'review', ctx: { project, chapter, extra: {} }, temperature: 0.3,
-      maxTokens: reviewMaxTokens,
+      maxTokens: reviewMaxTokens, signal,
     }),
   ];
   if (config.dualReview !== false) {
     tasks.push(chatJSON({
       messages: P.adversaryMessages(shared),
       role: 'adversary', task: 'adversary', ctx: { project, chapter, extra: {} }, temperature: 0.4,
-      maxTokens: reviewMaxTokens,
+      maxTokens: reviewMaxTokens, signal,
     }));
   }
 
@@ -2113,6 +2238,7 @@ export async function reviewSnapshot(project, chapter, { previousIssues = [], re
           ctx: { project, chapter, extra: { disputedDims: disagreement.askDims } },
           temperature: 0.2,
           maxTokens: Math.max(3000, Number(config.maxTokens) || 0),
+          signal,
         });
         account(project, res);
         third = res.data;
@@ -2351,6 +2477,8 @@ export async function autoLoopChapter(project, n, {
   maxRounds = 3,
   maxCost = 0,
   onRound = null,
+  signal = null,
+  checkGate = null,
 } = {}) {
   const settings = project.settings || {};
   const roundsLimit = Math.max(1, Math.min(5, Number(maxRounds) || Number(settings.autoLoopRounds) || 3));
@@ -2363,6 +2491,8 @@ export async function autoLoopChapter(project, n, {
   let lastFlags = [];
   let verdict = null;
   let stopReason = '';
+  let cachedReview = null;
+  let polishStalled = false;
   // 最好版本：分数高、high 少、阻断少、字数不离谱
   let best = null;
   const badness = (v) => (v.highCount || 0) + (v.blocking?.length || 0) * 2;
@@ -2372,7 +2502,7 @@ export async function autoLoopChapter(project, n, {
     return {
       round,
       score: typeof review?.composite === 'number' ? review.composite : null,
-      highCount: (review?.issues || []).filter((x) => x.severity === 'high').length,
+      highCount: (review?.issues || []).filter((x) => x.severity === 'high' && x.quoteVerified !== false).length,
       blocking: review?.ruleAudit?.failed?.filter((x) => x.blocking).map((x) => x.id) || [],
       words: ch.wordCount || countWords(ch.text),
       text: ch.text,
@@ -2394,26 +2524,34 @@ export async function autoLoopChapter(project, n, {
   };
 
   for (let round = 1; round <= roundsLimit; round++) {
+    checkGate?.();
     const chapter = getChapter(project.id, n);
     if (!chapter?.text?.trim()) throw new Error('本章还没有正文，无法进入自动闭环');
     let reviewed;
-    try {
-      reviewed = await reviewChapter(project, n);
-    } catch (e) {
-      // 复审调用失败（网络/超时）时，如果章节上已有"就是针对当前这版正文"的审校结果，
-      // 直接复用，不要因为一次网络抖动把整章判成 unknown（真实跑测踩过 fetch failed）。
-      const c = getChapter(project.id, n);
-      const curAt = c?.versions?.[(c?.currentVersion || 1) - 1]?.at || '';
-      const reAt = c?.review?.at || '';
-      const reusable = c?.review && typeof c.review.composite === 'number'
-        && (!curAt || !reAt || reAt >= curAt);
-      if (reusable) {
-        reviewed = { review: c.review, flags: c.flags || [], usage: null, cost: 0 };
-      } else {
-        return {
-          ok: false, verdict: 'unknown', rounds: round, stopReason: `审校失败：${e.message}`,
-          error: e.message, history, cost: totalCost, usage: totalUsage,
-        };
+    if (cachedReview) {
+      // 上一轮 repairFromReview 已对当前文本做过完整复审，直接复用，避免重复调用双审浪费时间与费用
+      reviewed = cachedReview;
+      cachedReview = null;
+    } else {
+      try {
+        reviewed = await reviewChapter(project, n, { signal });
+      } catch (e) {
+        if (e.name === 'AbortError' || e.message === 'aborted') throw e;
+        // 复审调用失败（网络/超时）时，如果章节上已有"就是针对当前这版正文"的审校结果，
+        // 直接复用，不要因为一次网络抖动把整章判成 unknown（真实跑测踩过 fetch failed）。
+        const c = getChapter(project.id, n);
+        const curAt = c?.versions?.[(c?.currentVersion || 1) - 1]?.at || '';
+        const reAt = c?.review?.at || '';
+        const reusable = c?.review && typeof c.review.composite === 'number'
+          && (!curAt || !reAt || reAt >= curAt);
+        if (reusable) {
+          reviewed = { review: c.review, flags: c.flags || [], usage: null, cost: 0 };
+        } else {
+          return {
+            ok: false, verdict: 'unknown', rounds: round, stopReason: `审校失败：${e.message}`,
+            error: e.message, history, cost: totalCost, usage: totalUsage,
+          };
+        }
       }
     }
     lastReview = reviewed.review;
@@ -2422,6 +2560,16 @@ export async function autoLoopChapter(project, n, {
     totalUsage = addUsage(totalUsage, reviewed.usage || { prompt: 0, completion: 0 });
 
     verdict = decideVerdict({ review: lastReview, flags: lastFlags, settings, rounds: round });
+    if (polishStalled && verdict.verdict === 'polish') {
+      const hasRewritten = history.some((h) => h.verdict === 'rewrite');
+      if (!hasRewritten && round < roundsLimit && !(costLimit > 0 && totalCost >= costLimit)) {
+        verdict = {
+          ...verdict,
+          verdict: 'rewrite',
+          reasons: [...(verdict.reasons || []), '上轮定点修复未生效，升级为整章重写一次'],
+        };
+      }
+    }
     const snap = snapshot(round, lastReview, lastFlags);
     if (snap && better(snap, best)) best = snap;
     history.push({
@@ -2439,18 +2587,33 @@ export async function autoLoopChapter(project, n, {
       stopReason = '规则与综合分通过';
       break;
     }
+    if (polishStalled && verdict.verdict === 'polish') {
+      stopReason = '定点修复未带来有效改动，已停止空转';
+      break;
+    }
+    polishStalled = false;
 
     const stop = shouldStopLoop({ history, maxRounds: roundsLimit, cost: totalCost, maxCost: costLimit });
-    if (stop.stop) { stopReason = stop.reason; break; }
+    // 若上一轮是定点修（polish）未降级、本轮刚升级为整章重写（rewrite）且尚未达到轮次/成本上限，放行一次重写机会
+    const escalatedToRewrite = verdict.verdict === 'rewrite'
+      && history.length >= 2
+      && history[history.length - 2]?.verdict === 'polish'
+      && !history.slice(0, -1).some((h) => h.verdict === 'rewrite')
+      && round < roundsLimit
+      && !(costLimit > 0 && totalCost >= costLimit);
+    if (stop.stop && !escalatedToRewrite) { stopReason = stop.reason; break; }
 
+    checkGate?.();
     try {
       if (verdict.verdict === 'rewrite') {
         const r = await rewriteChapterFromScratch(project, n, {
           issues: lastReview?.issues || [],
           withOutline: settings.autoLoopRewriteOutline !== false,
+          signal,
         });
         totalCost += r.cost || 0;
         totalUsage = addUsage(totalUsage, r.usage || { prompt: 0, completion: 0 });
+        cachedReview = null;
         // 重写出的大纲没过校验、被退回原大纲：记进历史，别让用户以为大纲也换了
         if (r.outlineOutcome?.kept) {
           const last = history[history.length - 1];
@@ -2462,8 +2625,13 @@ export async function autoLoopChapter(project, n, {
         totalCost += r.cost || 0;
         totalUsage = addUsage(totalUsage, r.usage || { prompt: 0, completion: 0 });
         lastReview = r.review || lastReview;
+        if (r.reverted || r.effectiveApplied === 0) polishStalled = true;
+        if (r.review && !r.reviewError) {
+          cachedReview = { review: r.review, flags: r.flags || [], usage: null, cost: 0 };
+        }
       }
     } catch (e) {
+      if (e.name === 'AbortError' || e.message === 'aborted') throw e;
       stopReason = `第 ${round} 轮${verdictLabel(verdict.verdict)}失败：${e.message}`;
       break;
     }
@@ -2477,11 +2645,11 @@ export async function autoLoopChapter(project, n, {
   if (best && finalCh?.text && best.text !== finalCh.text) {
     const finalSnap = {
       score: finalCh.review?.composite ?? null,
-      highCount: (finalCh.review?.issues || []).filter((x) => x.severity === 'high').length,
+      highCount: (finalCh.review?.issues || []).filter((x) => x.severity === 'high' && x.quoteVerified !== false).length,
       blocking: finalCh.review?.ruleAudit?.failed?.filter((x) => x.blocking).map((x) => x.id) || [],
       words: finalCh.wordCount || countWords(finalCh.text),
     };
-    const finalAccepted = finalCh.review?.verdict === 'accept';
+    const finalAccepted = verdict?.verdict === 'accept';
     if (!finalAccepted && better(best, finalSnap)) {
       // 保留现有版本链，把最好版本的正文作为新版本追加进来（source=rollback），
       // 这样 both「差的重写稿」和「回滚后的好稿」都在历史里可查。
@@ -2571,10 +2739,21 @@ function applyRepairPayload(text, data) {
     const quote = String(item?.quote || '').trim();
     const replacement = String(item?.replacement || '').trim();
     if (!quote || !replacement) { skipped.push('空 quote/replacement'); continue; }
-    const first = out.indexOf(quote);
-    if (first < 0) { skipped.push(`找不到：${quote.slice(0, 24)}`); continue; }
-    if (out.indexOf(quote, first + quote.length) >= 0) { skipped.push(`不唯一：${quote.slice(0, 24)}`); continue; }
-    out = out.slice(0, first) + replacement + out.slice(first + quote.length);
+    let first = out.indexOf(quote);
+    let matchLen = quote.length;
+    if (first >= 0) {
+      if (out.indexOf(quote, first + matchLen) >= 0) { skipped.push(`不唯一：${quote.slice(0, 24)}`); continue; }
+    } else {
+      // 引号/省略号样式容错：复用 verifyQuote 定位（仍要求唯一命中，不猜）
+      const v = verifyQuote(out, quote);
+      if (!v.verified || !v.unique || typeof v.offset !== 'number' || !v.match) {
+        skipped.push(`找不到：${quote.slice(0, 24)}`);
+        continue;
+      }
+      first = v.offset;
+      matchLen = v.match.length;
+    }
+    out = out.slice(0, first) + replacement + out.slice(first + matchLen);
     applied.push({ quote, replacement, note: String(item?.note || '') });
   }
   // inserts：锚点后补一小段，解决“缺失/没落地”类问题（如信用变化没写出来）
@@ -2582,10 +2761,20 @@ function applyRepairPayload(text, data) {
     const anchor = String(item?.after || '').trim();
     const insertText = String(item?.text || '').trim();
     if (!anchor || !insertText) { skipped.push('空 insert'); continue; }
-    const first = out.indexOf(anchor);
-    if (first < 0) { skipped.push(`找不到锚点：${anchor.slice(0, 24)}`); continue; }
-    if (out.indexOf(anchor, first + anchor.length) >= 0) { skipped.push(`锚点不唯一：${anchor.slice(0, 24)}`); continue; }
-    out = out.slice(0, first + anchor.length) + '\n\n' + insertText + out.slice(first + anchor.length);
+    let first = out.indexOf(anchor);
+    let matchLen = anchor.length;
+    if (first >= 0) {
+      if (out.indexOf(anchor, first + matchLen) >= 0) { skipped.push(`锚点不唯一：${anchor.slice(0, 24)}`); continue; }
+    } else {
+      const v = verifyQuote(out, anchor);
+      if (!v.verified || !v.unique || typeof v.offset !== 'number' || !v.match) {
+        skipped.push(`找不到锚点：${anchor.slice(0, 24)}`);
+        continue;
+      }
+      first = v.offset;
+      matchLen = v.match.length;
+    }
+    out = out.slice(0, first + matchLen) + '\n\n' + insertText + out.slice(first + matchLen);
     applied.push({ insert: true, quote: anchor, replacement: insertText, note: String(item?.note || '') });
   }
   // 修复插入有时会带进「留问：…」这类大纲脚手架，落库前统一删行
@@ -2633,6 +2822,7 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
   const review = chapter.review;
   const limit = Math.max(1, Math.min(30, Number(maxIssues) || 30));
   const candidates = (review?.issues || [])
+    .filter((it) => it && it.status !== 'fixed')
     .map((it) => {
       const v = verifyQuote(chapter.text, it?.quote);
       return {
@@ -2645,11 +2835,21 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
       };
     })
     .filter((it) => it.quoteVerified && ['high', 'medium'].includes(it.severity));
-  const unique = candidates.filter((it) => it.quoteUnique);
-  const issues = (unique.length ? unique : candidates).slice(0, limit);
-  // 确定性检查里的“缺失型”问题（信用没落地、mustRegex 没命中、事实冲突等）没有引文，用 inserts 补写
+  // 严格按高危优先排序（high > medium，同级唯一引文优先、blocking 优先），防止 maxIssues 截断时被 medium 挤掉 high
+  const sevRank = (s) => (s === 'high' ? 0 : s === 'medium' ? 1 : 2);
+  candidates.sort((a, b) => (
+    sevRank(a.severity) - sevRank(b.severity)
+    || Number(b.quoteUnique) - Number(a.quoteUnique)
+    || Number(!!b.blocking) - Number(!!a.blocking)
+  ));
+  // 保留全部高危问题（即使含非唯一引文），不被唯一 medium 挤掉
+  const highPool = candidates.filter((it) => it.severity === 'high');
+  const medUnique = candidates.filter((it) => it.severity !== 'high' && it.quoteUnique);
+  const medPool = medUnique.length ? medUnique : candidates.filter((it) => it.severity !== 'high');
+  const issues = [...highPool, ...medPool].slice(0, limit);
+  // 确定性检查里的“缺失/冲突型”问题没有引文，用 inserts/replacements 补修（与 verdict.mjs 保持同步）
   const fixableFlags = (chapter.flags || [])
-    .filter((f) => ['state_not_shown', 'state_number_missing', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'must_avoid', 'scaffold_leak'].includes(f.type))
+    .filter((f) => ['state_not_shown', 'state_number_missing', 'must_regex', 'fact', 'promise', 'beat', 'banned', 'must_avoid', 'scaffold_leak', 'narrative', 'rule'].includes(f.type))
     .slice(0, 20);
   if (!issues.length && !fixableFlags.length) {
     throw new Error('没有可定点修复的问题（审校引文均未通过逐字核验，也没有可补写的确定性告警）');
@@ -2713,6 +2913,8 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
           issues: batchIssues,
           flags: batchFlags,
           bibleBlock: truncate(bibleBlock(project), 2000),
+          outlineBlock: truncate(outlineBlock(chapter, project), 2400),
+          knowledgeBlock: truncate(knowledgeBoundaryBlock(project, memory, n), 2000),
           characterBlock: charBlock,
           factBlock,
           templateBlock: tpl.block,
@@ -2820,8 +3022,8 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
   const hasStatuses = reviewIssues.length > 0;
   const remainingIssues = reviewIssues.filter((it) => it.status === 'remaining');
   const newIssues = reviewIssues.filter((it) => it.status !== 'remaining');
-  const highBefore = (review?.issues || []).filter((it) => it.severity === 'high').length;
-  const highAfter = reviewIssues.filter((it) => it.severity === 'high').length;
+  const highBefore = (review?.issues || []).filter((it) => it.severity === 'high' && it.quoteVerified !== false).length;
+  const highAfter = reviewIssues.filter((it) => it.severity === 'high' && it.quoteVerified !== false).length;
   const flagBefore = (originalFlags || []).length;
   const flagsResolved = Math.max(0, flagBefore - afterFlags.length);
   const quoteGone = issues.filter((it) => it.quote && !chapter.text.includes(it.quote)).length;
@@ -2866,8 +3068,9 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
       batches: batchAudit,
       reviewError,
     };
-    chapter.review = rr.review;
-    saveChapter(project.id, chapter);
+    const latestCh = getChapter(project.id, n) || chapter;
+    latestCh.review = rr.review;
+    saveChapter(project.id, latestCh);
     saveProject(project);
   }
   return {
@@ -2881,12 +3084,14 @@ export async function repairFromReview(project, n, { maxIssues = 30, batchSize }
     flagBefore,
     flagAfter: afterFlags.length,
     applied,
+    effectiveApplied: reverted ? 0 : applied.length,
     skipped,
     plan: plan.length,
     batches: batchAudit,
     reviewError,
     version: reverted ? originalVersion : v,
     review: reverted ? originalReview : (rr?.review || null),
+    flags: reverted ? (originalFlags || []) : afterFlags,
     usage: addUsage(usage, rr?.usage || { prompt: 0, completion: 0 }),
     cost: cost + (rr?.cost || 0),
   };

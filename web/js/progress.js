@@ -96,8 +96,10 @@ function scheduleShow() {
 
 export function begin(label, { detail = '', jobId = null, onCancel = null, percent = null } = {}) {
   const id = ++seq;
-  items.set(id, { id, label, detail, jobId, onCancel, percent, startedAt: Date.now(), visible: false });
-  scheduleShow();
+  const immediate = !!tickTimer;
+  items.set(id, { id, label, detail, jobId, onCancel, percent, startedAt: Date.now(), visible: immediate });
+  if (immediate) render();
+  else scheduleShow();
   return {
     id,
     update(patch = {}) { update(id, patch); },

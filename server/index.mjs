@@ -13,7 +13,7 @@ import {
   listRankings, saveRanking, deleteRanking,
 } from './store.mjs';
 import { synthesizeThemeSeeds } from './themePool.mjs';
-import { generateNamingCandidates, extractTrendGenes, namingStats, listNamingItems, searchNamingCards, feedbackNaming } from './naming.mjs';
+import { generateNamingCandidates, extractTrendGenes, namingStats, listNamingItems, searchNamingCards, feedbackNaming, rejectThemeCard, recordAdoptedTitle } from './naming.mjs';
 import { buildCoverSvg, COVER_PALETTES } from './cover.mjs';
 import { parseRanking, summarizeRanking } from './ranking.mjs';
 import { TECHNIQUES, TECHNIQUE_TYPES } from './techniques.mjs';
@@ -239,6 +239,7 @@ async function handle(req, res, url) {
       current: input.current || {},
       recent: Array.isArray(input.recent) ? input.recent : [],
       titleStyle: input.titleStyle || input.namingStyle || 'hybrid',
+      skipPool: !!input.skipPool,
     });
     return ok(res, r);
   }
@@ -256,6 +257,28 @@ async function handle(req, res, url) {
   if (a === 'naming' && b === 'feedback' && method === 'POST') {
     const input = await body(req);
     return ok(res, feedbackNaming(input));
+  }
+
+  if (a === 'naming' && b === 'theme-feedback' && method === 'POST') {
+    const input = await body(req);
+    return ok(res, rejectThemeCard({
+      id: input.id,
+      ids: input.ids,
+      seedIds: input.seedIds,
+      remove: input.action !== 'skip',
+    }));
+  }
+
+  if (a === 'naming' && b === 'adopt' && method === 'POST') {
+    const input = await body(req);
+    return ok(res, recordAdoptedTitle({
+      title: input.title,
+      premise: input.premise,
+      genre: input.genre,
+      platform: input.platform,
+      seedIds: input.seedIds,
+      themeId: input.themeId,
+    }));
   }
 
   if (a === 'naming' && b === 'search' && method === 'GET') {
@@ -414,7 +437,19 @@ async function handle(req, res, url) {
   }
   if (a === 'system' && b === 'backup' && method === 'POST') {
     const input = await body(req);
-    const file = input.file || path.join(DATA_BACKUP, `novel-forge-${Date.now()}.db`);
+    let file = path.join(DATA_BACKUP, `novel-forge-${Date.now()}.db`);
+    if (input.file) {
+      const name = path.basename(String(input.file).trim());
+      if (!name || name === '.' || name === '..' || !/^[A-Za-z0-9._-]{1,120}$/.test(name)) {
+        return fail(res, 400, '备份文件名不合法（仅允许文件名，禁止路径穿越）');
+      }
+      const target = path.resolve(DATA_BACKUP, name);
+      const rel = path.relative(path.resolve(DATA_BACKUP), target);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return fail(res, 400, '备份路径越界');
+      }
+      file = target;
+    }
     return ok(res, backupTo(file));
   }
 
@@ -675,20 +710,25 @@ async function handle(req, res, url) {
         ? Assistant.assistantActionTurn({ projectId: pid, action: input.action, runner, onEvent })
         : Assistant.assistantTurn({ projectId: pid, messages: input.messages, runner, onEvent });
       if (input.stream) {
-        // NDJSON 流：先推 plan / progress（让对话里能看到处理中与当前阶段），最后推 result
+        // NDJSON 流：先推 plan / progress（让对话里能看到处理中与当前阶段），定期发 ping 保活，最后推 result
         res.writeHead(200, {
           'Content-Type': 'application/x-ndjson; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Accel-Buffering': 'no',
         });
-        const sendEvent = (obj) => { try { res.write(`${JSON.stringify({ ok: true, ...obj })}\n`); } catch {} };
+        let closed = false;
+        const sendEvent = (obj) => { if (closed) return; try { res.write(`${JSON.stringify({ ok: true, ...obj })}\n`); } catch {} };
+        const hb = setInterval(() => sendEvent({ type: 'ping', ts: Date.now() }), 15000);
+        req.on('close', () => { closed = true; clearInterval(hb); });
         try {
           const r = await execute(sendEvent);
           sendEvent({ type: 'result', ...r });
         } catch (e) {
           sendEvent({ type: 'error', ok: false, error: e.message || String(e), status: e.status || 500 });
+        } finally {
+          clearInterval(hb);
         }
-        res.end();
+        if (!closed) res.end();
         return;
       }
       const r = await execute(null);
@@ -705,6 +745,7 @@ async function handle(req, res, url) {
     if (b === 'open-root' && method === 'POST') return ok(res, Library.openRootFolder());
     if (b && method === 'POST' && c === 'write') return ok(res, Library.writeWork(b));
     if (b && method === 'GET' && !c) return ok(res, Library.readWork(b));
+    if (b && method === 'DELETE' && !c) return ok(res, Library.deleteWork(b));
     if (b && method === 'POST' && c === 'open') return ok(res, Library.openWorkFolder(b));
   }
 
@@ -771,6 +812,7 @@ async function handle(req, res, url) {
         return ok(res, { project: { ...p, bibleStale: bibleSettingsStale(p) }, rename });
       }
       if (method === 'DELETE') {
+        await runner.cancelProject(id);
         deleteProject(id);
         return ok(res, { deleted: true });
       }
@@ -1377,7 +1419,7 @@ async function handle(req, res, url) {
       if (method === 'POST') {
         const input = await body(req);
         const { action, kind, item, id: itemId } = input;
-        const listKey = { character: 'characters', canon: 'canon', location: 'locations', foreshadow: 'foreshadows', promise: 'promises', timeline: 'timeline', fact: 'facts' }[kind];
+        const listKey = { character: 'characters', canon: 'canon', location: 'locations', foreshadow: 'foreshadows', promise: 'promises', timeline: 'timeline', fact: 'facts', prop: 'props', relation: 'relations' }[kind];
         if (!listKey) return fail(res, 400, '未知记忆类型');
         mem[listKey] = mem[listKey] || [];
         if (action === 'add') {
@@ -1389,7 +1431,12 @@ async function handle(req, res, url) {
           if (idx < 0) return fail(res, 404, '条目不存在');
           mem[listKey][idx] = { ...mem[listKey][idx], ...item };
         } else if (action === 'delete') {
-          mem[listKey] = mem[listKey].filter((x) => x.id !== itemId);
+          mem[listKey] = mem[listKey].filter((x) => {
+            if (x.id != null) return x.id !== itemId;
+            if (kind === 'prop') return x.name !== itemId;
+            if (kind === 'relation') return `${x.from || ''}->${x.to || ''}:${x.chapter || ''}` !== itemId;
+            return true;
+          });
         } else if (action === 'pay') {
           const f = (mem.foreshadows || []).find((x) => x.id === itemId);
           if (f) { f.status = 'paid'; f.paidCh = input.n || f.paidCh; }
@@ -1954,6 +2001,9 @@ const server = http.createServer(async (req, res) => {
     if (process.env.DEBUG) console.error(e);
   }
 });
+
+// 放开 HTTP 层默认 5 分钟请求超时：长同步流式动作（圣经/规则卡/定点修复/冲突自愈）由 LLM 层自身预算控制超时
+server.requestTimeout = 0;
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  墨炉 Novel Forge\n  → http://127.0.0.1:${PORT}\n  模型提供方：${getConfig().provider}\n`);

@@ -186,6 +186,28 @@ export function openWorkFolder(pid) {
   return { ok: true, dir: found.dir };
 }
 
+/** 从作品库删除已落盘目录（只删作品库里的落盘文件，不动 SQLite 主库里的项目数据） */
+export function deleteWork(pid) {
+  const { root } = libraryRoot({ ensure: false });
+  const found = findWorkDir(root, pid);
+  if (!found) {
+    const err = new Error('作品库中没有这部作品');
+    err.status = 404;
+    throw err;
+  }
+  const resolvedRoot = path.resolve(root);
+  const resolvedDir = path.resolve(found.dir);
+  const rel = path.relative(resolvedRoot, resolvedDir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || resolvedDir === resolvedRoot || path.dirname(resolvedDir) !== resolvedRoot) {
+    throw new Error('目录越界，已拒绝删除');
+  }
+  if (!fs.existsSync(path.join(resolvedDir, 'book.json'))) {
+    throw new Error('目标不是有效的作品目录，已拒绝删除');
+  }
+  fs.rmSync(resolvedDir, { recursive: true, force: true });
+  return { ok: true, pid, dir: resolvedDir, rel, title: found.book?.title || '' };
+}
+
 /** 校验当前配置的目录：能创建、可写就返回路径；否则 400 文案 */
 export function checkRoot() {
   const { root, custom } = libraryRoot({ ensure: true });

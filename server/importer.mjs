@@ -36,7 +36,7 @@ export function splitChapters(raw, { fallbackTitle = '正文', chunkSize = 3000 
     }
   });
 
-  if (marks.length >= 2) {
+  if (marks.length >= 1) {
     const chapters = [];
     if (marks[0].idx > 0) {
       const preface = lines.slice(0, marks[0].idx).join('\n').trim();
@@ -49,15 +49,20 @@ export function splitChapters(raw, { fallbackTitle = '正文', chunkSize = 3000 
       if (!body && i === marks.length - 1) continue;
       chapters.push({ title: marks[i].title.replace(/\s+/g, ' '), text: body });
     }
-    return {
-      chapters: chapters.map((c, i) => ({ ...c, n: i + 1 })),
-      detected: 'heading',
-      totalChars: text.length,
-    };
+    if (chapters.length) {
+      return {
+        chapters: chapters.map((c, i) => ({ ...c, n: i + 1 })),
+        detected: 'heading',
+        totalChars: text.length,
+      };
+    }
   }
 
-  // 无标题：按段落切块
-  const paras = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  // 无标题：优先按空行分段；若文本只有单换行导致整本挤成一段且超长，则回退按单换行切分
+  let paras = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (paras.length === 1 && paras[0].length > chunkSize * 1.5 && paras[0].includes('\n')) {
+    paras = text.split('\n').map((p) => p.trim()).filter(Boolean);
+  }
   const chapters = [];
   let buf = [];
   let len = 0;

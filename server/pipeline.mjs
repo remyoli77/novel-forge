@@ -169,13 +169,21 @@ export class JobRunner {
   /** 启动后台审校：用独立 project 快照，避免与下一章写入并发改同一对象 */
   deferReview(jobId, projectId, n) {
     const clone = getProject(projectId);
-    const promise = A.reviewChapter(clone, n)
+    const controller = new AbortController();
+    const promise = A.reviewChapter(clone, n, { signal: controller.signal })
       .then((r) => ({ ok: true, n, result: r }))
       .catch((e) => ({ ok: false, n, error: e }));
     const list = deferredReviews.get(jobId) || [];
-    list.push({ n, promise });
+    list.push({ n, promise, controller });
     deferredReviews.set(jobId, list);
     return promise;
+  }
+
+  abortDeferred(jobId) {
+    const list = deferredReviews.get(jobId) || [];
+    for (const item of list) {
+      try { item.controller?.abort(); } catch {}
+    }
   }
 
   /** 把后台审校结果合并回当前 project 对象（评分、成本、用量日志） */
@@ -189,6 +197,7 @@ export class JobRunner {
     for (const item of list) {
       const r = await item.promise;
       if (!r.ok) {
+        if (r.error?.name === 'AbortError' || r.error?.message === 'aborted') continue;
         this.emit('job_log', { projectId, jobId, level: 'warn', message: `第${item.n}章后台审校失败：${r.error?.message || '未知错误'}` });
         continue;
       }
@@ -221,7 +230,7 @@ export class JobRunner {
         message: `第${item.n}章后台审校完成：${review?.composite ?? '—'}/5`,
       });
     }
-    if (target) saveProject(target);
+    if (target && (!projectId || getProject(projectId))) saveProject(target);
   }
 
   async runJob(projectId, jobId) {
@@ -246,7 +255,9 @@ export class JobRunner {
         j.steps[i].attempt = attemptNo;
       });
       const liveStep = { ...step, attempt: attemptNo };
-      this.emit('job_step', { projectId, jobId, index: i, step: this.get(projectId, jobId).steps[i] });
+      const snapJob = this.get(projectId, jobId);
+      if (!snapJob || !getProject(projectId)) return;
+      this.emit('job_step', { projectId, jobId, index: i, step: snapJob.steps[i] });
 
       let result = null;
       let lastErr = null;
@@ -296,15 +307,19 @@ export class JobRunner {
         j.steps[i].status = 'done';
         j.steps[i].endedAt = nowISO();
         j.steps[i].output = result?.summary || null;
+        if (result?.noProgress) j.steps[i].noProgress = true;
         j.cost = Math.round((j.cost + (result?.cost || 0)) * 1e6) / 1e6;
         j.tokens += delta;
       });
+      const curJob = this.get(projectId, jobId);
+      const curProj = getProject(projectId);
+      if (!curJob || !curProj) return;
       this.emit('job_step_done', {
         projectId, jobId, index: i,
-        step: this.get(projectId, jobId).steps[i],
+        step: curJob.steps[i],
         result: result?.public || null,
       });
-      saveProject(getProject(projectId));
+      saveProject(curProj);
 
       const after = this.get(projectId, jobId);
       if (result?.autoStop) {
@@ -330,8 +345,11 @@ export class JobRunner {
       if (status === 'cancelled') j.error = reason || '已取消，已完成的内容保留。';
     });
     const job = this.get(projectId, jobId);
+    if (!job) return;
     this.emit('job', { projectId, job });
-    if (job?.type === 'bootstrap') saveProject(getProject(projectId));
+    const projNow = getProject(projectId);
+    if (!projNow) return;
+    if (job?.type === 'bootstrap') saveProject(projNow);
     // 作品库自动落盘（有正文才写；失败只记日志，不影响任务状态）
     try {
       const r = Library.autoWriteWork(projectId, (e) => {
@@ -350,6 +368,7 @@ export class JobRunner {
     if (ctl) {
       ctl.pause = true;
       ctl.controller?.abort();
+      this.abortDeferred(jobId);
       this.emit('job_log', { jobId, level: 'info', message: '收到暂停指令，将在当前段落结束后停下。' });
     } else {
       this.update(jobId, (j) => {
@@ -387,12 +406,28 @@ export class JobRunner {
     if (ctl) {
       ctl.cancel = true;
       ctl.controller?.abort();
+      this.abortDeferred(jobId);
     } else {
+      this.abortDeferred(jobId);
       this.update(jobId, (j) => {
         if (j.status !== 'done') { j.status = 'cancelled'; j.error = '已取消。'; }
       });
     }
     return this.findJob(jobId)?.job;
+  }
+
+  async cancelProject(projectId) {
+    const jobs = this.list(projectId) || [];
+    for (const j of jobs) {
+      this.abortDeferred(j.id);
+      if (['running', 'queued'].includes(j.status)) {
+        await this.cancel(j.id);
+      }
+      deferredReviews.delete(j.id);
+    }
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (jobs.some((j) => j.id === queue[i])) queue.splice(i, 1);
+    }
   }
 
   async runStep(projectId, jobId, step, index) {
@@ -464,6 +499,7 @@ export class JobRunner {
               prompt: (r.usage?.prompt || 0) + (repaired.usage?.prompt || 0),
               completion: (r.usage?.completion || 0) + (repaired.usage?.completion || 0),
             };
+            saveProject(check);
           }
         }
         return { ...r, summary: `第${n}章大纲：${r.outline.title}`, public: { n, outline: r.outline } };
@@ -739,15 +775,16 @@ export class JobRunner {
           };
         } catch (e) {
           if (e.name === 'AbortError' || e.message === 'aborted' || pauseRequested) {
-            // 保存已生成的部分，续写时接着写
+            // 新写中途暂停才保留已生成的半段供续写；重写已有正文时中途暂停不拼到旧整章后面，避免内容翻倍
             const ch = getChapter(projectId, n);
-            if (buf.trim()) {
-              ch.text = base.text ? `${base.text}\n\n${buf.trim()}` : buf.trim();
+            if (ch && buf.trim() && !(base?.text || '').trim()) {
+              ch.text = buf.trim();
+              ch.wordCount = countWords(ch.text);
               ch.status = 'drafted';
               saveChapter(projectId, ch);
               const meta = project.chapters.find((c) => c.n === n);
-              if (meta) meta.status = 'drafted';
-              saveProject(project);
+              if (meta) { meta.status = 'drafted'; meta.wordCount = ch.wordCount; }
+              if (getProject(projectId)) saveProject(project);
               this.emit('chapter_text', { projectId, n, text: ch.text });
             }
             throw ctl.cancel ? new CancelSignal() : new PauseSignal();
@@ -813,17 +850,31 @@ export class JobRunner {
           }
           this.emit('job_log', { projectId, jobId, level: 'info', message: `第${n}章审校转入后台，与下一章正文并行` });
         } else if (autoLoop) {
-          // 自动闭环：写→审→修/重写→再审，闭环内不暂停，失败才暂停
-          const loop = await A.autoLoopChapter(project, n, {
-            maxRounds: Number(step.params.autoLoopRounds) || undefined,
-            maxCost: Number(step.params.autoLoopMaxCost) || undefined,
-            onRound: (round, verdict, cost) => {
-              this.emit('job_log', {
-                projectId, jobId, level: verdict.verdict === 'accept' ? 'info' : 'warn',
-                message: `第${n}章自动闭环第 ${round} 轮：${verdictLabelText(verdict.verdict)}（${verdict.reasons.join('；')}）`,
-              });
-            },
-          });
+          // 自动闭环：写→审→修/重写→再审，闭环内不暂停，失败才暂停；绑定 AbortController 支持随时暂停/取消
+          const controller = new AbortController();
+          if (ctl) ctl.controller = controller;
+          let loop;
+          try {
+            loop = await A.autoLoopChapter(project, n, {
+              maxRounds: Number(step.params.autoLoopRounds) || undefined,
+              maxCost: Number(step.params.autoLoopMaxCost) || undefined,
+              signal: controller.signal,
+              checkGate,
+              onRound: (round, verdict, cost) => {
+                this.emit('job_log', {
+                  projectId, jobId, level: verdict.verdict === 'accept' ? 'info' : 'warn',
+                  message: `第${n}章自动闭环第 ${round} 轮：${verdictLabelText(verdict.verdict)}（${verdict.reasons.join('；')}）`,
+                });
+              },
+            });
+          } catch (e) {
+            if (e.name === 'AbortError' || e.message === 'aborted') {
+              throw ctl?.cancel ? new CancelSignal() : new PauseSignal();
+            }
+            throw e;
+          } finally {
+            if (ctl && ctl.controller === controller) ctl.controller = null;
+          }
           const ch = getChapter(projectId, n);
           reviewResult = ch?.review ? { review: ch.review, usage: loop.usage, cost: loop.cost } : null;
           this.emit('job_log', {
@@ -921,7 +972,67 @@ export class JobRunner {
         const n = step.params.n;
         const r = await A.reviewChapter(project, n);
         saveProject(project);
-        return { ...r, summary: `审校完成：${r.review.composite}/5，${r.review.issues?.length || 0} 条问题`, public: { review: r.review } };
+        const high = (r.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed').length;
+        return { ...r, summary: `第${n}章审校完成：综合 ${r.review?.composite ?? '—'}/5，high ${high} 条`, public: { review: r.review, flags: r.flags } };
+      }
+      case 'rulebook': {
+        checkGate();
+        const r = await A.generateRulebook(project);
+        project.bible = project.bible || {};
+        project.bible.rulebook = r.rulebook;
+        const audit = validateRulebook(project, { strict: true });
+        project.bible.rulebookAudit = { ok: audit.ok, issues: audit.issues };
+        saveProject(project);
+        const errs = (audit.issues || []).filter((x) => x.level === 'error').length;
+        return {
+          ...r,
+          noProgress: !audit.ok && errs > 0 && !(r.rulebook?.terms || []).length,
+          summary: `规则卡已生成（${(r.rulebook?.terms || []).length} 个操作、${(r.rulebook?.state || []).length} 个状态；结构校验${audit.ok ? '通过' : `仍有 ${errs} 项错误`}）`,
+          public: { rulebook: r.rulebook, audit },
+        };
+      }
+      case 'outline_repair': {
+        checkGate();
+        const n = step.params.n;
+        const r = await A.repairOutlineComprehensive(project, n, {
+          memory: getMemory(projectId),
+          forceRuleRebuild: step.params?.forceRuleRebuild !== false,
+        });
+        saveProject(project);
+        if (!r.ok) {
+          throw new HumanNeededError(`第${n}章大纲修复未通过：${r.notes.join('；')}。请到大纲页手工调整。`);
+        }
+        return {
+          usage: r.usage, cost: r.cost,
+          noProgress: r.repaired === 0,
+          summary: `${r.notes.join('；') || `第${n}章大纲已校验通过`}。`,
+          public: { repaired: r.repaired, notes: r.notes },
+        };
+      }
+      case 'repair_chapter': {
+        checkGate();
+        const n = step.params.n;
+        const chBefore = getChapter(projectId, n);
+        if (!chBefore?.text?.trim()) throw new Error(`第${n}章还没有正文，没法修复`);
+        const beforeHighs = (chBefore.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false).length;
+        const r = await A.repairFromReview(project, n, { maxIssues: step.params?.maxIssues || 4 });
+        saveProject(project);
+        const chAfter = getChapter(projectId, n);
+        const afterHighs = (chAfter?.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false).length;
+        const appliedCount = r.reverted ? 0 : (r.applied?.length || 0);
+        const scoreDropped = r.after != null && r.before != null && r.after < r.before;
+        const noProgress = Boolean(r.reverted) || appliedCount === 0 || (scoreDropped && afterHighs >= beforeHighs);
+        const summary = r.reverted
+          ? `第${n}章定点修复未改善并已自动回滚原稿（${r.revertReason || '复审结果变差'}；high 仍为 ${afterHighs} 条）`
+          : appliedCount === 0
+            ? `第${n}章定点修复未应用改动（0 处；high 仍为 ${afterHighs} 条）`
+            : `第${n}章定点修复：${r.before ?? '—'} → ${r.after ?? '—'}（应用 ${appliedCount} 处；high ${beforeHighs}→${afterHighs}）${scoreDropped ? '，分数有所下降，可在写作页回滚' : ''}`;
+        return {
+          ...r,
+          noProgress,
+          summary,
+          public: { before: r.before, after: r.after, reverted: !!r.reverted, appliedCount, beforeHighs, afterHighs, noProgress },
+        };
       }
       case 'theme_pool': {
         checkGate();

@@ -411,7 +411,7 @@ Mock 模式不需要 Key，所有流程都能跑通，但**正文是固定句式
 - **门禁不变**：点「开始生成」只是用设定卡建项目并调用现有 `bootstrap` / `batch-write` 任务；规则卡硬门禁、写前大纲闸门、审校与自动闭环全部照旧；暂停时原样展示原因，并提供「继续任务 / 去构思页处理 / 打开任务」，不跳过校验
 - **产出档位**：只到骨架（圣经+分卷+前3章大纲）/ 骨架+第1章 / 骨架+前3章，默认 +第1章；生成完可「再写一章」
 - **完整表单仍在**：设定卡可「去完整填写」——按当前卡片建草稿项目并跳到构思页，后续流程与原流程完全一致
-- **作品库**：侧栏「作品库」页列出已落盘作品（书名/题材/章数/字数/时间/路径），点开即读（章节目录 + 正文），支持「在文件夹中显示」「导出 Markdown」「重新写入」
+- **作品库**：侧栏「作品库」页列出已落盘作品（书名/题材/章数/字数/时间/路径），点开即读（章节目录 + 正文），支持「在文件夹中显示」「导出 Markdown」「重新写入」「删除」（二次确认，只删作品库落盘目录，不删主库项目数据）
 - **落盘格式**：`<根目录>/<书名>__<pid后6位>/`，包含 `book.json`（元数据+章目录）、`book.md`（整本）、`chapters/0001-标题.md`；写完一章或定稿后自动写入，可在设置关闭
 - **存储位置**：设置 →「作品库」可填任意绝对路径（默认 `data/library`）；指向 OneDrive / 坚果云 / iCloud 的同步文件夹，就由网盘客户端完成“云端同步”，服务端不内置账号，也不直连 WebDAV/S3
 - **安全边界**：目录必须绝对路径且不能是磁盘根/程序源码目录；打开文件夹只接受作品库内已存在的作品目录；作品库不进 `web/` 静态目录
@@ -481,6 +481,25 @@ Mock 模式不需要 Key，所有流程都能跑通，但**正文是固定句式
 - **任务暂停自动修复并续跑**：`runJob` 轮询到 `paused` 且不是用户手动暂停（错误不以“已暂停”开头）时，自动调用直接动作接口 `POST /api/chat {projectId, action:{type:'resolve_conflict', jobId}, stream:true}`（跳过 LLM 规划，直接 `normalizeAction → executeAction → autoResolveJob`：重生成规则卡 / 补缺失大纲 / 重建规则大纲 / 校正叙事数字 / 修复逻辑硬伤 / 定点修复低分，再 `runner.resume`）；同一任务最多自动修复 **2 次**，成功后在对话里回报「【自动处理】…」并继续轮询；修不了才停并提示人工处理方式；用户手动暂停不会被自动恢复
 - **直接动作入口**：`assistantActionTurn({projectId, action})` + `POST /api/chat` 带 `action` 字段（仍走 `normalizeAction` 白名单校验，不接受原始违规参数），支持 `stream` NDJSON，非流式同样可用
 - **测试**：两仓回归 **102/102**（补充直接动作流式/落盘断言、`autoContinue` 计划断言、前端自动继续与自动修复源码断言）；浏览器实测：示例书发送「把这些问题都处理完」→ 连续自动补第4–9章大纲 6 轮并正确在轮数上限停下（测试版上限 6；现为 12）；暂停任务自动处理接口在上一轮已验证可恢复任务
+
+### 4.43 书稿助手可靠性加固、长动作 Job 化与成本记账
+
+- **大纲综合修复补齐连续性与逻辑硬伤**：
+  - 抽取共享函数 `repairOutlineComprehensive`（`server/agents.mjs`），统一按「规则账本/连续性 → 叙事数字 → 逻辑硬伤」三层依次修复，解决此前诊断报 `outline_logic_high` / 叙事错时 `outline_repair` 只跑规则重建导致空转的问题
+  - 修复 `regenerateOutlineForRuleConflict` 的 `collectIssues()` 遗漏 `validateOutlineContinuity` 的缺陷，并补充物证连续性修复要求；真实模型隔离实测中，前章锁起物证被后续章节直接使用的连续性冲突可一次性修通并从诊断清零
+- **冲突自愈防盲目续跑**：`autoResolveJob` 改为统计真正修复成功的项数 `repairedCount`，修失败/0 处应用/掉分不再计入已修复；非临时网络错误且 `repairedCount === 0` 时拒绝盲目 `runner.resume`，直接返回人工处理提示
+- **长动作 Job 化（防断线/刷新丢现场）**：在 `JobRunner`（`server/pipeline.mjs`）新增 `rulebook` / `outline_repair` / `repair_chapter` 步骤，书稿助手的 `generate_bible` / `generate_volumes`（新增）/ `generate_rulebook` / `outline_repair` / `repair_chapter` / `review_chapter` 全部走持久化任务队列（前端实时进度卡、刷新可接管、可断点恢复）；无 runner 环境下自动回落同步执行保持单测兼容
+- **自动闭环熔断、手动停止与流式保活**：
+  - 前端 `studio.js` 新增诊断指纹与重复动作对比：连续无进展（`stagnantRounds >= 2`、重复同动作且问题未减、或 `noProgress`）自动熔断停手，避免空烧额度；进度卡新增「停止自动继续」按钮；循环消息统一按 `pushMessage(pid, ...)` 落盘防止切换作品串消息
+  - `server/index.mjs` 放开 HTTP 层默认 5 分钟 `requestTimeout`（设为 `0`，由 LLM 预算控时），NDJSON 流每 15 秒发送 `ping` 保活帧，`api.js` 忽略心跳并在流结束时 flush 缓冲
+  - 修复 `applyProjectPatch` 对浮点评分/费用设置（`autoRepairThreshold` / `autoLoopAcceptScore` / `autoLoopMaxCost` 等）误做 `Math.round` 的问题；修正 `prompts.mjs` 规则 8 `autoContinue` 示例层级并兼容 `plan.action?.autoContinue`
+- **成本账本补齐与中长篇视野窗口**：
+  - `agents.mjs` 导出 `account()`，`assistantTurn` 规划 LLM 调用记入 `project.usageLog`（`task: 'assistant_plan'`）与 `project.stats`
+  - `diagnoseProject`（40 章上限）与 `projectSnapshot`（20 章上限）改为按「有问题章 + 最近已写 + 尾部待写」优先窗口采样，解决 20/40 章以上长篇视野失明
+- **作品库删除与定点修复高危优先**：
+  - 新增 `DELETE /api/library/:pid`（`Library.deleteWork`，严格校验目录在作品库根内且含 `book.json`），作品库列表行与阅读器弹窗均增加「删除」按钮与二次确认（仅移除落盘文件，不动主库项目）
+  - `repairFromReview` 过滤已修复项并严格按 `high > medium`、唯一引文与 blocking 优先排序，避免 `maxIssues` 截断时被 medium 挤掉 high 问题
+- **测试**：主仓与开源镜像回归 **104/104**、`eval-agent` 通过、`ci-health` OK；隔离真实模型（DeepSeek 写/规划 + GLM 审校）3 轮闭环实测：第 2/3 章物证连续性冲突清零（error 归零）、第 1 章定点修复 Job 跑通、10 笔用量日志完整入账
 
 ### 5. 长期记忆
 

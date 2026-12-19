@@ -589,6 +589,7 @@ export function mockJSON(task, ctx = {}) {
       const it = pick(['job_paused', 'job_failed'])
         || pick(['rulebook_invalid', 'rulebook_empty', 'no_rulebook'])
         || pick(['outline_rule_conflict', 'outline_logic_high'])
+        || pick(['no_volumes'])
         || pick(['missing_outline'])
         || pick(['chapter_low_score', 'chapter_high_issues'])
         || pick(['no_bible']);
@@ -596,6 +597,7 @@ export function mockJSON(task, ctx = {}) {
       const suggested = it.suggest;
       if (suggested === 'resolve_conflict') return plan('检测到暂停任务，正在自动处理冲突并继续。', { type: 'resolve_conflict', jobId: it.jobId || '' }, { autoContinue: true });
       if (suggested === 'generate_rulebook') return plan('规则卡需要处理，正在重新生成。', { type: 'generate_rulebook' }, { autoContinue: true });
+      if (suggested === 'generate_volumes') return plan('还没有分卷规划，先生成分卷。', { type: 'generate_volumes' }, { autoContinue: true });
       if (suggested === 'outline_repair') return plan(`第${it.chapter}章大纲有冲突，先按规则账本重建。`, { type: 'outline_repair', chapter: it.chapter || 1 }, { autoContinue: true });
       if (suggested === 'outline_one') return plan(`继续补第${it.chapter}章大纲。`, { type: 'outline_one', chapter: it.chapter || 1 }, { autoContinue: true });
       if (suggested === 'repair_chapter') return plan(`第${it.chapter}章还有问题，先定点修复。`, { type: 'repair_chapter', chapter: it.chapter || 1 }, { autoContinue: true });
@@ -617,6 +619,7 @@ export function mockJSON(task, ctx = {}) {
     // 正在换方向/重生成圣经
     if (/(换.*方向|方向.*(换|重新|来一)|(生成|重新).*方向)/.test(text)) return plan('好，换一批方向。', { type: 'generate_directions' });
     if (/((重新|重写|重建|生成).*圣经|圣经.*(重新|重写|重建|生成))/.test(text)) return plan('好，重新生成全书圣经。', { type: 'generate_bible' });
+    if (/((生成|规划|重排|重建).*分卷|分卷.*(生成|规划|重排|重建))/.test(text)) return plan('好，规划全书分卷。', { type: 'generate_volumes' });
     // 改设定圣经
     const biblePatch = {};
     const themeM = text.match(/主题(?:改成|改为|换成|更新为|设为)\s*[「"《]?([^」"》。\n]{2,80})/);

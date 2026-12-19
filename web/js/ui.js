@@ -52,21 +52,30 @@ export function closeModal() {
   modalEscClose = false;
 }
 
+/** 独立顶层二次确认框：不覆写单例 #modal，在任何已有弹窗内弹出都不会销毁父表单 */
 export function confirmDialog(title, desc, { okText = '确定', danger = false } = {}) {
   return new Promise((resolve) => {
-    openModal(`
+    const old = $('#confirm-mask');
+    if (old) old.remove();
+    const mask = document.createElement('div');
+    mask.id = 'confirm-mask';
+    mask.className = 'modal-mask';
+    mask.style.zIndex = '2100';
+    mask.innerHTML = `<div class="modal" style="max-width:460px">
       <h2>${esc(title)}</h2>
       <div class="m-sub">${esc(desc)}</div>
       <div class="modal-foot">
-        <button class="btn ghost" data-close>取消</button>
-        <button class="btn ${danger ? 'danger' : 'primary'}" id="ok-btn">${esc(okText)}</button>
-      </div>`, {
-      onMount(m) {
-        $('#ok-btn', m).addEventListener('click', () => { closeModal(); resolve(true); });
-        const cancel = $('[data-close]', m);
-        cancel.addEventListener('click', () => resolve(false));
-      },
-    });
+        <button class="btn ghost" id="cf-cancel">取消</button>
+        <button class="btn ${danger ? 'danger' : 'primary'}" id="cf-ok">${esc(okText)}</button>
+      </div>
+    </div>`;
+    document.body.appendChild(mask);
+    const done = (val) => {
+      mask.remove();
+      resolve(val);
+    };
+    $('#cf-ok', mask).addEventListener('click', () => done(true));
+    $('#cf-cancel', mask).addEventListener('click', () => done(false));
   });
 }
 

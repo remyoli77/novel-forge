@@ -82,6 +82,8 @@ export const api = {
   themePoolMaterials: (b) => request('/themes/pool/materials', { method: 'POST', body: b }),
   themePoolGenerate: (b) => request('/themes/pool/generate', { method: 'POST', body: b }),
   themePoolDelete: (b) => request('/themes/pool', { method: 'DELETE', body: b }),
+  namingThemeFeedback: (b) => request('/naming/theme-feedback', { method: 'POST', body: b }),
+  namingAdopt: (b) => request('/naming/adopt', { method: 'POST', body: b }),
   ping: () => request('/ping'),
   pingDraft: (b) => request('/ping', { method: 'POST', body: b }),
 
@@ -101,21 +103,30 @@ export const api = {
     const dec = new TextDecoder();
     let buf = '';
     let result = null;
+    const processLine = (raw) => {
+      const line = raw.trim();
+      if (!line) return;
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      if (ev.type === 'ping') return;
+      if (ev.type === 'result') result = ev;
+      else if (ev.type === 'error') throw new Error(ev.error || '助手处理失败');
+      else if (onEvent) onEvent(ev);
+    };
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, idx).trim();
+        const line = buf.slice(0, idx);
         buf = buf.slice(idx + 1);
-        if (!line) continue;
-        let ev;
-        try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.type === 'result') result = ev;
-        else if (ev.type === 'error') throw new Error(ev.error || '助手处理失败');
-        else if (onEvent) onEvent(ev);
+        processLine(line);
       }
+    }
+    buf += dec.decode();
+    if (buf.trim()) {
+      for (const line of buf.split('\n')) processLine(line);
     }
     if (!result) throw new Error('助手没有返回结果');
     return result;
@@ -128,6 +139,7 @@ export const api = {
   libraryOpenRoot: () => request('/library/open-root', { method: 'POST', body: {} }),
   libraryWrite: (id) => request(`/library/${id}/write`, { method: 'POST', body: {} }),
   libraryRead: (id) => request(`/library/${id}`),
+  libraryDelete: (id) => request(`/library/${id}`, { method: 'DELETE' }),
   libraryOpen: (id) => request(`/library/${id}/open`, { method: 'POST', body: {} }),
   bible: (id, direction) => request(`/projects/${id}/bible`, { method: 'POST', body: { direction } }),
   bibleFromText: (id) => request(`/projects/${id}/bible/from-text`, { method: 'POST', body: {} }),

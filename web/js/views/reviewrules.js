@@ -28,13 +28,15 @@ export function primary() {
 }
 
 export function renderReviewRules(root) {
-  if (!S.project) return;
+  const pid = S.project?.id;
+  if (!pid) return;
   root.innerHTML = `<div class="empty"><p>加载审校规范…</p></div>`;
   loadReviewRules().then((data) => {
-    if (!data) return;
+    if (!data || S.view !== 'reviewrules' || S.project?.id !== pid) return;
     root.innerHTML = pageHtml(data);
     bind(root);
   }).catch((e) => {
+    if (S.view !== 'reviewrules' || S.project?.id !== pid) return;
     root.innerHTML = `<div class="empty"><p>读取失败：${esc(e.message)}</p><button class="btn" id="rr-retry">重试</button></div>`;
     $('#rr-retry', root)?.addEventListener('click', () => renderReviewRules(root));
   });
@@ -266,4 +268,8 @@ function bind(root) {
     } catch (e) { toast(e.message, 'err'); }
   });
   $$('[data-rr-edit]', root).forEach((b) => b.addEventListener('click', () => editRule(b.dataset.rrEdit)));
+  $$('[data-rr-on]', root).forEach((cb) => cb.addEventListener('change', () => {
+    const r = (cache?.rules || []).find((x) => x.id === cb.dataset.rrOn);
+    if (r) r.enabled = cb.checked;
+  }));
 }

@@ -106,19 +106,19 @@ server/index.mjs            路由、静态资源、SSE hub、JobRunner 单例
 | `POST /api/projects/:id/rulebook/{generate,relabel,check,recompute}` | ⚠️ 规则卡生成/整理/检查/重算账本 |
 | `POST /api/projects/:id/bible` / `volumes` / `directions` / `outline` | ⚠️ 生成/重建类（有 LLM 成本） |
 | `POST /api/trial/seed`、`GET /api/trial` | 试用示例书载入（静态 `demo/seed-bundle.json`，不调模型）/状态 |
-| `GET /api/library`、`POST /api/library/:pid/write`、`GET /api/library/:pid`、`POST /api/library/:pid/open`、`POST /api/library/check`、`POST /api/library/open-root` | 作品库列表/落盘/读取/打开目录/目录检查 |
+| `GET /api/library`、`POST /api/library/:pid/write`、`GET /api/library/:pid`、`DELETE /api/library/:pid`、`POST /api/library/:pid/open`、`POST /api/library/check`、`POST /api/library/open-root` | 作品库列表/落盘/读取/删除（仅删落盘目录，不动主库）/打开目录/目录检查 |
 | `GET/PUT /api/config` | ⚠️ 配置读写（Key 只显示掩码/留空不改）；`library.root`、`provider` 等 |
 | `POST /api/import/*`、`GET /api/export/*` | 导入导出（项目包等） |
 
 ## 6. 书稿助手动作表（`server/assistant.mjs`）
 
-`none / diagnose / new_book / patch_project / update_bible / generate_directions / generate_bible / generate_rulebook / relabel_rulebook / check_rules / outline_one / outline_batch / outline_repair / write_chapter / next_chapter / batch_write / repair_chapter / review_chapter / resume_job / resolve_conflict / cancel_job`
+`none / diagnose / new_book / patch_project / update_bible / generate_directions / generate_bible / generate_volumes / generate_rulebook / relabel_rulebook / check_rules / outline_one / outline_batch / outline_repair / write_chapter / next_chapter / batch_write / repair_chapter / review_chapter / resume_job / resolve_conflict / cancel_job`
 
-- 同步动作（在 HTTP 请求内执行，流式 `progress` 事件持续更新）：`diagnose`、`patch_project`、`update_bible`、`generate_directions`、`generate_bible`、`generate_rulebook`、`relabel_rulebook`、`check_rules`、`outline_repair`、`repair_chapter`、`review_chapter`、`resolve_conflict`。
-- 任务动作（返回 job，前端轮询）：`outline_one`（单章 outline job，`force`）、`outline_batch`、`write_chapter`、`next_chapter`、`batch_write`（chapter / batch-write）。
-- `resolve_conflict`（`autoResolveJob`）：按暂停错误文本/失败步骤章节号修复——规则卡不可执行→`generateRulebook`；缺大纲→`generateOutline`；规则错→`regenerateOutlineForRuleConflict`；叙事错→`repairOutlineNarrative`；逻辑硬伤→`repairOutlineLogic`；低分/闭环未通过→`repairFromReview`；用户手动暂停或临时网络错→直接 resume；无修复项且非临时错误→不 resume 并说明原因。
-- 自动闭环上限：前端 `MAX_ROUNDS = 12`；`runJob` 自愈上限 2 次/任务；`runJob` 自愈走直接动作入口不额外消耗规划 LLM。
-- 注意：`assistantTurn` 目前**没有把规划用的 LLM 调用记入 project.usageLog/cost**（只把 usage/cost 放在响应里）；如果需要完整成本账本，应在 `assistantTurn`/`assistantActionTurn` 里补记账（类似 `agents.mjs` 的 `account()`）。
+- 同步动作（在 HTTP 请求内执行，流式 `progress` + 15s `ping` 保活，`server.requestTimeout = 0`）：`diagnose`、`patch_project`、`update_bible`、`generate_directions`、`relabel_rulebook`、`check_rules`、`resolve_conflict`（无 runner 时长动作也自动回落同步）。
+- 任务动作（走 `JobRunner` 返回 job，前端轮询 + 刷新可接管）：`generate_bible`、`generate_volumes`、`generate_rulebook`、`outline_one`（单章 outline job，`force`）、`outline_batch`、`outline_repair`（规则/连续性/叙事/逻辑综合修）、`write_chapter`、`next_chapter`、`batch_write`、`repair_chapter`、`review_chapter`。
+- `resolve_conflict`（`autoResolveJob`）：按暂停错误文本/失败步骤章节号修复——规则卡不可执行→`generateRulebook`；缺大纲→`generateOutline`；规则/连续性/叙事/逻辑→`repairOutlineComprehensive`；低分/闭环未通过→`repairFromReview`；仅在真正修复成功（`repairedCount > 0`）或属临时网络错时才 `runner.resume`，修不通直接报人工。
+- 自动闭环保护：前端 `MAX_ROUNDS = 12` + 诊断指纹/重复动作无进展熔断（`stagnantRounds >= 2` 或 `noProgress` 自动停）+ 进度卡「停止自动继续」按钮；`runJob` 自愈上限 2 次/任务。
+- 成本记账：`assistantTurn` 规划调用已通过 `A.account(p, res)` 记入 `project.usageLog`（`task: 'assistant_plan'`）和 `project.stats`。
 
 ## 7. 扩展点（想加 X 改哪几个文件）
 
@@ -153,11 +153,12 @@ server/index.mjs            路由、静态资源、SSE hub、JobRunner 单例
 
 ## 9. 本轮已验证项（可复跑）
 
-- `node tests/regression.mjs` → **102 passed / 0 failed**（main 与 open 镜像均需通过）
+- `node tests/regression.mjs` → **105 passed / 0 failed**（main 与 open 镜像均需通过）
 - `node scripts/eval-agent.mjs` → **26/26**（`eval/reports/latest.json`；Mock 隔离）
 - `node scripts/ci-health.mjs` → `health ok`
+- `node scripts/export-open.mjs --check-only` → 密钥与个人本机路径扫描通过
+- 隔离真实模型闭环复测（临时端口 4488，已关机清理）：DeepSeek v4.1-flash 规划/修复 + GLM-5.3-flash 审校 3 轮（2m10s / $0.0151），第 2/3 章物证连续性冲突全部清零（error 归零），第 1 章定点修复走 Job 完成，`usageLog` 完整入账 10 笔（含 3 笔 `assistant_plan`）；此前未修 `validateOutlineContinuity` 时由无进展熔断在第 2 轮（45s）精准拦停
 - 浏览器（Mock）已验证：绑定当前书 → 诊断 → 改设定/圣经 → 生成大纲 → 写下一章 → 新开一本切换/切回历史保留 → 暂停自愈恢复 → 「把这些问题都处理完」连续自动补第4–9章大纲 6 轮（测试上限，现 12）；慢速流三阶段与任务进度卡
-- 真实模型（4497 隔离实例，已按用户要求关闭）：`/api/chat stream` 收到 `plan:check_rules → progress(检查规则卡与账本) → result`；流式诊断能列出 ch2/3 工牌物证冲突、9 章缺大纲、ch1 三条 high
 - 2026-12-15 主实例（4477）用户项目事实：14:01 发起 `outline-batch 4–12`，14:07 完成，12 章大纲齐全；当时剩余问题为第 1/2 章 high 问题（之后再未在用户项目上做自动修复测试）
 
 ## 10. 已知限制与建议的下一步
@@ -166,15 +167,12 @@ server/index.mjs            路由、静态资源、SSE hub、JobRunner 单例
 - 仓库仍 **PRIVATE**、Release `v1.0.0` **draft**；安装包（Windows 便携/安装器、macOS）**尚未重建**（用户要求“等完整优化好再做”）；公开仓库/发版/改品牌都要问用户。
 - 主实例 **只保留 4477**；不要把 4485/4497 长期留着（用户明确说过“4485 不要”）。
 - 本机 Key 永不删改；不要用未清洗的主库/密钥做测试；真实模型测试用 `~/.novel-forge-test/` 独立数据 + secrets。
-- 根目录 `scripts/export-open.mjs` 是外部出现、未跟踪的文件（主仓和镜像各有一份），本轮未提交；不要顺手 `git add -A` 把它带进提交，除非用户确认。
+- 根目录 `scripts/export-open.mjs` 已加固（移出 `dist`、补 `--check-only` 与个人路径扫描），仍处于未跟踪状态；提交前请向用户确认是否纳入版本管理。
 
 **建议下一批优化顺序（按用户偏好：少手动、自动闭环、先证据后机制）**
-1. **真实模型闭环验收**：在隔离实例上用用户的新书（复制项目或副本）跑一次「把这些问题都处理完」，验证：real LLM 每轮选动作→修复→重新诊断→最终归零/需要人工；针对 `repairFromReview` 后 high 仍残留、重复同一动作无进展时记录并提前停止（目前只靠 12 轮上限/模型自觉）；把参数量/成本/耗时写进答复。
-2. **成本账本补齐**：`assistantTurn`/`assistantActionTurn` 的规划与动作 LLM 调用目前没计入 `project.usageLog`/cost（响应里只带单次 cost），补一个类似 `account()` 的记账并让评估页可见。
-3. **把长同步动作任务化**：`generate_bible/rulebook/outline_repair/repair_chapter/review_chapter/resolve_conflict` 仍在单次请求里跑（只靠实时进度卡），如果超时/断线会丢现场；可增加 pipeline step 类型（如 `rulebook`/`outline_repair`/`repair`），让它们也走 Job 状态机与恢复。
-4. **质量面**：真实模型 high 未清（综合分 ≥3.6 仍可能有 3 条 high）、篇幅控制、跨章场景同构、账本落地服从度；用 `scripts/goldset.mjs` / 隔离 E2E 做前后对比，不要用 Mock 文笔当质量依据。
-5. **对话能力扩展**：配角卡对话编辑（目前拒绝并指向设定页影响面分析）、正文逐句/段落修改（目前整章修复/重写）、服务端对话历史、多会话/多项目并行、语音输入。
-6. **其它路线图**：WebDAV/S3 直连云存储、发布包/渠道、安装包重建（等用户拍板公开/发版时一起做）、移动端/桌面壳、公开仓库前的文档去隐私检查（不要带 `C:\Users\...`、密钥、真实作品名）。
+1. **质量面专项攻坚**：真实模型 high 未清（如实测中第 1 章综合 3.6 仍有 3 条 high 且单轮定点修复 3→3 未收敛）、篇幅控制、跨章场景同构、账本落地服从度；用 `scripts/goldset.mjs` / 隔离 E2E 做前后对比，不要用 Mock 文笔当质量依据。
+2. **对话能力扩展**：配角卡对话编辑（目前拒绝并指向设定页影响面分析）、正文逐句/段落修改（目前整章修复/重写）、服务端对话历史、多会话/多项目并行、语音输入。
+3. **发版与交付收口**：确认 `scripts/export-open.mjs` 归属、确认提交并推送（`nf-push-all.mjs`）及写入 Project Hub、等用户拍板后重建三平台安装包并切换公开/发版；其它路线图含 WebDAV/S3 直连云存储、移动端/桌面壳。
 
 **文档/实现偏差**
 - `HANDOFF.md` 已由本卡替换；旧设计卡在 `docs/HANDOFF_2026-11-25.md`（很多“待建”早已实现，别当现状）。

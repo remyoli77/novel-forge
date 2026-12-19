@@ -45,7 +45,7 @@ ${repair ? `\n【上一版未通过】${repair}\n必须重写，不要解释。`
 
 /* ---------------- 0a. 对话开书：一句话 → 设定卡（brief） ---------------- */
 
-export function chatBookMessages({ history = [] } = {}) {
+export function chatBookMessages({ history = [], forceReady = false, discardOld = false, retryStrict = false, namingHints = [] } = {}) {
   const GENRES = '玄幻、仙侠、都市、悬疑、科幻、言情、历史、无限流、克苏鲁、种田、宫斗';
   const STYLES = '冷峻白描、古典雅致、网文爽感、电影感、轻小说、意识流';
   const POVS = '第一人称、第三人称限知、第三人称全知、双视角交替';
@@ -54,6 +54,19 @@ export function chatBookMessages({ history = [] } = {}) {
     .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)
     .join('\n')
     .slice(0, 6000);
+  const hintBlock = Array.isArray(namingHints) && namingHints.length
+    ? `\n【高分顺口书名节奏参考（只学节奏与目标感，禁止照抄用词）】\n${namingHints.map((h, i) => `${i + 1}. 骨架：${h.shape || '身份+目标'}（节奏参考：${h.title}）`).join('\n')}\n`
+    : '';
+  const hardRules = [];
+  if (discardOld) {
+    hardRules.push('- 【立刻换新】用户明确要求换主题/换设定/换题材或让你来想一个新的：必须彻底抛弃前面聊过的旧题材、旧人物、旧设定，不要再问“保留哪一层/要不要留旧身份”，直接原创一套全新设定卡（ready=true）。');
+  }
+  if (forceReady) {
+    hardRules.push('- 【本轮强制出卡】已经聊过或用户已授权由你定案：本轮禁止再追问或反问任何问题，必须直接输出 ready=true 和完整 brief（含 title/premise/genre/styles/pov/directions）。');
+  }
+  if (retryStrict) {
+    hardRules.push('- 【严禁空卡】上一轮你返回了 ready=false，这是不被允许的；这一次必须输出 ready=true 且 brief 为完整对象！');
+  }
   return [
     {
       role: 'system',
@@ -67,15 +80,16 @@ ${dialog}
 
 【怎么判断】
 - 如果用户已经给出“具体人物/身份 + 一个处境 + 一个代价或反差”，直接 ready=true，给出完整 brief，不要再问。
-- 如果只有题材词或太泛（例如“写个玄幻”“来个都市的”），ready=false，只问 1 个最有信息量的问题，问题里带 2–4 个选项（用户一个字就能回）。最多澄清一轮。
+- 如果用户说“换个主题 / 换个设定 / 题材一起换 / 你来想一个新的 / 随便来一个 / 你定”，直接 ready=true，丢弃旧想法，一步给出全新完整 brief，绝不反问。
+- 只有在首轮且仅有极泛词汇（例如只说了“写个玄幻”）时，才允许 ready=false 并只问 1 个最有信息量的问题，且问题里必须给出明确选项（如 A/B/C），方便用户回一个字；最多澄清 1 轮，第 2 轮起必须直接 ready=true 出卡。
 - 不要在 reply 里复述全部字段；一句话说清“我怎么理解 + 为什么这么配”。
-
+${hardRules.length ? `${hardRules.join('\n')}\n` : ''}
 【brief 规则】
-- title：10–16 个汉字，短剧感书名：具体处境 + 一个反差结果；最多一个逗号或冒号；不要嵌套从句、不要堆设定。例：「被裁员那天，我成了对门公司的救星」。
-- premise：20–50 字，必须包含 主角/身份 + 处境 + 一条规则或代价；不要写成简介文案。
+- title：10–16 个汉字，**朗朗上口 + 目标明确**！推荐「4–7 字身份/开局 + 逗号或冒号 + 5–8 字手段与明确目标」，读出声顺口不卡顿、3 秒内能说清“主角靠什么干成什么事”。好范例：「穿书当账房，我靠平账保命」「贬谪当县令，我靠修路成首辅」「开局破当铺，我靠鉴宝成首富」；严禁错别字/生造词（如“续到”）、严禁虚词堆砌（的/了/把/被≥3次）、严禁绕口否定句（“我不X，我只Y”）、禁止嵌套从句与设定堆叠。
+- premise：20–50 字，必须包含 主角/身份 + 明确目标 + 核心手段或代价；不要写成简介文案。
 - genre 只能是：${GENRES}；styles 1–2 个，只能是：${STYLES}；pov 只能是：${POVS}；tense 写“过去时/现在时”；platform 只能是：${PLATFORMS}。
 - chapterCount：8–40（默认 12）；wordsPerChapter：1200–2600（默认 1400）。
-- directions：2–3 张方向卡，每张 {"name":"4–8字方向名","angle":"一句话说明这条方向会把设定往哪推","tone":"整体语气","hook":"开篇钩子"}。
+- directions：2–3 张方向卡，每张 {"name":"4–8字方向名","angle":"一句话说明这条方向会把设定往哪推","tone":"整体语气","hook":"开篇钩子"}。${hintBlock}
 
 只输出 JSON：
 {"reply":"给用户看的一句话（≤60字）","ready":true|false,"brief":{"title":"","premise":"","genre":"","styles":[""],"pov":"","tense":"过去时","platform":"","chapterCount":12,"wordsPerChapter":1400,"autoLoop":true,"directions":[{"name":"","angle":"","tone":"","hook":""}]}}
@@ -118,10 +132,11 @@ ${dialog || '（无历史）'}
 - update_bible：改设定圣经文本，biblePatch 支持 {logline, theme, conflict, endingImage, worldRules[], taboos[], mainline[], protagonist:{name, desire, flaw, arc, voice}}。
 - generate_directions：按当前一句话设定换一批方向。
 - generate_bible：重新生成全书圣经（仅用户明确要求时）。
+- generate_volumes：按圣经规划全书分卷结构（诊断报缺分卷或用户要求重排分卷时使用）。
 - generate_rulebook / relabel_rulebook / check_rules：重建规则卡；整理规则卡标签；检查规则卡与各章大纲账本。
 - outline_one {chapter}：生成/重写第 chapter 章大纲。
 - outline_batch {from, to}：批量补齐 from–to 章大纲。
-- outline_repair {chapter}：按规则账本重建有冲突的第 chapter 章大纲。
+- outline_repair {chapter}：修复有规则账本、叙事数字或逻辑硬伤的第 chapter 章大纲。
 - write_chapter {chapter}：写或重写第 chapter 章正文（缺大纲会先生成）；next_chapter：写下一章；batch_write {from, to}：批量写连续章节。
 - repair_chapter {chapter}：按审校问题定点修复第 chapter 章（低分/硬伤）；review_chapter {chapter}：重新审校。
 - resume_job {jobId?}：直接继续最近一个暂停/失败/中断的任务（用户说“继续任务”）。
@@ -140,7 +155,7 @@ ${dialog || '（无历史）'}
    - 如果诊断里已经没有可以自动处理的问题（或只剩必须由作者决定/手工改的事），选 action.type="none"、"autoContinue": false，并在 reply 里用 2–4 句总结：已经处理了什么、还需要人工做什么（没有就说明全部处理完）。
    - 自动继续轮次不要选 diagnose，不要重复已经成功做过的同一动作；优先处理 error（冲突/不可执行），再处理 warn（缺大纲/低分/high 问题），每次只选一个动作。
    - 普通请求若只需一个动作就能完成整个请求，autoContinue 填 false。
-8. 只输出 JSON：{"reply":"给用户看的中文回复","action":{"type":"none"},"autoContinue":false}；带参数的动作把 chapter/from/to/patch/biblePatch 放进 action 对象，例如 {"type":"outline_one","chapter":4,"autoContinue":false} 或 {"type":"patch_project","patch":{"lengthPlan":{"wordsPerChapter":1600}},"autoContinue":false}。`,
+8. 只输出 JSON：{"reply":"给用户看的中文回复","action":{"type":"none"},"autoContinue":false}；autoContinue 放在最外层（不要放进 action 里）；带参数的动作把 chapter/from/to/patch/biblePatch 放进 action 对象，例如 {"reply":"好，列第4章大纲。","action":{"type":"outline_one","chapter":4},"autoContinue":false} 或 {"reply":"好，每章字数改为1600。","action":{"type":"patch_project","patch":{"lengthPlan":{"wordsPerChapter":1600}}},"autoContinue":false}。`,
     },
   ];
 }
@@ -150,19 +165,20 @@ ${dialog || '（无历史）'}
 /** 三种命名档位只改书名气质，不改题材、视角与设定真实性。 */
 function titleStyleRule(titleStyle, count) {
   if (titleStyle === 'shortdrama') {
-    return `- 书名风格=短剧爆点：书名 10–16 字，第一人称或直接对读者说话；允许无厘头、夸张、自嘲，但必须简单明了——读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”。
-- 优先结构（只学骨架，必须换成你自己的词，禁止照抄）：被X后，我Y / 重生或穿越到X，我Y / 题材：我在X干Y / 开局X，我Y / 说好X，结果Y / 让你X，你Y / 我都X了，还Y？ / 全X都以为我Y / 数字反差（300斤、一个亿、三百年）。
-- 最多一个逗号或冒号；问号、感叹号可用；禁止嵌套从句（如“他恨你那年”）、禁止把两条规则/两个数字/三个设定塞进书名；不要抽象情绪词。
-- 好骨架是“具体处境 + 一个反差结果”，例如“被退婚当天，我捡到了魔尊的崽”“我在仙门卖奶茶，掌门天天赊账”；坏例子是设定堆叠（“我替人补全天穹传授，每补一枚被除名账勾一笔寿”）和嵌套指代（“我替你抹掉他恨你那年”）。`;
+    return `- 书名风格=短剧爆点（朗朗上口 + 目标明确）：书名 10–16 字，推荐「4–7 字身份/开局 + 逗号或冒号 + 5–8 字手段与明确目标」，允许适度夸张或无厘头反差，读一遍 3 秒内能复述且顺口有节奏、一口气不卡顿。
+- 目标明确是第一铁律：读者看一眼就能说清「主角是谁/处境 + 靠什么手段 + 要达成什么爽感目标」（例如保命、翻盘、赚钱、成首辅、收宗门、洗冤）。
+- 优先结构（只学骨架与节奏，必须换成你自己的新词，禁止照抄）：被X后，我Y / 开局X，我Y / 穿书或重生当X，我靠Y成Z / 贬谪/退婚后，我靠X买下Y / 题材：我在X靠Y成Z / 说好X，我反手Y / 让你X，没让你Y。
+- 最多一个逗号或冒号；问号/感叹号可用；严禁超过 2 个“的/了/着/把/被”虚词堆砌，严禁生造词或错别字（如“续到”），严禁绕口否定句（如“我不X，我只Y”）、禁止嵌套从句（如“他恨你那年”）与堆叠多个设定。
+- 好范例（朗朗上口 + 目标明确）：「穿书当账房，我靠平账保命」「贬谪当县令，我靠修路成首辅」「退婚当天，我靠炼丹买下整座仙门」「开局接手破当铺，我靠鉴宝成首富」；坏例子：设定堆叠（「我替人补全天穹传授，每补一枚被除名账勾一笔寿」）、绕口压抑（「我不赌天骄输，我赌谁替他去死」）、生造词或无目标（「代驾续到后座乘客，天亮前必须送回」）。`;
   }
   if (titleStyle === 'hybrid') {
     const long = Math.max(1, Math.round((count * 2) / 3));
     const short = Math.max(1, count - long);
-    return `- 书名风格=混合偏短剧：本批 ${count} 个候选里，约 ${long} 个用短剧长书名（10–16 字，具体处境 + 一个荒诞钩子），${short} 个用古典短书名（4–9 字，含蓄、具体意象）。
-- 长书名同样最多一个逗号或冒号，禁止嵌套从句（如“他恨你那年”）和设定堆叠；读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”，做不到就换一个。
-- 优先结构：被X后，我Y / 重生或穿越到X，我Y / 题材：我在X干Y / 开局X，我Y / 说好X，结果Y / 数字反差。长短两种必须来自不同候选，不能全部一个样。`;
+    return `- 书名风格=混合偏短剧（朗朗上口 + 目标明确）：本批 ${count} 个候选里，约 ${long} 个用朗朗上口的长书名（10–16 字，推荐 4–7 字开局 + 逗号/冒号 + 5–8 字手段与明确目标），${short} 个用凝练有力的短书名（4–9 字，强意象/动作，一眼带画面与目标张力）。
+- 长书名必须一眼看出「主角身份/处境 + 靠什么手段 + 奔着什么明确目标去」，念出声前后均衡不卡壳；最多一个逗号或冒号，严禁虚词堆砌、生造词、绕口否定句（“我不X，我只Y”）、嵌套从句和设定堆叠。
+- 优先结构：穿书/重生当X，我靠Y成Z / 退婚/被裁后，我靠X翻盘Y / 开局X，我靠Y成Z / 题材：我在X靠Y干成Z / 让你X，没让你Y。长短两种必须来自不同候选，且同批候选必须区分不同亮点钩子（职业降维 / 利益反转 / 限时翻盘 / 规则套利）。`;
   }
-  return `- 书名风格=古典克制：书名 4–12 字，用一个具体意象、物件、动作或反转留白；不要网络热词、长句、问号或夸张口号。`;
+  return `- 书名风格=古典克制（凝练顺口 + 目标清晰）：书名 4–12 字，用具体物件、职业、动作或反转意象立住记忆点，读起来铿锵顺口、有明确故事指向；不要寡淡抽象的空泛名词，不要网络热词、长句或夸张口号。`;
 }
 
 export function namingInstantMessages({
@@ -193,36 +209,36 @@ export function namingInstantMessages({
       : `本轮生成 ${count} 张完整主题卡；每张必须使用不同的碎片组合，核心冲突引擎不能相同。`;
 
   return [
-    { role: 'system', content: sys('命名碎片组合师') },
+    { role: 'system', content: sys('爆款网文书名与选题策划师（擅长朗朗上口、目标明确、一眼有亮点的书名）') },
     {
       role: 'user',
-      content: `你在做“碎片组合”，不是改写旧主题，也不是直接抽主题。
-命名库里只有命名骨架、意象碎片、语气；这里不会给你旧主题句，禁止猜旧主题，禁止复用示例书名/设定。
+      content: `你在做“碎片组合”，策划「朗朗上口、目标明确、有鲜明亮点」的新书选题与书名。
+下面的命名碎片只作设定背景与方向启发（切忌为了凑数把无关词汇硬塞进书名）；严禁复用示例书名/旧设定。
 
 本次约束：题材=${genreLabel || '不限'}；平台=${platform || '不限'}；视角=${pov || '不限'}；文风=${style.join('、') || '不限'}
 ${modeBlock}
 
-命名碎片（只是零件，不是主题；不要把它们直接拼成一句话）：
+灵感碎片（仅作方向参考，不要求强行拼满）：
 ${seedBlock || '（没有可用碎片卡）'}
-${recipeBlock ? `\n本批组合配方（每个候选必须按配方跨卡取碎片；人物、地点、时代、核心物件必须换新，不能整卡照搬）：\n${recipeBlock}\n` : ''}
+${recipeBlock ? `\n参考组合方向（可灵活取舍，以书名朗朗上口、目标明确为最高优先）：\n${recipeBlock}\n` : ''}
 最近已经用过的主题/书名/设定（禁止重复或近似，换完全不同的意象和冲突）：
 ${recentBlock}
 
 硬性要求：
-${mode === 'premise' ? '- 本轮 title 锁定，书名风格要求只用于理解现有书名，不要改书名。\n' : `${titleStyleRule(titleStyle, count)}\n`}- 一句话设定 20–50 字；只保留一个核心规则 + 一个代价/反差，最多两个专有名词，禁止把三条以上设定/数字塞进一句。
-${mode === 'full' ? `- 每个候选必须至少使用 3 张不同卡的碎片，并在 usedSeedIds 中列出；不能只改一张卡的词，也不能只替换同义词。
-- theme 是新组合出来的完整主题句：要写清“谁 + 在什么处境 + 被什么规则/关系卡住 + 付出什么代价”，不是把碎片直接拼接。
-- 候选之间 theme 的冲突引擎必须明显不同；不能三个都是同一件事换人物名。
+${mode === 'premise' ? '- 本轮 title 锁定，书名风格要求只用于理解现有书名，不要改书名。\n' : `${titleStyleRule(titleStyle, count)}\n`}- 一句话设定 20–50 字；写清「主角身份 + 明确目标 + 核心手段/代价」，最多两个专有名词，禁止把三条以上设定/数字塞进一句。
+${mode === 'full' ? `- 每个候选的完整主题/设定需跨卡至少使用 3 张不同卡的灵感碎片（在 usedSeedIds 中列出），但**书名绝不要硬塞三张卡的词**——书名只保留 1 个最顺口、目标最明确的亮点钩子，其余碎片融入 premise/theme。
+- theme 是完整主题句：要写清“谁 + 在什么处境 + 靠什么手段奔向什么目标 + 核心阻力/代价”。
+- 候选之间 theme 的冲突引擎与爽点钩子必须明显不同（如职业降维 / 利益反转 / 限时翻盘 / 规则套利），不能三个都是同一套路换人物名。
 ` : ''}- 题材是硬约束：所有候选必须是「${genreLabel || '本次题材'}」；种子若标注了其他题材，只能借命名骨架/语气，世界观、人物、意象必须改写成「${genreLabel || '本次题材'}」语境；tags 不得出现末世、星际、宫斗、无限流、克苏鲁等其它题材标签。
 - 书名和设定必须符合本次题材、平台腔调、视角与文风；碎片卡若来自其他题材，只能借结构/语气，不能把世界观硬搬过来。
 - 视角要落到设定里：第一人称必须能由“我”亲历；第三人称限知不能写成全知；双视角要能说清两个视角各看到什么。
-- 书名必须落在一个具体意象、物件、动作或反转上；不要用"命运/救赎/秘密/重生/逆袭/宿命/真相"这类空词。
-- 书名只取一个最具体、最有反差的钩子；三张种子卡的其余设定放在 premise/theme 背景，不要把规则链、代价链、三个名词都压进书名。
-- 书名必须简单明了：读一遍 3 秒内能复述“谁 + 在什么处境 + 干了什么荒诞事”；短剧/混合长名 10–16 字，最多一个逗号或冒号，问号/感叹号可用；禁止嵌套从句和 20 字以上长句。
+- 书名必须落在具体身份、职业、动作或明确目标上；不要用"命运/救赎/秘密/宿命/真相"这类空泛词，也不要寡淡文艺腔或苦情绕口句。
+- 书名只打一个最亮、最直接的钩子；其余规则细节留在 premise 里，不要把规则链、代价链全塞进书名。
+- 书名必须朗朗上口、读一遍 3 秒内就能记住「主角靠什么干成什么事」；短剧/混合长名 10–16 字，推荐前短后短（如 5+6 / 4+7 字），最多一个逗号或冒号；严禁错别字、生造词、虚词堆砌和嵌套从句。
 - 不要照抄最近用过的主题/书名/设定；也不要只替换同义词。
 - 候选之间、候选与最近已用之间，核心意象和冲突引擎必须明显不同；不要三个都用同一种句式开头。
-- premise 必须写清：主角处境 + 核心冲突 + 代价/钩子；必须和书名是同一个故事。
-- reason 要说明这个名字为什么符合本次命名风格（短剧档说清钩子类型，古典档说清意象），不要泛泛夸好。
+- premise 必须写清：主角处境 + 明确目标/手段 + 代价/钩子；必须和书名是同一个故事。
+- reason 要说明这个名字为什么朗朗上口、亮点和目标感在哪，不要泛泛夸好。
 - 如果是"只换书名"，premise 原样返回当前设定；如果是"只换一句话设定"，title 原样返回当前书名。
 - gene 是抽出来的抽象模式，不是成品：shape 写命名骨架（短剧档要能看出关系错位/身份反差/数字钩子），motifs 写可替换意象，conflict 写冲突引擎，tone 写语气；不得包含具体书名、人名、地名或专有设定。
 - 不要输出解释、不要 markdown、不要书名号。
@@ -934,7 +950,7 @@ ${project?.settings?.goldenThree !== false && chapter?.n <= 3 ? `
 
 /* ---------------- 7. 局部重写 ---------------- */
 
-export function repairMessages({ project, chapter, text, issues, flags = [], bibleBlock, characterBlock, factBlock = '', templateBlock, styleBlock = '', authorBlock = '' }) {
+export function repairMessages({ project, chapter, text, issues, flags = [], bibleBlock, outlineBlock = '', knowledgeBlock = '', characterBlock, factBlock = '', templateBlock, styleBlock = '', authorBlock = '' }) {
   const issueText = issues.map((it, i) =>
     `${i + 1}. 原文片段：「${it.quote}」\n   问题：${it.why || ''}\n   改法：${it.fix || ''}`).join('\n\n');
   const flagText = flags.length
@@ -948,6 +964,8 @@ export function repairMessages({ project, chapter, text, issues, flags = [], bib
 
 ${bibleBlock}
 
+${outlineBlock ? `【本章大纲（硬约束，修复不得偏离）】\n${outlineBlock}\n` : ''}
+${knowledgeBlock ? `${knowledgeBlock}\n` : ''}
 ${characterBlock}
 
 ${factBlock ? `【事实账本（硬约束）】\n${factBlock}\n` : ''}

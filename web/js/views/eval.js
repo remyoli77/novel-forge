@@ -6,13 +6,17 @@ import { S, refreshProject, emit } from '../store.js';
 let data = null;
 
 export async function render(root) {
+  const pid = S.project?.id;
+  if (!pid) return;
   root.innerHTML = `<div class="loading-line"></div>`;
   try {
-    data = await api.eval(S.project.id);
+    data = await api.eval(pid);
   } catch (e) {
+    if (S.view !== 'eval' || S.project?.id !== pid) return;
     root.innerHTML = `<div class="empty"><p>${esc(e.message)}</p></div>`;
     return;
   }
+  if (S.view !== 'eval' || S.project?.id !== pid) return;
   const L = data.ledger;
   const Q = data.quality || { summary: {}, trend: [], chapters: [], byModel: [], byTask: [] };
   const cases = data.cases || [];

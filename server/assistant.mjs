@@ -30,7 +30,7 @@ import { titleReadable } from './naming.mjs';
 export const ACTION_TYPES = [
   'none', 'diagnose', 'new_book',
   'patch_project', 'update_bible',
-  'generate_directions', 'generate_bible',
+  'generate_directions', 'generate_bible', 'generate_volumes',
   'generate_rulebook', 'relabel_rulebook', 'check_rules',
   'outline_one', 'outline_batch', 'outline_repair',
   'write_chapter', 'next_chapter', 'batch_write',
@@ -42,9 +42,9 @@ export const ACTION_TYPES = [
 export const ACTION_LABELS = {
   none: '组织回答', diagnose: '体检当前作品', new_book: '切换到新书开书',
   patch_project: '更新作品设定', update_bible: '更新设定圣经',
-  generate_directions: '换一批构思方向', generate_bible: '生成全书圣经',
+  generate_directions: '换一批构思方向', generate_bible: '生成全书圣经', generate_volumes: '生成分卷规划',
   generate_rulebook: '生成规则卡', relabel_rulebook: '整理规则卡标签', check_rules: '检查规则卡与账本',
-  outline_one: '生成章节大纲', outline_batch: '批量生成大纲', outline_repair: '按规则账本重建大纲',
+  outline_one: '生成章节大纲', outline_batch: '批量生成大纲', outline_repair: '修复章节大纲冲突',
   write_chapter: '写章节正文', next_chapter: '写下一章', batch_write: '批量写章节',
   repair_chapter: '定点修复章节', review_chapter: '重新审校章节',
   resume_job: '继续任务', resolve_conflict: '自动处理冲突并继续', cancel_job: '取消任务',
@@ -142,7 +142,7 @@ export function diagnoseProject(projectId, { runner } = {}) {
       }
     }
     if (!(p.volumes || []).length) {
-      add({ code: 'no_volumes', severity: 'warn', title: '还没有分卷规划', detail: '分卷决定全书节奏与各章位置，建议在构思页生成分卷。', suggest: 'outline_batch' });
+      add({ code: 'no_volumes', severity: 'warn', title: '还没有分卷规划', detail: '分卷决定全书节奏与各章位置，可以让助手直接生成分卷规划。', suggest: 'generate_volumes' });
     }
   }
 
@@ -156,36 +156,24 @@ export function diagnoseProject(projectId, { runner } = {}) {
   let written = 0;
   let words = 0;
   let approved = 0;
-  let checkedOutlines = 0;
+  let lastWrittenN = 0;
+  const loadedChapters = [];
 
   for (const meta of chapterMetas) {
     const n = meta.n;
     const ch = getChapter(projectId, n);
     if (!ch) continue;
+    loadedChapters.push({ n, ch });
     if (ch.status === 'approved') approved += 1;
     if (ch.text && ch.text.trim()) {
       written += 1;
       words += ch.wordCount || countWords(ch.text);
+      if (n > lastWrittenN) lastWrittenN = n;
     }
     const hasOutline = !!(ch.outline && (ch.outline.title || (ch.outline.beats || []).length));
     if (!hasOutline) {
       if (n <= target && !(ch.text || '').trim()) missingOutlines.push(n);
       continue;
-    }
-    // 大纲确定性校验只查前 40 章有正文/大纲的章节，避免超长书把诊断拖慢
-    if (checkedOutlines < 40) {
-      checkedOutlines += 1;
-      const ruleErrs = [
-        ...(validateOutlineRules(p, ch).issues || []),
-        ...(validateOutlineRuleMath(p, ch, { memory }).issues || []),
-        ...(validateOutlineNarrative(p, ch).issues || []),
-        ...(validateOutlineContinuity(p, ch, { memory }).issues || []),
-      ].filter((x) => x.level === 'error');
-      if (ruleErrs.length) {
-        ruleConflictChapters.push({ n, messages: ruleErrs.slice(0, 3).map((x) => `${x.where || 'outline'}：${x.message}`) });
-      }
-      const logicHigh = (ch.outline?.logicAudit?.issues || []).filter((x) => x.severity === 'high');
-      if (logicHigh.length) logicChapters.push({ n, messages: logicHigh.slice(0, 2).map((x) => x.why || x.message || '') });
     }
     if (ch.text && ch.text.trim()) {
       const score = ch.review?.composite;
@@ -194,6 +182,36 @@ export function diagnoseProject(projectId, { runner } = {}) {
       const highs = (ch.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false);
       if (highs.length) highIssueChapters.push({ n, score: score ?? null, count: highs.length, examples: highs.slice(0, 2).map((x) => clean(x.why || x.quote || '', 80)) });
     }
+  }
+  // 大纲确定性校验上限 40 章，但按优先级选窗（高危逻辑章 + 最近已写/待写活跃窗口 + 前排补齐），避免 40 章以上的长篇失明
+  const outlineCandidates = loadedChapters.filter(({ ch }) => !!(ch.outline && (ch.outline.title || (ch.outline.beats || []).length)));
+  const outlineCheckSet = new Set();
+  for (const { n, ch } of outlineCandidates) {
+    if ((ch.outline?.logicAudit?.issues || []).some((x) => x.severity === 'high')) outlineCheckSet.add(n);
+  }
+  const winStart = Math.max(1, lastWrittenN - 10);
+  const winEnd = Math.max(20, lastWrittenN + 15);
+  for (const { n } of outlineCandidates) {
+    if (outlineCheckSet.size >= 40) break;
+    if (n >= winStart && n <= winEnd) outlineCheckSet.add(n);
+  }
+  for (const { n } of outlineCandidates) {
+    if (outlineCheckSet.size >= 40) break;
+    outlineCheckSet.add(n);
+  }
+  for (const { n, ch } of outlineCandidates) {
+    if (!outlineCheckSet.has(n)) continue;
+    const ruleErrs = [
+      ...(validateOutlineRules(p, ch).issues || []),
+      ...(validateOutlineRuleMath(p, ch, { memory }).issues || []),
+      ...(validateOutlineNarrative(p, ch).issues || []),
+      ...(validateOutlineContinuity(p, ch, { memory }).issues || []),
+    ].filter((x) => x.level === 'error');
+    if (ruleErrs.length) {
+      ruleConflictChapters.push({ n, messages: ruleErrs.slice(0, 3).map((x) => `${x.where || 'outline'}：${x.message}`) });
+    }
+    const logicHigh = (ch.outline?.logicAudit?.issues || []).filter((x) => x.severity === 'high');
+    if (logicHigh.length) logicChapters.push({ n, messages: logicHigh.slice(0, 2).map((x) => x.why || x.message || '') });
   }
   if (missingOutlines.length) {
     add({
@@ -329,15 +347,42 @@ export function projectSnapshot(projectId, diag, runner) {
 
   const chapters = [...(p.chapters || [])].sort((x, y) => x.n - y.n);
   L.push('【章节列表】');
-  let listed = 0;
-  for (const meta of chapters) {
-    const n = meta.n;
-    const ch = getChapter(p.id, n) || {};
+  // 智能 20 章采样窗口：优先包含有问题章、最近已写 5 章、接下来待写 5 章，再用前排补齐，确保中长篇不失明
+  const loaded = chapters.map((meta) => {
+    const ch = getChapter(p.id, meta.n) || {};
     const hasText = !!(ch.text || '').trim();
     const o = ch.outline || {};
     const hasOutline = !!(o.title || (o.beats || []).length);
-    if (!hasText && !hasOutline && n > 12) continue;
-    if (listed >= 20) break;
+    return { meta, n: meta.n, ch, hasText, hasOutline };
+  });
+  const selectedNs = new Set();
+  for (const it of d.issues || []) {
+    if (Number(it.chapter) > 0 && selectedNs.size < 20) selectedNs.add(Number(it.chapter));
+  }
+  for (const item of loaded) {
+    if (selectedNs.size >= 20) break;
+    const hasHigh = (item.ch.review?.issues || []).some((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false);
+    const hasLogicHigh = (item.ch.outline?.logicAudit?.issues || []).some((x) => x.severity === 'high');
+    if (hasHigh || hasLogicHigh) selectedNs.add(item.n);
+  }
+  const writtenItems = loaded.filter((x) => x.hasText);
+  for (const item of writtenItems.slice(-5)) {
+    if (selectedNs.size >= 20) break;
+    selectedNs.add(item.n);
+  }
+  const lastWritten = writtenItems.length ? writtenItems[writtenItems.length - 1].n : 0;
+  for (const item of loaded.filter((x) => !x.hasText && x.n > lastWritten && (x.hasOutline || x.n <= target)).slice(0, 5)) {
+    if (selectedNs.size >= 20) break;
+    selectedNs.add(item.n);
+  }
+  for (const item of loaded) {
+    if (selectedNs.size >= 20) break;
+    if (!item.hasText && !item.hasOutline && item.n > 12) continue;
+    selectedNs.add(item.n);
+  }
+  const chosen = loaded.filter((x) => selectedNs.has(x.n)).sort((a, b) => a.n - b.n);
+  for (const { meta, n, ch, hasText, hasOutline } of chosen) {
+    const o = ch.outline || {};
     const parts = [`- 第${n}章《${ch.title || meta.title || ''}》｜${hasText ? `已写${ch.wordCount || meta.wordCount || countWords(ch.text)}字/${ch.status || meta.status}` : '未写'}`];
     if (ch.review?.composite != null) parts.push(`评分${ch.review.composite}/5`);
     const flags = (ch.flags || []).filter((f) => f.severity !== 'low').slice(0, 3).map((f) => `${f.type}:${cut(f.detail, 46)}`);
@@ -353,9 +398,8 @@ export function projectSnapshot(projectId, diag, runner) {
       if (hi.length) parts.push(`未解决high：${hi.join('；')}`);
     }
     L.push(parts.join('｜'));
-    listed += 1;
   }
-  if (chapters.length > 20) L.push(`（其余章节共 ${chapters.length} 章未逐一列出，可以问某一章）`);
+  if (chapters.length > chosen.length) L.push(`（已优先展示有问题/最近/待写共 ${chosen.length} 章，其余 ${chapters.length - chosen.length} 章未展开，可以指定章号提问）`);
   if (d.pausedJobs.length) L.push(`【暂停任务】${d.pausedJobs.slice(-2).map((j) => `${j.title}（${j.id}）：${cut(j.error || '', 200)}`).join('；')}`);
   if (d.activeJobs.length) L.push(`【进行中任务】${d.activeJobs.map((j) => `${j.title} ${j.progress}`).join('；')}`);
   if (d.failedJobs.length) L.push(`【失败或中断任务】${d.failedJobs.slice(-2).map((j) => `${j.title}：${cut(j.error || '', 150)}`).join('；')}`);
@@ -534,9 +578,9 @@ function applyProjectPatch(p, patch) {
       compressOverlong: '超长压缩', outlineLogicGate: '写前逻辑闸门', autoRebuildOutline: '大纲自动重建',
     };
     const nums = {
-      autoLoopRounds: ['自动闭环轮数', 1, 6], autoLoopAcceptScore: ['闭环通过分', 0, 5],
-      autoLoopRewriteBelow: ['闭环重写线', 0, 5], autoLoopMaxCost: ['闭环费用上限', 0, 1000],
-      autoRepairThreshold: ['自动修复阈值', 0, 5], repairBatchSize: ['修复批大小', 1, 20],
+      autoLoopRounds: ['自动闭环轮数', 1, 6, true], autoLoopAcceptScore: ['闭环通过分', 0, 5, false],
+      autoLoopRewriteBelow: ['闭环重写线', 0, 5, false], autoLoopMaxCost: ['闭环费用上限', 0, 1000, false],
+      autoRepairThreshold: ['自动修复阈值', 0, 5, false], repairBatchSize: ['修复批大小', 1, 20, true],
     };
     p.settings = p.settings || {};
     for (const [k, label] of Object.entries(bools)) {
@@ -547,9 +591,10 @@ function applyProjectPatch(p, patch) {
       p.settings[k] = bv;
       changed.push(`${label}→${bv ? '开' : '关'}`);
     }
-    for (const [k, [label, min, max]] of Object.entries(nums)) {
+    for (const [k, [label, min, max, isInt]] of Object.entries(nums)) {
       if (patch.settings[k] === undefined) continue;
-      const v = Math.round(Number(patch.settings[k]));
+      const raw = Number(patch.settings[k]);
+      const v = isInt ? Math.round(raw) : Math.round(raw * 10000) / 10000;
       if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${label}需在 ${min}–${max} 之间`);
       p.settings[k] = v;
       changed.push(`${label}→${v}`);
@@ -680,6 +725,7 @@ async function autoResolveJob(projectId, jobId, runner, onEvent = null) {
 
   let p = getProject(projectId);
   const fixes = [];
+  let repairedCount = 0;
   const failedSteps = (target.steps || []).filter((s) => s.status === 'failed' || s.error);
   const errText = [target.error, ...failedSteps.map((s) => s.error)].filter(Boolean).join('\n');
   // 用户自己按的暂停（没有具体失败原因）：直接继续即可
@@ -705,58 +751,28 @@ async function autoResolveJob(projectId, jobId, runner, onEvent = null) {
         const audit = validateRulebook(p, { strict: true });
         p.bible.rulebookAudit = { ok: audit.ok, issues: audit.issues };
         saveProject(p);
-        fixes.push(audit.ok ? '规则卡已重新生成并通过结构校验' : `规则卡已重生成，但仍有 ${audit.issues.filter((x) => x.level === 'error').length} 项结构错误`);
+        const afterErrs = audit.issues.filter((x) => x.level === 'error').length;
+        if (audit.ok || afterErrs < errs.length) repairedCount += 1;
+        fixes.push(audit.ok ? '规则卡已重新生成并通过结构校验' : `规则卡已重生成，但仍有 ${afterErrs} 项结构错误`);
       } catch (e) { fixes.push(`规则卡重生成失败：${e.message}`); }
       p = getProject(projectId);
     }
   }
 
-  // 2) 按失败步骤涉及的章节修大纲：缺大纲 → 生成；规则/叙事/逻辑冲突 → 对应修复器
+  // 2) 按失败步骤涉及的章节修大纲：缺大纲 → 生成；规则/叙事/逻辑冲突 → 依次综合修复
   for (const n of chapterNums.slice(0, 4)) {
-    let ch = getChapter(projectId, n);
+    const ch = getChapter(projectId, n);
     if (!ch) continue;
     if (!(ch.outline && (ch.outline.title || (ch.outline.beats || []).length))) {
       if (p.bible) {
         progress(`生成第${n}章大纲`, '失败步骤缺大纲，先补出这一章大纲');
-        try { await A.generateOutline(p, n); saveProject(p); fixes.push(`第${n}章大纲已生成`); } catch (e) { fixes.push(`第${n}章大纲生成失败：${e.message}`); }
+        try { await A.generateOutline(p, n); saveProject(p); repairedCount += 1; fixes.push(`第${n}章大纲已生成`); } catch (e) { fixes.push(`第${n}章大纲生成失败：${e.message}`); }
       }
       continue;
     }
-    ch = getChapter(projectId, n);
-    const ruleErrs = [
-      ...(validateOutlineRules(p, ch).issues || []),
-      ...(validateOutlineRuleMath(p, ch, { memory }).issues || []),
-    ].filter((x) => x.level === 'error');
-    if (ruleErrs.length) {
-      progress(`重建第${n}章大纲`, '按规则账本修正操作与状态变化（最多尝试 3 次）');
-      try {
-        const r = await A.regenerateOutlineForRuleConflict(p, n, { maxAttempts: 3 });
-        saveProject(p);
-        fixes.push(r.fixed ? `第${n}章大纲已按规则账本重建` : `第${n}章大纲重建 ${r.attempts} 次仍未通过：${formatRuleIssues(r.issues || []).slice(0, 160)}`);
-      } catch (e) { fixes.push(`第${n}章大纲重建失败：${e.message}`); }
-      continue;
-    }
-    ch = getChapter(projectId, n);
-    const narr = (validateOutlineNarrative(p, ch).issues || []).filter((x) => x.level === 'error');
-    if (narr.length) {
-      progress(`校正第${n}章大纲叙事数字`, '让大纲里的数字与写前账本一致');
-      try {
-        const r = await A.repairOutlineNarrative(p, n, { maxAttempts: 2 });
-        saveProject(p);
-        fixes.push(r.fixed ? `第${n}章大纲叙事数字已校正` : `第${n}章大纲叙事数字 ${r.attempts} 次仍未校正`);
-      } catch (e) { fixes.push(`第${n}章大纲叙事数字校正失败：${e.message}`); }
-      continue;
-    }
-    const logicAll = ch?.outline?.logicAudit?.issues || [];
-    const logicHigh = logicAll.filter((x) => x.severity === 'high');
-    if (logicHigh.length || /逻辑审校|逻辑硬伤/.test(errText)) {
-      progress(`修复第${n}章大纲逻辑硬伤`, '按审校问题重写冲突片段并复核');
-      try {
-        const r = await A.repairOutlineLogic(p, n, { issues: logicHigh.length ? logicHigh : logicAll, maxAttempts: 2 });
-        saveProject(p);
-        fixes.push(r.fixed ? `第${n}章大纲逻辑硬伤已修复` : `第${n}章大纲逻辑修复 ${r.attempts} 次仍未通过`);
-      } catch (e) { fixes.push(`第${n}章大纲逻辑修复失败：${e.message}`); }
-    }
+    const r = await A.repairOutlineComprehensive(p, n, { memory, progress, errText, forceRuleRebuild: false });
+    repairedCount += r.repaired;
+    fixes.push(...r.notes);
   }
 
   // 3) 低分 / 自动修复 / 自动闭环未通过：对相应章节做一轮定点修复
@@ -768,17 +784,22 @@ async function autoResolveJob(projectId, jobId, runner, onEvent = null) {
       try {
         const r = await A.repairFromReview(p, n, { maxIssues: 4 });
         saveProject(p);
-        fixes.push(`第${n}章已尝试定点修复：${r.before} → ${r.after}（应用 ${r.applied?.length || 0} 处）`);
+        const appliedCount = r.reverted ? 0 : (r.applied?.length || 0);
+        const improvedOrHold = !r.reverted && (r.after == null || r.before == null || r.after >= r.before);
+        if (appliedCount > 0 && improvedOrHold) repairedCount += 1;
+        fixes.push(`第${n}章已尝试定点修复：${r.before} → ${r.after}（应用 ${appliedCount} 处）`);
       } catch (e) { fixes.push(`第${n}章定点修复失败：${e.message}`); }
     }
   }
 
   const transient = /fetch failed|timeout|超时|terminated|网络|服务重启|interrupted|中断|429|rate|5\s*0\d/i.test(errText);
-  if (!fixes.length && !transient) {
+  if (repairedCount === 0 && !transient) {
+    const attemptedNote = fixes.length ? `已尝试处理但未能修通：${fixes.join('；')}。` : '没有找到可自动修复的项。';
     return {
       ok: false,
-      error: `没有找到可自动修复的项，需要人工处理：${clean(target.error || errText || '原因不明', 300)}`,
+      error: `${attemptedNote}需要人工处理：${clean(target.error || errText || '原因不明', 260)}`,
       fixes,
+      repairedCount,
       job: target,
     };
   }
@@ -787,7 +808,8 @@ async function autoResolveJob(projectId, jobId, runner, onEvent = null) {
     ok: true,
     job: runner.get(projectId, target.id) || updated || target,
     fixes,
-    summary: `已${fixes.length ? `处理并继续` : '继续'}任务「${target.title}」${fixes.length ? `：${fixes.join('；')}` : '（上次看起来是临时性错误）'}`,
+    repairedCount,
+    summary: `已${fixes.length ? '处理并继续' : '继续'}任务「${target.title}」${fixes.length ? `：${fixes.join('；')}` : '（上次看起来是临时性错误）'}`,
   };
 }
 
@@ -839,14 +861,48 @@ async function executeAction({ projectId, action, runner, onEvent = null }) {
     case 'generate_bible': {
       const p2 = requireProject(projectId);
       if (!p2.premise) throw new Error('还没有一句话设定，先告诉我故事想法');
+      if (runner && typeof runner.create === 'function') {
+        const { job, queuedNote } = makeJobSafely(runner, projectId, {
+          type: 'bible', title: '生成全书圣经',
+          steps: [{ id: 'bible', label: '生成全书圣经与规则卡', params: { direction: p2._direction || r0(p2) } }],
+          params: { source: 'assistant' },
+        });
+        return { ok: true, job, summary: `已开始生成全书圣经与规则卡${queuedNote}，完成后我会在这里告诉你。` };
+      }
       progress('生成全书圣经', '重新生成圣经与规则卡（真实模型可能需要 1–2 分钟）');
       const r = await A.generateBible(p2, p2._direction || r0(p2));
       saveProject(p2);
       return { ok: true, summary: `全书圣经已生成：${clean(r.bible?.logline || '', 80)}。`, result: { bible: r.bible } };
     }
 
+    case 'generate_volumes': {
+      const p2 = requireProject(projectId);
+      if (!p2.bible) throw new Error('还没有全书圣经，先让我生成圣经再规划分卷');
+      if (runner && typeof runner.create === 'function') {
+        const { job, queuedNote } = makeJobSafely(runner, projectId, {
+          type: 'volumes', title: '生成分卷规划',
+          steps: [{ id: 'volumes', label: '规划全书分卷结构', params: {} }],
+          params: { source: 'assistant' },
+        });
+        return { ok: true, job, summary: `已开始规划全书分卷${queuedNote}，完成后我会在这里告诉你。` };
+      }
+      progress('生成分卷规划', '按圣经与目标章数规划分卷结构');
+      const r = await A.generateVolumes(p2);
+      saveProject(p2);
+      return { ok: true, summary: `分卷规划已生成（共 ${(r.volumes || p2.volumes || []).length} 卷）。`, result: { volumes: r.volumes || p2.volumes } };
+    }
+
     case 'generate_rulebook': {
       const p2 = requireProject(projectId);
+      if (!p2.bible) throw new Error('还没有全书圣经，先让我生成圣经再生成规则卡');
+      if (runner && typeof runner.create === 'function') {
+        const { job, queuedNote } = makeJobSafely(runner, projectId, {
+          type: 'rulebook', title: '生成规则卡',
+          steps: [{ id: 'rulebook', label: '抽取规则卡并严格校验', params: {} }],
+          params: { source: 'assistant' },
+        });
+        return { ok: true, job, summary: `已开始生成规则卡${queuedNote}，完成后我会在这里告诉你。` };
+      }
       progress('生成规则卡', '按圣经抽取规则状态、操作与代价，并做严格校验');
       const r = await A.generateRulebook(p2);
       p2.bible = p2.bible || {};
@@ -907,14 +963,24 @@ async function executeAction({ projectId, action, runner, onEvent = null }) {
       const n = action.chapter;
       const ch = getChapter(projectId, n);
       if (!ch?.outline) throw new Error(`第${n}章还没有大纲，先让我生成大纲`);
-      progress(`重建第${n}章大纲`, '按规则账本修正操作与状态变化（最多尝试 3 次）');
-      const r = await A.regenerateOutlineForRuleConflict(p2, n, { maxAttempts: 3 });
-      saveProject(p2);
-      if (!r.fixed) {
-        const detail = formatRuleIssues(r.issues || []).slice(0, 300);
-        return { ok: false, summary: `第${n}章大纲重建 ${r.attempts} 次仍未通过：${detail}。需要到大纲页手工修正，或告诉我更具体的改法。`, result: r };
+      if (runner && typeof runner.create === 'function') {
+        const { job, queuedNote } = makeJobSafely(runner, projectId, {
+          type: 'outline-repair', title: `修复第${n}章大纲`,
+          steps: [{ id: 'outline_repair', label: `第${n}章：修复大纲冲突（规则/叙事/逻辑）`, params: { n, forceRuleRebuild: true } }],
+          params: { n, source: 'assistant' },
+        });
+        return { ok: true, job, summary: `已开始修复第${n}章大纲${queuedNote}，完成后我会在这里告诉你。` };
       }
-      return { ok: true, summary: `第${n}章大纲已按规则账本重建并通过校验（${r.attempts} 次尝试）。`, result: r };
+      const r = await A.repairOutlineComprehensive(p2, n, { memory, progress, forceRuleRebuild: true });
+      if (!r.ok) {
+        return {
+          ok: false,
+          noProgress: r.repaired === 0,
+          summary: `${r.notes.join('；')}。需要到大纲页手工修正，或告诉我更具体的改法。`,
+          result: r,
+        };
+      }
+      return { ok: true, summary: `${r.notes.join('；')}。`, result: r };
     }
 
     case 'write_chapter': {
@@ -959,13 +1025,34 @@ async function executeAction({ projectId, action, runner, onEvent = null }) {
       const n = action.chapter;
       const ch = getChapter(projectId, n);
       if (!ch?.text?.trim()) throw new Error(`第${n}章还没有正文，没法修复`);
+      if (runner && typeof runner.create === 'function') {
+        const { job, queuedNote } = makeJobSafely(runner, projectId, {
+          type: 'repair-chapter', title: `定点修复第${n}章`,
+          steps: [{ id: 'repair_chapter', label: `第${n}章：按审校问题定点修复`, params: { n, maxIssues: action.maxIssues || 4 } }],
+          params: { n, maxIssues: action.maxIssues || 4, source: 'assistant' },
+        });
+        return { ok: true, job, summary: `已开始定点修复第${n}章${queuedNote}，完成后我会在这里告诉你。` };
+      }
+      const beforeHighs = (ch.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false).length;
       progress(`定点修复第${n}章`, '按审校问题分批修改并复核（可能需要几十秒）');
       const r = await A.repairFromReview(p2, n, { maxIssues: action.maxIssues || 4 });
       saveProject(p2);
-      if (r.after != null && r.before != null && r.after < r.before) {
-        return { ok: true, summary: `第${n}章定点修复：${r.before} → ${r.after}（应用 ${r.applied?.length || 0} 处，跳过 ${r.skipped?.length || 0} 处）。修复后分数反而下降，但改动已保留在版本记录，可在写作页回滚或让我再试一次。`, result: r };
+      const chAfter = getChapter(projectId, n);
+      const afterHighs = (chAfter?.review?.issues || []).filter((x) => x.severity === 'high' && x.status !== 'fixed' && x.quoteVerified !== false).length;
+      const appliedCount = r.reverted ? 0 : (r.applied?.length || 0);
+      const scoreDropped = r.after != null && r.before != null && r.after < r.before;
+      const noProgress = Boolean(r.reverted) || appliedCount === 0 || (scoreDropped && afterHighs >= beforeHighs);
+      const resPayload = { ...r, beforeHighs, afterHighs, noProgress };
+      if (r.reverted) {
+        return { ok: true, noProgress: true, summary: `第${n}章定点修复后复审未改善，已自动回滚原稿（${r.revertReason || '复审变差'}；high 仍为 ${afterHighs} 条），建议到写作页人工审阅。`, result: resPayload };
       }
-      return { ok: true, summary: `第${n}章定点修复完成：${r.before ?? '—'} → ${r.after ?? '—'}（应用 ${r.applied?.length || 0} 处${r.skipped?.length ? `，跳过 ${r.skipped.length} 处` : ''}）。`, result: r };
+      if (scoreDropped) {
+        return { ok: true, noProgress, summary: `第${n}章定点修复：${r.before} → ${r.after}（应用 ${appliedCount} 处，跳过 ${r.skipped?.length || 0} 处；high ${beforeHighs}→${afterHighs}）。修复后分数反而下降，但改动已保留在版本记录，可在写作页回滚或人工调整。`, result: resPayload };
+      }
+      if (appliedCount === 0) {
+        return { ok: true, noProgress: true, summary: `第${n}章定点修复未能应用修改（应用 0 处，跳过 ${r.skipped?.length || 0} 处；high 仍为 ${afterHighs} 条），建议到写作页人工审阅。`, result: resPayload };
+      }
+      return { ok: true, noProgress, summary: `第${n}章定点修复完成：${r.before ?? '—'} → ${r.after ?? '—'}（应用 ${appliedCount} 处${r.skipped?.length ? `，跳过 ${r.skipped.length} 处` : ''}；high ${beforeHighs}→${afterHighs}）。`, result: resPayload };
     }
 
     case 'review_chapter': {
@@ -973,6 +1060,14 @@ async function executeAction({ projectId, action, runner, onEvent = null }) {
       const n = action.chapter;
       const ch = getChapter(projectId, n);
       if (!ch?.text?.trim()) throw new Error(`第${n}章还没有正文，先让我写这一章`);
+      if (runner && typeof runner.create === 'function') {
+        const { job, queuedNote } = makeJobSafely(runner, projectId, {
+          type: 'review-chapter', title: `审校第${n}章`,
+          steps: [{ id: 'review', label: `第${n}章：主审 + 对抗审并行复核`, params: { n } }],
+          params: { n, source: 'assistant' },
+        });
+        return { ok: true, job, summary: `已开始重新审校第${n}章${queuedNote}，完成后我会在这里告诉你。` };
+      }
       progress(`重新审校第${n}章`, '主审 + 对抗审并行复核');
       const r = await A.reviewChapter(p2, n);
       saveProject(p2);
@@ -1026,7 +1121,7 @@ function defaultReplyFor(type) {
   const map = {
     diagnose: '我先看一下当前作品的状态。',
     patch_project: '好的，我来改设定。', update_bible: '好的，我来更新设定圣经。',
-    generate_directions: '好，换一批方向。', generate_bible: '好，重新生成全书圣经。',
+    generate_directions: '好，换一批方向。', generate_bible: '好，重新生成全书圣经。', generate_volumes: '好，规划全书分卷。',
     generate_rulebook: '好，重新生成规则卡。', relabel_rulebook: '好，整理规则卡标签。', check_rules: '我检查一下规则卡和账本。',
     outline_one: '好，列这一章大纲。', outline_batch: '好，批量列大纲。', outline_repair: '好，先按规则账本修这章大纲。',
     write_chapter: '好，来写这一章。', next_chapter: '好，写下一章。', batch_write: '好，批量写这几章。',
@@ -1059,13 +1154,16 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
     temperature: 0.25,
     maxTokens: 1800,
   });
+  // 将书稿助手规划调用纳入项目成本与用量账本（在执行动作前落盘，避免被后续 saveProject 覆盖）
+  A.account(p, { ...res, task: res.task || 'assistant_plan' });
+  saveProject(p);
   const plan = res.data || {};
   const modelReply = clean(plan.reply, 500);
   let action = normalizeAction(plan.action, p, diag);
   const lastText = lastUser.content || '';
   // 用户明确要求“全部处理完/自动处理/闭环”，或这是（自动继续）轮次 → 本轮动作完成后继续下一轮
   const wantsAll = /(自动继续|全部处理|都处理|全处理|处理完|闭环|全部解决|都解决|所有问题|这些问题|剩余问题|把.{0,8}(问题|冲突|异常).{0,10}(处理|解决|修)|直到.{0,8}(完成|解决|没有))/.test(lastText);
-  let autoContinue = plan.autoContinue === true || (wantsAll && action.type !== 'none');
+  let autoContinue = plan.autoContinue === true || plan.action?.autoContinue === true || (wantsAll && action.type !== 'none');
   if (action.type === 'none' || action.type === 'new_book') autoContinue = false;
 
   // 明确要新开一本：交给开书策划，前端会切到“新书”上下文
@@ -1096,7 +1194,7 @@ export async function assistantTurn({ projectId, messages = [], runner, onEvent 
     const status = e.status ? `（${e.status}）` : '';
     exec = { ok: false, error: `${e.message}${status}`, summary: '', job: null };
   }
-  if (exec.ok === false) autoContinue = false;
+  if (exec.ok === false || exec.noProgress === true) autoContinue = false;
   const replyParts = [modelReply || defaultReplyFor(action.type)];
   if (exec.summary) replyParts.push(exec.summary);
   if (exec.ok === false && exec.error) replyParts.push(`操作未完成：${exec.error}`);

@@ -7,7 +7,7 @@
  */
 import { api } from '../api.js';
 import { $, $$, esc, toast, confirmDialog } from '../ui.js';
-import { S, createProject, navigate, loadProject, startTrial } from '../store.js';
+import { S, on, createProject, navigate, loadProject, startTrial } from '../store.js';
 import * as progress from '../progress.js';
 import { openWorkReader } from './library.js';
 
@@ -34,18 +34,19 @@ const TIERS = [
 const ACTION_LABELS = {
   none: '组织回答', diagnose: '体检当前作品', new_book: '切换到新书开书',
   patch_project: '更新作品设定', update_bible: '更新设定圣经', generate_directions: '换一批构思方向',
-  generate_bible: '生成全书圣经', generate_rulebook: '生成规则卡', relabel_rulebook: '整理规则卡标签',
+  generate_bible: '生成全书圣经', generate_volumes: '生成分卷规划', generate_rulebook: '生成规则卡', relabel_rulebook: '整理规则卡标签',
   check_rules: '检查规则卡与账本', outline_one: '生成章节大纲', outline_batch: '批量生成大纲',
-  outline_repair: '按规则账本重建大纲', write_chapter: '写章节正文', next_chapter: '写下一章',
+  outline_repair: '修复章节大纲冲突', write_chapter: '写章节正文', next_chapter: '写下一章',
   batch_write: '批量写章节', repair_chapter: '定点修复章节', review_chapter: '重新审校章节',
   resume_job: '继续任务', resolve_conflict: '自动处理冲突并继续', cancel_job: '取消任务',
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fresh = () => ({
-  mode: null, pid: null, messages: [], histories: {}, brief: null, busy: false,
+  mode: null, pid: null, lastGlobalPid: null, messages: [], histories: {}, brief: null, busy: false,
   producing: null, dirIndex: 0, tier: 'chapter1', busyProduce: false,
   diagnosis: null, diagnosisPid: null, jobs: [], live: null,
+  autoLoopActive: false, abortAuto: false,
 });
 const state = fresh();
 let loaded = false;
@@ -60,6 +61,7 @@ function load() {
     if (!raw || typeof raw !== 'object') return;
     state.mode = raw.mode === 'new' || raw.mode === 'book' ? raw.mode : null;
     state.pid = raw.pid || null;
+    state.lastGlobalPid = raw.lastGlobalPid || null;
     state.brief = raw.brief || null;
     state.dirIndex = Number(raw.dirIndex) || 0;
     state.tier = TIERS.some((t) => t.id === raw.tier) ? raw.tier : 'chapter1';
@@ -81,32 +83,57 @@ function saveSession() {
     const keys = Object.keys(state.histories);
     if (keys.length > 8) for (const k of keys.slice(0, keys.length - 8)) delete state.histories[k];
     localStorage.setItem(LS_KEY, JSON.stringify({
-      mode: state.mode, pid: state.pid, messages: state.messages.slice(-40),
+      mode: state.mode, pid: state.pid, lastGlobalPid: state.lastGlobalPid, messages: state.messages.slice(-40),
       histories: state.histories, brief: state.brief, dirIndex: state.dirIndex, tier: state.tier,
     }));
   } catch {}
 }
 
-/** 进入页面时决定上下文：没有明确选“新开一本”且当前有作品 → 绑定到当前作品。 */
+/** 进入页面时决定上下文：若全局当前作品发生了新建/切换，自动解除“新开一本”锁定并绑定到新作品。 */
 function resolveContext() {
   if (!loaded) { load(); loaded = true; }
-  if (state.mode === 'new') { state.pid = null; return; }
+  const globalPid = S.project?.id || null;
+  const globalChanged = !!globalPid && globalPid !== state.lastGlobalPid;
+  if (state.mode === 'new' && !globalChanged) { state.pid = null; return; }
   if (S.project) {
-    if (state.mode === 'book' && state.pid === S.project.id) return;
-    if (state.mode === 'book' && state.pid) state.histories[state.pid] = state.messages.slice(-40);
-    if (state.mode !== 'book' || state.pid !== S.project.id) {
-      state.mode = 'book';
-      state.pid = S.project.id;
-      state.messages = (state.histories[state.pid] || []).slice(-40);
-      state.diagnosis = null; state.diagnosisPid = null; state.producing = null;
+    if (state.mode === 'book' && state.pid === S.project.id) {
+      state.lastGlobalPid = globalPid;
+      return;
     }
+    if (state.mode === 'book' && state.pid) state.histories[state.pid] = state.messages.slice(-40);
+    else if (state.mode === 'new') state.histories[NEW_KEY] = state.messages.slice(-40);
+    state.mode = 'book';
+    state.pid = S.project.id;
+    state.lastGlobalPid = globalPid;
+    state.messages = (state.histories[state.pid] || []).slice(-40);
+    state.diagnosis = null; state.diagnosisPid = null; state.producing = null;
+    saveSession();
   } else if (state.mode !== 'new') {
     if (state.mode === 'book' && state.pid) state.histories[state.pid] = state.messages.slice(-40);
-    state.mode = 'new'; state.pid = null;
+    state.mode = 'new'; state.pid = null; state.lastGlobalPid = null;
     state.messages = (state.histories[NEW_KEY] || []).slice(-40);
     state.producing = null; state.diagnosis = null; state.diagnosisPid = null;
   }
 }
+
+// 监听全局项目新建/切换：人工新建长篇或从项目库切换作品后，对话页自动同步到新作品
+on('project', () => {
+  const globalPid = S.project?.id || null;
+  if (!globalPid || globalPid === state.lastGlobalPid) return;
+  if (!loaded) { load(); loaded = true; }
+  if (state.mode === 'book' && state.pid) state.histories[state.pid] = state.messages.slice(-40);
+  else if (state.mode === 'new') state.histories[NEW_KEY] = state.messages.slice(-40);
+  state.mode = 'book';
+  state.pid = globalPid;
+  state.lastGlobalPid = globalPid;
+  state.messages = (state.histories[globalPid] || []).slice(-40);
+  state.diagnosis = null; state.diagnosisPid = null; state.producing = null;
+  saveSession();
+  if (S.view === 'studio') {
+    const viewEl = $('#view');
+    if (viewEl) render(viewEl);
+  }
+});
 
 function pushMessage(pid, msg) {
   const key = pid || NEW_KEY;
@@ -139,6 +166,9 @@ function liveHtml() {
   const L = liveVisible();
   if (!L) return '';
   const secs = fmtSecs(L.startedAt);
+  const stopBtn = state.autoLoopActive
+    ? `<button class="btn sm ghost" id="st-stop-auto" ${state.abortAuto ? 'disabled' : ''}>${state.abortAuto ? '本轮结束后停止' : '停止自动继续'}</button>`
+    : '';
   if (L.kind === 'job') {
     const chips = { running: '进行中', queued: '排队中', done: '已完成', paused: '已暂停', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
     const steps = L.steps || [];
@@ -153,7 +183,7 @@ function liveHtml() {
     return `<div class="chat-msg assistant">
       <div class="chat-who">墨</div>
       <div class="chat-bubble live job ${esc(L.status || 'running')}">
-        <div class="live-head">${spinner}<strong>${esc(L.title || '任务')}</strong><span class="chip ${L.status === 'done' ? 'ok' : L.status === 'paused' ? 'warn' : L.status === 'failed' ? 'bad' : 'plain'} tiny">${esc(chips[L.status] || L.status || '')}</span><span class="live-time">${secs}s</span></div>
+        <div class="live-head">${spinner}<strong>${esc(L.title || '任务')}</strong><span class="chip ${L.status === 'done' ? 'ok' : L.status === 'paused' ? 'warn' : L.status === 'failed' ? 'bad' : 'plain'} tiny">${esc(chips[L.status] || L.status || '')}</span><span class="live-time">${secs}s</span>${stopBtn}</div>
         <div class="live-bar ${pct == null || L.status === 'queued' ? 'indeterminate' : ''}"><i style="${pct == null || L.status === 'queued' ? '' : `width:${pct}%`}"></i></div>
         <div class="live-meta tiny muted">${esc(meta)}</div>
         ${total ? `<div class="live-steps">${steps.slice(0, 8).map((s) => `<div class="live-step ${esc(s.status || 'pending')}"><span class="dot ${esc(s.status || 'pending')}"></span><span class="live-step-label">${esc(s.label || s.id)}</span><span class="tiny muted">${esc(chips[s.status] || s.status || '')}</span></div>`).join('')}${steps.length > 8 ? `<div class="tiny muted">还有 ${steps.length - 8} 步…</div>` : ''}</div>` : ''}
@@ -164,17 +194,30 @@ function liveHtml() {
   return `<div class="chat-msg assistant">
     <div class="chat-who">墨</div>
     <div class="chat-bubble live plan">
-      <div class="live-head"><span class="live-spin"></span><strong>${esc(L.stage || '正在理解你的请求…')}</strong><span class="live-time">${secs}s</span></div>
+      <div class="live-head"><span class="live-spin"></span><strong>${esc(L.stage || '正在理解你的请求…')}</strong><span class="live-time">${secs}s</span>${stopBtn}</div>
       <div class="live-bar indeterminate"><i></i></div>
       <div class="live-meta tiny muted">${esc(L.detail || '助手正在处理，请稍候；完成、暂停或失败都会显示在这里')}</div>
     </div>
   </div>`;
 }
 
+function bindLiveActions() {
+  const btn = $('#st-stop-auto');
+  if (!btn || btn.dataset.bound) return;
+  btn.dataset.bound = '1';
+  btn.addEventListener('click', () => {
+    state.abortAuto = true;
+    btn.disabled = true;
+    btn.textContent = '本轮结束后停止';
+    toast('已收到停止请求，本轮动作结束后将停止自动继续', '');
+  });
+}
+
 function paintLive() {
   const slot = $('#st-live-slot');
   if (slot) {
     slot.innerHTML = liveHtml();
+    bindLiveActions();
     const list = $('#st-list');
     if (list) list.scrollTop = list.scrollHeight;
   }
@@ -298,7 +341,13 @@ function briefHtml() {
   const platforms = S.templates?.platforms || [];
   return `
     <div class="grid-2">
-      <div class="field"><label>书名</label><input class="input" id="st-title" value="${esc(b.title)}" /></div>
+      <div class="field">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <label style="margin:0">书名</label>
+          <button class="btn tiny ghost" type="button" id="st-reroll-title" style="padding:1px 6px;font-size:11px">换个顺口书名</button>
+        </div>
+        <input class="input" id="st-title" value="${esc(b.title)}" />
+      </div>
       <div class="field"><label>计划章数</label><input class="input" id="st-chapters" type="number" step="1" min="6" max="120" value="${esc(b.chapterCount)}" /></div>
     </div>
     <div class="field"><label>一句话设定（主角+处境+代价）</label>
@@ -514,6 +563,7 @@ function bindProgress() {
 function paintChat() {
   const list = $('#st-list');
   if (list) list.innerHTML = chatHtml();
+  bindLiveActions();
   $$('[data-example]', list || document).forEach((b) => b.addEventListener('click', () => {
     const input = $('#st-input');
     if (input) { input.value = b.dataset.example; input.focus(); }
@@ -535,7 +585,7 @@ async function switchContext(key) {
   state.producing = null;
   state.diagnosis = null; state.diagnosisPid = null; state.jobs = [];
   if (key === NEW_KEY) {
-    state.mode = 'new'; state.pid = null;
+    state.mode = 'new'; state.pid = null; state.lastGlobalPid = S.project?.id || null;
     state.messages = (state.histories[NEW_KEY] || []).slice(-40);
     saveSession();
     render($('#view'));
@@ -618,7 +668,7 @@ async function runJob(pid, jobId, tag) {
         setLiveJob(pid, { id: jobId, title: tag || job.title || '任务', status: 'running', steps: job.steps || [] }, tag);
       }
     }
-    const outStep = [...(job.steps || [])].reverse().find((s) => ['postprocess', 'write', 'outline', 'outline_batch', 'review', 'chronicle'].includes(s.id) && typeof s.output === 'string' && s.output.trim());
+    const outStep = [...(job.steps || [])].reverse().find((s) => ['postprocess', 'write', 'outline', 'outline_batch', 'outline_repair', 'repair_chapter', 'review', 'chronicle', 'bible', 'volumes', 'rulebook'].includes(s.id) && typeof s.output === 'string' && s.output.trim());
     const lastOut = outStep?.output || [...(job.steps || [])].reverse().map((s) => s.output).find((x) => typeof x === 'string' && x.trim());
     clearLiveJob(jobId);
     if (job.status === 'done') {
@@ -643,10 +693,10 @@ async function runJob(pid, jobId, tag) {
 }
 
 async function loadBookPanel(pid) {
-  if (!pid) return;
+  if (!pid) return null;
   try {
     const [d, jr] = await Promise.all([api.diagnose(pid), api.jobs(pid).catch(() => ({ jobs: [] }))]);
-    if (!(state.mode === 'book' && state.pid === pid)) return;
+    if (!(state.mode === 'book' && state.pid === pid)) return d;
     state.diagnosis = d; state.diagnosisPid = pid; state.jobs = jr.jobs || [];
     paintBookPanel();
     const cur = state.producing && state.producing.pid === pid ? state.producing : null;
@@ -666,11 +716,13 @@ async function loadBookPanel(pid) {
       state.producing = null;
       paintProgress();
     }
+    return d;
   } catch (e) {
     if (state.mode === 'book' && state.pid === pid) {
       const box = $('#st-book');
       if (box) box.innerHTML = `<div class="tiny muted">体检失败：${esc(e.message)}</div>`;
     }
+    return null;
   }
 }
 
@@ -711,6 +763,7 @@ async function produce(root) {
       lengthPlan: { targetChapters: b.chapterCount, wordsPerChapter: b.wordsPerChapter, volumes: 1 },
       settings: { ...(b.settings || {}), autoLoop: b.settings?.autoLoop !== false, goldenThree: true },
     });
+    api.namingAdopt({ title: b.title, premise: b.premise, genre: b.genre, platform: b.platform }).catch(() => {});
     // 切到这本书的上下文，后面的任务与对话都留在当前书上
     state.histories[NEW_KEY] = state.messages.slice(-40);
     state.mode = 'book'; state.pid = p.id; state.messages = [];
@@ -798,6 +851,34 @@ function bindBrief(root) {
     state.tier = r.value;
     saveSession();
   }));
+  $('#st-reroll-title', root)?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const b = readBriefForm(root);
+    if (!b) return;
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '换名中…';
+    try {
+      const r = await api.namingInstant({
+        genre: b.genre, platform: b.platform, pov: b.pov, style: b.styles || [],
+        titleStyle: 'shortdrama', count: 3, mode: 'title',
+        current: { title: b.title, premise: b.premise },
+        recent: [{ title: b.title, premise: b.premise }],
+      });
+      const cand = (r.candidates || []).find((c) => c?.title && c.title !== b.title) || r.candidates?.[0];
+      if (!cand?.title) return toast(r.warning || '暂时没刷出新书名，再点一次试试', 'err');
+      const titleInput = $('#st-title', root);
+      if (titleInput) titleInput.value = cand.title;
+      if (state.brief) state.brief.title = cand.title;
+      saveSession();
+      toast(`已换书名：${cand.title}`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
+  });
   $('#st-produce', root)?.addEventListener('click', () => produce(root));
   $('#st-full', root)?.addEventListener('click', openFullForm);
   $('#st-full-empty')?.addEventListener('click', openFullForm);
@@ -826,6 +907,7 @@ async function openFullForm() {
       lengthPlan: { targetChapters: b.chapterCount, wordsPerChapter: b.wordsPerChapter, volumes: 1 },
       settings: { ...(b.settings || {}), goldenThree: true },
     });
+    api.namingAdopt({ title: b.title, premise: b.premise, genre: b.genre, platform: b.platform }).catch(() => {});
     state.histories[NEW_KEY] = state.messages.slice(-40);
     state.mode = 'book'; state.pid = p.id; state.messages = [];
     saveSession();
@@ -835,6 +917,22 @@ async function openFullForm() {
 }
 
 /* ---------------- 对话发送 ---------------- */
+
+function diagSignature(d) {
+  const issues = Array.isArray(d?.issues) ? d.issues : [];
+  const sig = issues.map((x) => `${x.code || ''}:${x.chapter ?? x.jobId ?? ''}:${x.title || ''}`).sort().join('|');
+  return { count: issues.length, sig };
+}
+
+function actionSignature(a) {
+  if (!a || typeof a !== 'object') return 'none';
+  return `${a.type || 'none'}:${a.chapter ?? ''}:${a.from ?? ''}-${a.to ?? ''}:${a.jobId ?? ''}`;
+}
+
+function getBookHistory(pid) {
+  if (state.mode === 'book' && state.pid === pid) return state.messages;
+  return state.histories[pid] || [];
+}
 
 async function send() {
   if (state.busy) return;
@@ -846,6 +944,8 @@ async function send() {
   const bookMode = state.mode === 'book' && !!state.pid;
   const pid = bookMode ? state.pid : null;
   state.busy = true;
+  state.abortAuto = false;
+  state.autoLoopActive = false;
   saveSession();
   paintChat();
   startLive(pid, bookMode ? '正在理解你的请求…' : '正在理解你的想法…', bookMode ? '助手正在读取当前作品状态并选择动作' : '开书策划正在整理设定卡');
@@ -853,7 +953,7 @@ async function send() {
     if (!bookMode) {
       const r = await progress.track('开书策划', () => api.chatTurn({ messages: state.messages }), { detail: '整理设定卡' });
       clearLive();
-      state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
+      pushMessage(null, { role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
       if (r.ready && r.brief) {
         state.brief = r.brief;
         state.dirIndex = 0;
@@ -865,18 +965,28 @@ async function send() {
     }
 
     // 书稿助手：单轮 → 若用户要求“全部处理完/自动处理”或服务端计划 autoContinue=true，
-    // 则自动进入下一轮（重读诊断 → 选下一个动作 → 等任务完成/自动修复冲突 → 继续），直到没有可自动处理的问题或达到轮数上限。
+    // 则自动进入下一轮（重读诊断 → 选下一个动作 → 等任务完成/自动修复冲突 → 继续），
+    // 并带无进展/重复动作熔断与手动停止控制，直到清零或交回人工。
     const MAX_ROUNDS = 12;
     let round = 0;
+    let lastActionKey = '';
+    let stagnantRounds = 0;
+    let prevDiag = state.diagnosisPid === pid ? state.diagnosis : null;
     for (;;) {
       const isAuto = round > 0;
       if (isAuto) {
-        state.live = { pid, kind: 'plan', stage: `继续处理剩余问题（第 ${round + 1} 轮）…`, detail: '助手正在重新体检当前作品并选择下一步', startedAt: Date.now() };
-        ensureLiveTick(); paintLive();
+        state.autoLoopActive = true;
+        if (state.mode === 'book' && state.pid === pid) {
+          state.live = { pid, kind: 'plan', stage: `继续处理剩余问题（第 ${round + 1} 轮）…`, detail: '助手正在重新体检当前作品并选择下一步', startedAt: Date.now() };
+          ensureLiveTick(); paintLive();
+        }
       }
+      const beforeDiag = prevDiag || (await api.diagnose(pid).catch(() => null));
+      const beforeInfo = diagSignature(beforeDiag);
+      const recentMsgs = getBookHistory(pid).slice(-12);
       const sendMessages = isAuto
-        ? [...state.messages.slice(-12), { role: 'user', content: '（自动继续）请根据当前诊断继续处理剩余问题，直到全部处理完或只剩需要人工决定的事；如果已经没有可自动处理的问题，请选 none，并总结已经处理了什么、还需要人工做什么。' }]
-        : state.messages.slice(-12);
+        ? [...recentMsgs, { role: 'user', content: '（自动继续）请根据当前诊断继续处理剩余问题，直到全部处理完或只剩需要人工决定的事；如果已经没有可自动处理的问题，请选 none，并总结已经处理了什么、还需要人工做什么。' }]
+        : recentMsgs;
       const r = await progress.track('书稿助手', () => api.chatTurnStream({ projectId: pid, messages: sendMessages }, (ev) => {
         if (ev.type === 'plan') {
           const label = ev.action?.type && ev.action.type !== 'none'
@@ -889,10 +999,10 @@ async function send() {
       }), { detail: isAuto ? `自动继续第 ${round + 1} 轮` : '理解意图并执行' });
       if (r.contextSwitch === 'new') {
         clearLive();
-        const bookMsgs = state.messages.slice();
+        const bookMsgs = getBookHistory(pid).slice();
         if (bookMsgs.length && bookMsgs[bookMsgs.length - 1].role === 'user' && bookMsgs[bookMsgs.length - 1].content === text) bookMsgs.pop();
         state.histories[pid] = bookMsgs.slice(-40);
-        state.mode = 'new'; state.pid = null;
+        state.mode = 'new'; state.pid = null; state.lastGlobalPid = S.project?.id || null;
         state.messages = [
           { role: 'user', content: text },
           { role: 'assistant', content: r.reply || '好，我们新开一本。先说说想写什么故事？' },
@@ -905,37 +1015,62 @@ async function send() {
         render($('#view'));
         return;
       }
-      state.messages.push({ role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
-      saveSession();
+      if (r.autoContinue === true) state.autoLoopActive = true;
       clearLive();
-      paintChat();
+      pushMessage(pid, { role: 'assistant', content: r.reply || '（没听清，再说一句？）' });
       let jobFinal = null;
       if (r.job?.id) {
-        state.producing = jobToProducing({ ...r.job, projectId: pid }, state.diagnosis);
-        state.producing.tag = r.job.title || r.action?.type || '任务';
-        paintProgress();
-        setLiveJob(pid, { ...r.job, projectId: pid }, r.job.title || '任务');
+        if (state.mode === 'book' && state.pid === pid) {
+          state.producing = jobToProducing({ ...r.job, projectId: pid }, state.diagnosis);
+          state.producing.tag = r.job.title || r.action?.type || '任务';
+          paintProgress();
+          setLiveJob(pid, { ...r.job, projectId: pid }, r.job.title || '任务');
+        }
         jobFinal = await runJob(pid, r.job.id, r.job.title || '任务');
       }
       if (r.action?.type && r.action.type !== 'none') {
         if (S.project?.id === pid) { try { await loadProject(pid); } catch {} }
       }
-      await loadBookPanel(pid);
+      const afterDiag = await loadBookPanel(pid);
+      prevDiag = afterDiag;
+      const afterInfo = diagSignature(afterDiag);
+      const curActionKey = actionSignature(r.action);
       const jobOk = !jobFinal || jobFinal.status === 'done';
-      const shouldContinue = r.autoContinue === true && r.action?.type !== 'none' && r.ok !== false && jobOk;
-      if (!shouldContinue) break;
+      const jobNoProgress = Boolean(jobFinal?.steps?.some((s) => s.noProgress));
+      const noProgress = Boolean(r.result?.noProgress || jobNoProgress);
+      const shouldContinue = r.autoContinue === true && r.action?.type !== 'none' && r.ok !== false && jobOk && !noProgress;
+      if (!shouldContinue) {
+        if (r.autoContinue === true && noProgress) {
+          pushMessage(pid, { role: 'assistant', content: '【自动处理已停止】本轮修复未产生有效改进，已自动停止继续循环，请到对应页面人工查看。' });
+        }
+        break;
+      }
+      if (state.abortAuto) {
+        pushMessage(pid, { role: 'assistant', content: '【自动处理已停止】已按你的要求在本轮结束后停止继续处理。' });
+        break;
+      }
+      const noDiagProgress = beforeDiag && afterDiag && afterInfo.sig === beforeInfo.sig && afterInfo.count >= beforeInfo.count;
+      stagnantRounds = noDiagProgress ? stagnantRounds + 1 : 0;
+      if ((round > 0 && curActionKey === lastActionKey && noDiagProgress) || stagnantRounds >= 2) {
+        const actName = ACTION_LABELS[r.action?.type] || r.action?.type || '该操作';
+        pushMessage(pid, { role: 'assistant', content: `【自动处理已熔断】连续尝试「${actName}」后诊断问题未减少（剩余 ${afterInfo.count} 项），为避免重复消耗已自动停止；请到对应页面人工处理。` });
+        break;
+      }
       if (round + 1 >= MAX_ROUNDS) {
         pushMessage(pid, { role: 'assistant', content: `【自动处理】已连续处理 ${MAX_ROUNDS} 轮，还有未处理完的事项；你再说一句「继续处理剩余问题」我就接着往下做，或先看右侧「需要处理」。` });
         break;
       }
+      lastActionKey = curActionKey;
       round += 1;
     }
   } catch (e) {
     clearLive();
-    state.messages.push({ role: 'assistant', content: `（助手暂时没接上：${e.message}）` });
+    pushMessage(pid, { role: 'assistant', content: `（助手暂时没接上：${e.message}）` });
     toast(e.message, 'err');
   } finally {
     state.busy = false;
+    state.autoLoopActive = false;
+    state.abortAuto = false;
     saveSession();
     paintChat();
     if (state.mode !== 'book') paintBrief();
