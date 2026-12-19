@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>墨炉 Novel Forge · 本地优先、零依赖的 AI 长篇小说创作工作台</title>
+<meta name="description" content="把写一部长篇拆成可审计、可回滚、可干预的工程流水线：模型负责想象力，系统负责不跑偏。Node 24+ 零依赖，内置零 Key 试用示例。" />
+<style>
+:root, :root[data-theme="paper"] {
+  --paper: #f6f3ec;
+  --paper-2: #fdfbf6;
+  --paper-3: #efeae0;
+  --surface: #fffdf8;
+  --ink: #1d1b18;
+  --ink-2: #4b463e;
+  --ink-3: #7f786c;
+  --line: #e2dccf;
+  --line-2: #cfc7b6;
+  --accent: #b0442c;
+  --accent-soft: #f4e6df;
+  --accent-ink: #7e2f1e;
+  --teal: #3c5a66;
+  --teal-soft: #e6edef;
+  --ok: #4e6b47;
+  --warn: #a8762c;
+  --shadow: 0 2px 6px rgba(40,32,20,.05), 0 14px 34px -18px rgba(40,32,20,.22);
+  --shadow-lg: 0 26px 68px -28px rgba(32,24,14,.32);
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", Georgia, serif;
+  --sans: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+}
+:root[data-theme="ink"] {
+  --paper: #16181c;
+  --paper-2: #1d2026;
+  --paper-3: #252931;
+  --surface: #20232a;
+  --ink: #eeebe4;
+  --ink-2: #c5c0b6;
+  --ink-3: #8f8a80;
+  --line: #31353e;
+  --line-2: #434854;
+  --accent: #cf6745;
+  --accent-soft: #3a2923;
+  --accent-ink: #f0b199;
+  --teal: #7ea7b5;
+  --teal-soft: #24333a;
+  --ok: #8fb98a;
+  --warn: #d6a95c;
+  --shadow: 0 2px 6px rgba(0,0,0,.28), 0 16px 38px -18px rgba(0,0,0,.62);
+  --shadow-lg: 0 28px 72px -24px rgba(0,0,0,.75);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--ink);
+  background:
+    radial-gradient(960px 560px at 8% -6%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 62%),
+    radial-gradient(840px 520px at 94% 18%, color-mix(in srgb, var(--teal) 10%, transparent), transparent 60%),
+    var(--paper);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; text-decoration: none; }
+code, pre { font-family: var(--mono); }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+
+/* 顶栏 */
+.nav {
+  position: sticky; top: 0; z-index: 30;
+  background: color-mix(in srgb, var(--paper-2) 84%, transparent);
+  backdrop-filter: blur(14px) saturate(1.1);
+  border-bottom: 1px solid var(--line);
+}
+.nav::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1.5px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 45%, transparent) 28%, color-mix(in srgb, var(--teal) 45%, transparent) 62%, transparent);
+}
+.nav-in {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  height: 64px;
+}
+.brand { display: flex; align-items: center; gap: 11px; }
+.seal {
+  width: 34px; height: 34px; border-radius: 9px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent));
+  color: #fff8f2; font-family: var(--serif); font-size: 19px; font-weight: 700;
+  display: grid; place-items: center;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.32), 0 4px 12px -3px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.brand-t { font-family: var(--serif); font-size: 17px; font-weight: 700; letter-spacing: .04em; }
+.brand-t small { font-family: var(--sans); font-size: 11.5px; font-weight: 400; color: var(--ink-3); margin-left: 6px; }
+.nav-links { display: flex; gap: 20px; align-items: center; font-size: 13.5px; color: var(--ink-2); }
+.nav-links a:hover { color: var(--accent); }
+.nav-actions { display: flex; gap: 8px; align-items: center; }
+
+/* 按钮与胶囊 */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 9px 18px; border-radius: 9px; font-size: 13.5px; font-weight: 500;
+  border: 1px solid var(--line-2); background: linear-gradient(180deg, var(--surface), var(--paper-2));
+  color: var(--ink); cursor: pointer; transition: .16s ease;
+  box-shadow: 0 1px 2px rgba(0,0,0,.04);
+}
+.btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); transform: translateY(-1px); box-shadow: var(--shadow); }
+.btn.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 90%, #fff), var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 86%, #000); color: #fff8f3;
+  box-shadow: 0 4px 14px -3px color-mix(in srgb, var(--accent) 52%, transparent), inset 0 1px 0 rgba(255,255,255,.26);
+}
+.btn.primary:hover { box-shadow: 0 8px 20px -4px color-mix(in srgb, var(--accent) 60%, transparent); }
+.btn.sm { padding: 6px 12px; font-size: 12.5px; border-radius: 8px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 11px; border-radius: 99px; font-size: 12px; font-weight: 500;
+  background: var(--accent-soft); color: var(--accent-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.pill.teal { background: var(--teal-soft); color: var(--teal); border-color: color-mix(in srgb, var(--teal) 24%, transparent); }
+.pill.plain { background: var(--surface); color: var(--ink-2); border-color: var(--line); }
+
+/* Hero */
+.hero { padding: 64px 0 46px; text-align: center; }
+.hero-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 20px; }
+.hero h1 {
+  font-family: var(--serif); font-size: clamp(32px, 5vw, 52px);
+  line-height: 1.22; letter-spacing: .02em; margin: 0 0 16px;
+}
+.hero h1 em {
+  font-style: normal; color: var(--accent);
+  background: linear-gradient(120deg, var(--accent), var(--teal));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.hero-sub {
+  max-width: 740px; margin: 0 auto 28px; color: var(--ink-2); font-size: 16.5px; line-height: 1.8;
+}
+.hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 36px; }
+.browser-frame {
+  border-radius: 16px; overflow: hidden; border: 1px solid var(--line-2);
+  background: var(--surface); box-shadow: var(--shadow-lg);
+}
+.browser-bar {
+  display: flex; align-items: center; gap: 8px; padding: 10px 16px;
+  background: var(--paper-3); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink-3);
+}
+.b-dots { display: flex; gap: 6px; }
+.b-dots i { width: 10px; height: 10px; border-radius: 50%; display: block; background: var(--line-2); }
+.b-dots i:first-child { background: #d67662; }
+.b-dots i:nth-child(2) { background: #d7ad5c; }
+.b-dots i:nth-child(3) { background: #7ca374; }
+.b-url {
+  margin: 0 auto; padding: 3px 14px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px;
+}
+.browser-frame img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+
+/* 区块通用 */
+section { padding: 54px 0; }
+.sec-head { margin-bottom: 28px; }
+.sec-eyebrow {
+  font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase;
+  color: var(--accent); margin-bottom: 6px;
+}
+.sec-head h2 {
+  font-family: var(--serif); font-size: clamp(24px, 3vw, 32px); margin: 0 0 8px; letter-spacing: .02em;
+}
+.sec-head p { margin: 0; color: var(--ink-2); max-width: 720px; }
+
+/* 网格与卡片 */
+.grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.card {
+  background: linear-gradient(180deg, var(--surface), var(--paper-2));
+  border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px;
+  box-shadow: var(--shadow); transition: border-color .16s ease, transform .16s ease;
+}
+.card:hover { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); transform: translateY(-2px); }
+.card h3 {
+  font-family: var(--serif); font-size: 17px; margin: 0 0 8px;
+  padding-left: 10px; border-left: 3px solid var(--accent); line-height: 1.35;
+}
+.card p { margin: 0; color: var(--ink-2); font-size: 13.8px; }
+.card ul { margin: 10px 0 0 18px; padding: 0; color: var(--ink-2); font-size: 13.5px; }
+.card li { margin-bottom: 5px; }
+
+/* 指标条 */
+.metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-top: 26px; }
+.metric {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+  text-align: center; box-shadow: var(--shadow); position: relative; overflow: hidden;
+}
+.metric::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2.5px;
+  background: linear-gradient(90deg, var(--accent), var(--teal));
+}
+.metric b { display: block; font-family: var(--serif); font-size: 24px; color: var(--ink); }
+.metric span { font-size: 12px; color: var(--ink-3); }
+
+/* 对比表 */
+.cmp-card { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.cmp-bad {
+  padding: 12px 14px; border-radius: 10px; font-size: 13px; color: var(--ink-3);
+  background: color-mix(in srgb, var(--paper-3) 70%, transparent); border: 1px dashed var(--line-2);
+}
+.cmp-good {
+  padding: 12px 14px; border-radius: 10px; font-size: 13px; color: var(--ink);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.cmp-tag { font-size: 11px; font-weight: 600; display: block; margin-bottom: 4px; }
+.cmp-bad .cmp-tag { color: var(--ink-3); }
+.cmp-good .cmp-tag { color: var(--accent); }
+
+/* 交互画廊 */
+.gallery-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.g-tab {
+  padding: 7px 14px; border-radius: 99px; font-size: 13px; cursor: pointer;
+  border: 1px solid var(--line-2); background: var(--surface); color: var(--ink-2);
+  transition: .15s ease;
+}
+.g-tab:hover { border-color: var(--accent); color: var(--ink); }
+.g-tab.on { background: var(--accent); border-color: var(--accent); color: #fff8f3; font-weight: 500; }
+.gallery-stage {
+  display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, .75fr); gap: 20px; align-items: start;
+}
+.gallery-img-box {
+  border-radius: 14px; overflow: hidden; border: 1px solid var(--line-2);
+  background: var(--surface); box-shadow: var(--shadow-lg);
+}
+.gallery-img-box img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+.gallery-meta { position: sticky; top: 82px; }
+.gallery-thumbs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 16px; }
+.thumb {
+  border-radius: 9px; overflow: hidden; border: 2px solid var(--line); cursor: pointer;
+  background: var(--surface); transition: .15s ease; padding: 0; text-align: left;
+}
+.thumb img { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; }
+.thumb span { display: block; padding: 5px 8px; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thumb.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* 架构分层可视化 */
+.arch-stack { display: flex; flex-direction: column; gap: 10px; }
+.arch-layer {
+  display: grid; grid-template-columns: 185px 1fr; gap: 16px; align-items: center;
+  padding: 16px 20px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--surface); box-shadow: var(--shadow);
+}
+.arch-label { font-family: var(--serif); font-weight: 700; font-size: 15px; color: var(--accent); }
+.arch-label small { display: block; font-family: var(--mono); font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+.arch-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.arch-chip {
+  padding: 4px 10px; border-radius: 7px; font-size: 12.5px; color: var(--ink-2);
+  background: var(--paper-3); border: 1px solid var(--line);
+}
+.arch-chip strong { color: var(--ink); font-weight: 600; }
+.arch-arrow { text-align: center; color: var(--ink-3); font-size: 12px; line-height: 1; }
+
+/* 闭环步骤条 */
+.flow-steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 22px; }
+.f-step {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 12px;
+  position: relative;
+}
+.f-step .n {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--accent); color: #fff8f2; font-size: 12px; font-weight: 700; margin-bottom: 8px;
+}
+.f-step.gate { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
+.f-step b { display: block; font-family: var(--serif); font-size: 14px; margin-bottom: 4px; }
+.f-step span { font-size: 12px; color: var(--ink-2); line-height: 1.55; display: block; }
+
+/* 代码块 */
+.code-box {
+  position: relative; background: #1d1f24; color: #f1ede4;
+  border-radius: 12px; padding: 18px 20px; overflow-x: auto;
+  font-size: 13px; line-height: 1.75; border: 1px solid rgba(255,255,255,.08);
+}
+.copy-btn {
+  position: absolute; right: 12px; top: 12px; padding: 5px 11px; border-radius: 7px;
+  border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #f5f1e8;
+  font-size: 12px; cursor: pointer;
+}
+.copy-btn:hover { background: rgba(255,255,255,.18); }
+
+/* 表格 */
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+th { background: var(--paper-3); font-weight: 600; color: var(--ink-2); font-size: 12.5px; }
+tr:last-child td { border-bottom: 0; }
+
+/* 折叠详解 */
+details.deep {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  padding: 14px 18px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.03);
+}
+details.deep[open] { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); }
+details.deep summary {
+  cursor: pointer; font-family: var(--serif); font-size: 15.5px; font-weight: 600;
+  list-style: none; display: flex; align-items: center; justify-content: space-between;
+}
+details.deep summary::after { content: "+"; font-family: var(--mono); color: var(--accent); font-size: 18px; }
+details.deep[open] summary::after { content: "−"; }
+details.deep .d-body { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); color: var(--ink-2); font-size: 13.8px; }
+details.deep .d-body code { background: var(--paper-3); padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: var(--accent-ink); }
+
+/* Lightbox */
+.lb {
+  position: fixed; inset: 0; z-index: 80; background: rgba(14,13,12,.82); backdrop-filter: blur(6px);
+  display: none; place-items: center; padding: 28px; cursor: zoom-out;
+}
+.lb.open { display: grid; }
+.lb img { max-width: 94vw; max-height: 88vh; border-radius: 12px; box-shadow: 0 30px 90px rgba(0,0,0,.6); }
+.lb-cap { color: #f3eee4; font-size: 13px; margin-top: 10px; text-align: center; }
+
+footer {
+  padding: 36px 0 48px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 13px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px;
+}
+
+@media (max-width: 980px) {
+  .nav-links { display: none; }
+  .metrics { grid-template-columns: repeat(2, 1fr); }
+  .grid-2, .grid-3, .grid-4, .cmp-card, .gallery-stage, .flow-steps { grid-template-columns: 1fr; }
+  .gallery-thumbs { grid-template-columns: repeat(2, 1fr); }
+  .arch-layer { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top">
+      <span class="seal">墨</span>
+      <span class="brand-t">墨炉 <small>Novel Forge</small></span>
+    </a>
+    <nav class="nav-links">
+      <a href="#why">为什么做</a>
+      <a href="#gallery">界面预览</a>
+      <a href="#trial">零 Key 试用</a>
+      <a href="#architecture">实现原理</a>
+      <a href="#modules">核心子系统</a>
+      <a href="#quality">质量保障</a>
+    </nav>
+    <div class="nav-actions">
+      <button class="btn sm" id="theme-toggle" title="切换纸墨 / 夜墨主题">切换夜墨</button>
+      <a class="btn sm primary" href="#trial">30 秒试用</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <!-- Hero -->
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-badges">
+        <span class="pill">Node.js 24+ · 零第三方依赖</span>
+        <span class="pill teal">node:sqlite (WAL) · 100% 本地优先</span>
+        <span class="pill plain">内置零 Key 试用示例</span>
+        <span class="pill plain">105 项自动化回归通过</span>
+        <span class="pill plain">AGPL-3.0 开源</span>
+      </div>
+      <h1>把长篇创作变成<em>可审计、可回滚、可干预</em>的工程流水线</h1>
+      <p class="hero-sub">
+        <strong>墨炉 Novel Forge</strong> 是一款面向长篇小说的本地优先 AI Agent 创作工作台。<br />
+        无需 <code>npm install</code>，不依赖云端托管；模型负责想象力，确定性规则账本、上下文硬预算与双盲审校闭环负责让长篇写到上百章也不跑偏。
+      </p>
+      <div class="hero-cta">
+        <a class="btn primary" href="#trial">🚀 30 秒本地零 Key 试用</a>
+        <a class="btn" href="#gallery">🖼️ 浏览 10 张实机界面</a>
+        <a class="btn" href="#architecture">🏗️ 阅读架构与实现原理</a>
+        <a class="btn" href="../README.md">📄 返回 README</a>
+      </div>
+
+      <div class="browser-frame">
+        <div class="browser-bar">
+          <span class="b-dots"><i></i><i></i><i></i></span>
+          <span class="b-url">http://127.0.0.1:4477/#studio</span>
+          <span>纸墨主题 · 对话开书与书稿助手</span>
+        </div>
+        <img src="./screenshots/07-studio.png" alt="墨炉对话开书与书稿助手主界面" data-zoom="对话开书 & 书稿助手 · 纸墨主题（内置零 Key 示例书）" />
+      </div>
+
+      <div class="metrics">
+        <div class="metric"><b>0</b><span>第三方 npm 依赖</span></div>
+        <div class="metric"><b>11</b><span>创作与审计工作区</span></div>
+        <div class="metric"><b>16 条</b><span>可配置审校规范</span></div>
+        <div class="metric"><b>6 套</b><span>WCAG AA 东方主题</span></div>
+        <div class="metric"><b>105</b><span>自动化回归全通过</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 为什么做 -->
+  <section id="why">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Problem & Engineering Solution</div>
+        <h2>为什么通用聊天框写长篇会在第 20 章崩掉？</h2>
+        <p>长篇小说的难点从来不是「生成一段漂亮文字」，而是跨几十上百章的因果自洽、数值守恒与可控修订。</p>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>设定遗忘 & 上下文溢出</h3>
+          <div class="cmp-card">
+            <div class="cmp-bad"><span class="cmp-tag">传统聊天框</span>对话越拉越长，早期人物动机、世界禁忌被窗口挤掉。</div>
+            <div class="cmp-good"><span class="cmp-tag">墨炉解法</span><strong>55% 硬预算编排</strong>：圣经/规则账本/按章快照/近邻摘要/BM25 分级拼装，每块 Token 透明可见。</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>数值算错 & 道具凭空出现</h3>
+          <div class="cmp-card">
+            <div class="cmp-bad"><span class="cmp-tag">传统聊天框</span>修为层数、剩余次数、已锁起/遗失的道具全靠模型“猜着写”。</div>
+            <div class="cmp-good"><span class="cmp-tag">墨炉解法</span><strong>0-Token 规则账本 + 物证账本</strong>：写前核对加减结余与物件状态，冲突先重建大纲，绝不带病写正文。</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>角色跨时空“剧透”</h3>
+          <div class="cmp-card">
+            <div class="cmp-bad"><span class="cmp-tag">传统聊天框</span>重写前文或长线推进时，角色突然知道后面才揭晓的秘密。</div>
+            <div class="cmp-good"><span class="cmp-tag">墨炉解法</span><strong>按章时点快照 <code>characterStateAt(name, n)</code></strong> + 知识边界隔离，只注入截至本章已发生的事实。</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>审校幻觉 & 越改越差</h3>
+          <div class="cmp-card">
+            <div class="cmp-bad"><span class="cmp-tag">传统聊天框</span>模型编造不存在的问题，整章重写把好段落改毁且找不回原稿。</div>
+            <div class="cmp-good"><span class="cmp-tag">墨炉解法</span><strong>双审+第三票 + 引文逐字核验 + 最佳版本自动回滚</strong>，所有版本 Append-Only 留档可并排 Diff。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 交互式界面预览 -->
+  <section id="gallery">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Interactive Tour</div>
+        <h2>10 张实机高清截图 · 全工作区沉浸浏览</h2>
+        <p>全部截图来自随包内置零 Key 示例书《示例长篇》（1440×900 HiDPI），点击标签切换模块，点击大图可高清放大。</p>
+      </div>
+      <div class="gallery-tabs" id="gallery-tabs"></div>
+      <div class="gallery-stage">
+        <div class="gallery-img-box">
+          <img id="g-main-img" src="./screenshots/07-studio.png" alt="界面预览" />
+        </div>
+        <div class="card gallery-meta">
+          <h3 id="g-title">对话开书 & 书稿助手</h3>
+          <p id="g-desc"></p>
+          <ul id="g-points"></ul>
+          <div style="margin-top:16px">
+            <button class="btn sm" id="g-zoom-btn">🔍 放大查看原图</button>
+          </div>
+        </div>
+      </div>
+      <div class="gallery-thumbs" id="gallery-thumbs"></div>
+    </div>
+  </section>
+
+  <!-- 30 秒零 Key 试用 -->
+  <section id="trial">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Zero-Key Local Trial</div>
+        <h2>30 秒本地启动 · 无需 API Key 即可完整试用</h2>
+        <p>只需本机安装 Node.js 24+，零 <code>npm install</code>，启动后点一下「试用示例」就能零成本体验全套功能。</p>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>第一步：本地启动服务</h3>
+          <div class="code-box" style="margin-top:12px">
+            <button class="copy-btn" data-copy="git clone https://github.com/remyoli77/novel-forge.git&#10;cd novel-forge&#10;node server/index.mjs">复制命令</button>
+<pre style="margin:0">git clone https://github.com/remyoli77/novel-forge.git
+cd novel-forge
+node server/index.mjs
+# 浏览器打开 http://127.0.0.1:4477</pre>
+          </div>
+          <ul>
+            <li><strong>零依赖启动</strong>：不下载 node_modules，直接用 Node 24 原生 <code>node:sqlite</code> 与 <code>node:http</code>。</li>
+            <li><strong>桌面体验</strong>：Windows 可直接双击 <code>启动墨炉.vbs</code> 以独立 App 窗口启动并开启断电自动续跑。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>第二步：一键载入「试用示例」</h3>
+          <p style="margin-top:8px">打开界面后，点击项目库弹窗、对话页横幅或作品库里的 <strong>「试用示例」</strong> 按钮（调用 <code>POST /api/trial/seed</code>）：</p>
+          <ul>
+            <li>秒级载入随包静态示例书 <code>demo/seed-bundle.json</code>（圣经 + 规则卡 + 分卷 + 3 章大纲 + 2 章正文 + 审校 + 记忆 + 素材 + 评估基线）。</li>
+            <li><strong>不消耗任何 Token</strong>，自动落盘到作品库，可直接体验阅读器、上下文透视、版本 Diff、四格式导出与 6 套主题切换。</li>
+            <li>准备正式创作时，点左下角齿轮填入你自己的 OpenAI / DeepSeek / 通义 / GLM / Kimi / Ollama 等接口即可无缝切换。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 架构与实现原理 -->
+  <section id="architecture">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Architecture & How It Works</div>
+        <h2>系统架构与核心实现原理</h2>
+        <p>严格单向分层依赖（上层调用下层，下层绝不反向耦合），配合六条承重墙不变量保证长篇工程稳定性。</p>
+      </div>
+
+      <div class="arch-stack">
+        <div class="arch-layer">
+          <div class="arch-label">1. 交互层<small>web/ · 23 个 ESM 模块</small></div>
+          <div class="arch-chips">
+            <span class="arch-chip"><strong>11 个工作区视图</strong>（对话/作品库/构思/简介/大纲/写作/设定/时间线/素材/评估/审校规范）</span>
+            <span class="arch-chip"><strong>appearance.js</strong> 6 套主题 + 毛玻璃壁纸</span>
+            <span class="arch-chip"><strong>fx.js</strong> 单委托涟漪 & rAF 纸面追光</span>
+          </div>
+        </div>
+        <div class="arch-arrow">▼ fetch / SSE (/api/events) / NDJSON (/api/chat) ▼</div>
+        <div class="arch-layer">
+          <div class="arch-label">2. 接口与编排层<small>index.mjs · pipeline.mjs · assistant.mjs</small></div>
+          <div class="arch-chips">
+            <span class="arch-chip"><strong>手写 REST 路由</strong>（仅 127.0.0.1）</span>
+            <span class="arch-chip"><strong>Assistant 白名单动作规划</strong> + NDJSON 15s 心跳</span>
+            <span class="arch-chip"><strong>JobRunner</strong> Step 落盘先行 + 200字 Checkpoint + 跨章预取 + 后台审校</span>
+            <span class="arch-chip"><strong>只读 MCP</strong>（8 工具 · Bearer Token · 审计日志）</span>
+          </div>
+        </div>
+        <div class="arch-arrow">▼ 多 Agent 编排 + 确定性门禁校验 ▼</div>
+        <div class="arch-layer">
+          <div class="arch-label">3. 决策、记忆与门禁层<small>agents.mjs · memory.mjs · rulebook.mjs · checks.mjs</small></div>
+          <div class="arch-chips">
+            <span class="arch-chip"><strong>6 角色 Agent</strong>（Architect / Outliner / Writer / Critic / Adversary / Chronicler）</span>
+            <span class="arch-chip"><strong>assembleContext</strong> 55% 硬预算装配</span>
+            <span class="arch-chip"><strong>characterStateAt</strong> 按章时点状态</span>
+            <span class="arch-chip"><strong>0-Token 门禁</strong>（规则账本 / 物证 / mustAvoid / MinHash / 引文核验 / 最佳版本回滚）</span>
+          </div>
+        </div>
+        <div class="arch-arrow">▼ 多平台兼容网关 + 本地事务存储 ▼</div>
+        <div class="arch-layer">
+          <div class="arch-label">4. 网关与存储层<small>llm.mjs · store.mjs · export.mjs · library.mjs</small></div>
+          <div class="arch-chips">
+            <span class="arch-chip"><strong>llm.mjs</strong> 平台能力自动识别 + 150s 流式看门狗</span>
+            <span class="arch-chip"><strong>node:sqlite (WAL)</strong> 事务写 + chapter_commits 账本</span>
+            <span class="arch-chip"><strong>.local-secrets.json</strong> 密钥物理隔离</span>
+            <span class="arch-chip"><strong>export.mjs + zip.mjs</strong> 零依赖 DOCX / EPUB / 平台 ZIP</span>
+          </div>
+        </div>
+      </div>
+
+      <h3 style="font-family:var(--serif);margin:32px 0 8px;font-size:19px">单章自动闭环流水线（写 → 审 → 修 → 记）</h3>
+      <div class="flow-steps">
+        <div class="f-step gate"><span class="n">1</span><b>写前硬门禁</b><span>规则账本推演 + 物证持有检查 + 大纲逻辑审计，冲突先按账本重建大纲。</span></div>
+        <div class="f-step"><span class="n">2</span><b>预算装配</b><span><code>assembleContext</code> 在 55% 预算内拼装圣经、按章状态、近邻正文与 BM25 素材。</span></div>
+        <div class="f-step"><span class="n">3</span><b>流式写正文</b><span>SSE 实时出字，每 200 字落盘 Checkpoint，支持随时暂停与断点续写。</span></div>
+        <div class="f-step gate"><span class="n">4</span><b>双审 + 核验</b><span>0-Token 检查 + 主审/对抗审并行（分歧触发第三票）+ 引文逐字核验防幻觉。</span></div>
+        <div class="f-step gate"><span class="n">5</span><b>闭环精修</b><span>代码裁定通过/定点修/重写，复用复审省去重复调用，改差自动回滚最优版本。</span></div>
+        <div class="f-step"><span class="n">6</span><b>记忆与落盘</b><span>Chronicler 抽取事实/物证/伏笔，写入不可变提交账本并自动同步作品库。</span></div>
+      </div>
+
+      <h3 style="font-family:var(--serif);margin:34px 0 12px;font-size:19px">六条工程不变量（系统承重墙）</h3>
+      <div class="grid-3">
+        <div class="card"><h3>INV-1 记忆唯一写入口</h3><p>只有 <code>applyChronicle()</code> 能写入人物/事实/伏笔/时间线，草稿或编辑绝不污染长期设定库。</p></div>
+        <div class="card"><h3>INV-2 落盘先行</h3><p>每个 Job Step 结束立即落库，流式生成每 200 字落盘 Checkpoint，断电重启可断点续跑。</p></div>
+        <div class="card"><h3>INV-3 上下文硬预算</h3><p>严格限制在 <code>contextWindow × 0.55</code> 内，超限时按块优先级裁剪，而非粗暴截断文本。</p></div>
+        <div class="card"><h3>INV-4 已定稿不静默覆盖</h3><p>重开/重写已定稿章节须二次确认并展示下游影响预览，回滚后自动标记下游 <code>stale</code>。</p></div>
+        <div class="card"><h3>INV-5 版本 Append-Only</h3><p><code>chapter.versions</code> 只追加不删减，回滚等于新增指向旧文本的版本，全历史可并排 Diff。</p></div>
+        <div class="card"><h3>INV-6 Mock 与真模同契约</h3><p><code>mock.mjs</code> 与 <code>prompts.mjs</code> 共享同一 JSON 契约，保证零 Key 演练与 105 项回归真实有效。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 核心子系统实现详述 -->
+  <section id="modules">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Implementation Deep Dive</div>
+        <h2>核心子系统怎么实现？（源码级拆解）</h2>
+        <p>展开任意条目，查看关键算法、数据结构与边界处理方式。</p>
+      </div>
+
+      <details class="deep" open>
+        <summary>1. 上下文预算编排与按章时点快照 · server/memory.mjs</summary>
+        <div class="d-body">
+          <code>assembleContext(project, n)</code> 将上下文拆成带优先级的命名区块，把不变的全书圣经、题材文风前置以最大化命中模型 Prefix Cache；<code>characterStateAt(name, n)</code> 遍历事实账本中 <code>chapter &lt;= n</code> 且未在 <code>n</code> 之前失效（<code>retiredChapter</code>）的记录，还原该角色在写第 <code>n</code> 章当下的位置、状态、持有物与知情集合；素材召回采用中文 2-gram BM25 叠加查询词字面覆盖率与单源上限（≤2 条）混合重排。
+        </div>
+      </details>
+
+      <details class="deep">
+        <summary>2. 确定性规则账本与 0-Token 门禁 · server/rulebook.mjs &amp; checks.mjs &amp; continuity.mjs</summary>
+        <div class="d-body">
+          建卡时 <code>validateRulebook({ strict: true })</code> 检查孤儿数值状态（无任何操作可改）和未定义动词；大纲层按章累计数值状态（支持解析中文数字与 <code>47→46</code> 箭头语法，严格区分 <code>min: null</code> 与 <code>min: 0</code>）；正文层 <code>runChecks()</code> 在 0 Token 下完成 <code>mustAvoid</code> 全文多处精准扫描（兼容「把票递上来」动宾分离且不误伤「开门/当铺」）、AI 腔套话统计、句长波动率与近 40 章 MinHash 查重。
+        </div>
+      </details>
+
+      <details class="deep">
+        <summary>3. 双审校、引文核验与自动闭环防震荡 · server/agents.mjs &amp; verdict.mjs</summary>
+        <div class="d-body">
+          <code>reviewSnapshot()</code> 并行发起主审与对抗审，若任一维度分差 ≥ 1 或总分差 ≥ 0.8，自动对争议维度发起第三票裁决；<code>verifyReviewQuotes()</code> 逐条回查正文，过滤模型编造引文；<code>autoLoopChapter()</code> 由代码 <code>decideVerdict()</code> 判定通过/定点修/重写，并在定点修 <code>repairFromReview()</code> 后<strong>直接复用其复审结果</strong>省去重复双审，定点无进展自动升级重写或停手，全程保存最优快照防止改差留在稿中，且支持 <code>AbortController</code> 即时暂停/取消。
+        </div>
+      </details>
+
+      <details class="deep">
+        <summary>4. 任务编排、跨章预取与并发审校 · server/pipeline.mjs</summary>
+        <div class="d-body">
+          <code>JobRunner</code> 维护单活动队列与 SQLite 持久化步骤状态；批量连写启用 <code>lookaheadNext</code>（写第 N 章正文时并行预取第 N+1 章大纲，待正文落盘后再安全合并）和 <code>deferReview</code>（第 N 章编年史完成后将审校放入后台与第 N+1 章正文并行，每条后台审校绑定独立 <code>AbortController</code>，暂停/取消/删项目时立即中止，合并前校验项目未被删除）。
+        </div>
+      </details>
+
+      <details class="deep">
+        <summary>5. 书稿助手 NDJSON 流式协议与 Job 化 · server/assistant.mjs &amp; studio.mjs</summary>
+        <div class="d-body">
+          <code>/api/chat</code> 在流式模式下设置 <code>requestTimeout = 0</code> 并每 15 秒发送 <code>{"type":"ping"}</code> 防断流，实时推送 <code>plan → progress → result</code>；模型规划仅能命中 20+ 白名单动作且经 <code>normalizeAction()</code> 强校验；圣经/分卷/规则卡/大纲修复/修章等耗时动作全部 Job 化入队；前端多轮自动闭环带 <code>stagnantRounds >= 2</code> 熔断器与随时停止按钮。
+        </div>
+      </details>
+
+      <details class="deep">
+        <summary>6. 起名基因库与卡池自进化 · server/naming.mjs &amp; themePool.mjs</summary>
+        <div class="d-body">
+          <code>titleReadable()</code> 拦截 14+ 字无停顿憋气长句、虚词堆砌与陈词模板；<code>titleCatchinessScore()</code> 按题材平台对身份反差、动作目标与钩子打分；支持 <code>skipPool: true</code> 跳过旧池现想，淘汰反馈会直接移出劣质卡并降低基因权重，采纳好书名则正反馈回流，<code>trimThemePool()</code> 自动定期清洗不顺口旧卡。
+        </div>
+      </details>
+
+      <details class="deep">
+        <summary>7. 密钥物理隔离、只读 MCP 与零依赖 DOCX/EPUB 打包 · store.mjs &amp; mcp.mjs &amp; export.mjs</summary>
+        <div class="d-body">
+          API Key 物理存放在 <code>data/.local-secrets.json</code>，绝不进 SQLite 与导出迁移包；备份接口严格限制备份目录与安全文件名防止路径穿越；<code>export.mjs</code> 自动清洗 XML 1.0 非法控制字符并补全 <code>word/_rels/document.xml.rels</code>，配合 <code>zip.mjs</code> 零依赖生成合规 DOCX/EPUB；只读 MCP 默认关闭，启用后采用 24 字节随机 Bearer Token 与 200 条调用审计日志。
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 质量保障与模型矩阵 -->
+  <section id="quality">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Quality Assurance & Open Source</div>
+        <h2>自动化测试矩阵与多角色模型建议</h2>
+        <p>所有测试均在隔离临时目录运行，零 API Key 即可跑通完整回归验证。</p>
+      </div>
+      <div class="grid-2">
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>测试命令</th><th>覆盖范围</th></tr></thead>
+            <tbody>
+              <tr><td><code>npm test</code></td><td><strong>105 项全量回归</strong>（规则账本、一致性、密钥隔离、双审回滚、书稿助手、起名卡池、HTTP 全链路）</td></tr>
+              <tr><td><code>npm run ci:health</code></td><td>服务冷启与健康接口校验</td></tr>
+              <tr><td><code>npm run smoke</code></td><td>端到端烟雾自检（结束自动清理测试项目）</td></tr>
+              <tr><td><code>npm run bench:longrun</code></td><td>30 章长跑故障注入（暂停/恢复/取消/并发/提交账本 16 项断言）</td></tr>
+              <tr><td><code>npm run eval:agent</code></td><td>书稿助手意图规划与动作路由准确率评测</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>角色</th><th>默认推理档位</th><th>推荐选型策略</th></tr></thead>
+            <tbody>
+              <tr><td>执笔 <code>writer</code></td><td>高</td><td>中文文笔自然、长输出稳定的主力模型</td></tr>
+              <tr><td>架构 <code>outliner</code></td><td>中</td><td>结构化 JSON 遵循度高的模型</td></tr>
+              <tr><td>主审 / 对抗审</td><td>中 / 高</td><td>建议与执笔跨模型家族，避免自夸</td></tr>
+              <tr><td>记忆 / 工具</td><td>低</td><td>响应快、性价比高的轻量模型</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;width:100%">
+    <div><strong>墨炉 Novel Forge</strong> · 本地优先、零依赖 AI 长篇小说创作工作台 · License: AGPL-3.0-only</div>
+    <div>
+      <a href="../README.md">README</a> ·
+      <a href="../ARCHITECTURE.md">架构契约</a> ·
+      <a href="../DESIGN.md">设计文档</a> ·
+      <a href="../CONTRIBUTING.md">贡献指南</a> ·
+      <a href="../README_FULL.md">完整手册</a>
+    </div>
+  </div>
+</footer>
+
+<div class="lb" id="lightbox">
+  <div>
+    <img id="lb-img" alt="预览大图" />
+    <div class="lb-cap" id="lb-cap"></div>
+  </div>
+</div>
+
+<script>
+const SHOTS = [
+  {
+    id: 'studio', label: '对话开书', img: './screenshots/07-studio.png',
+    title: '对话开书 & 书稿助手',
+    desc: '在一句话对话里直接生成可编辑设定卡与 2–3 个差异化方向；切换到已有作品后变身绑定当前书的书稿助手。',
+    points: ['防连环反问机制，最快 1 轮出完整设定卡', 'NDJSON 流式推送 plan / progress / ping / result', '右侧实时展示全书健康诊断与暂停任务冲突入口']
+  },
+  {
+    id: 'library', label: '作品库', img: './screenshots/08-library.png',
+    title: '作品库（自动落盘与本地私有云）',
+    desc: '写完正文自动落盘标准 Markdown 与 book.json，支持自定义同步目录（指向 OneDrive / 坚果云 / iCloud 即云端同步）。',
+    points: ['每部作品独立目录，分章 .md + 全书 book.md', '支持一键阅读、打开目录与二次确认安全删除', '不触碰 SQLite 主库即可随时备份或迁移成品']
+  },
+  {
+    id: 'reader', label: '内置阅读器', img: './screenshots/09-reader.png',
+    title: '作品库内置阅读器',
+    desc: '双栏章节目录 + 仿宣纸精排纸面阅读视窗，写完随时以读者视角通读检验节奏与断章钩子。',
+    points: ['左侧独立滚动目录，当前章带主题色书签标识', '高对比度宋体/衬线排版，长时阅读不累眼', '直接读取落盘成品，所见即导出所得']
+  },
+  {
+    id: 'concept', label: '构思圣经', img: './screenshots/01-concept.png',
+    title: '构思、模板混搭与全书圣经',
+    desc: '11 类题材包 × 6 种可叠加文风 × 8 种角色原型 × 黄金三章，一键产出可逐条手改的圣经与规则卡。',
+    points: ['换方向自动整本重写圣经并校验是否真正跟随方向', '规则卡严格审计孤儿数值状态与操作代价', '内置起名随机器与卡池淘汰/采纳自进化闭环']
+  },
+  {
+    id: 'outline', label: '分卷大纲', img: './screenshots/02-outline.png',
+    title: '分卷规划与章节分镜大纲',
+    desc: '双栏独立滚动，每章包含 POV、地点、时间、目标、阻碍、转折、出章钩子与规则操作声明。',
+    points: ['写前规则账本与物证连续性硬校验，冲突一键按账本重建', '支持批量勾选重审 / 重算记忆', '500+ 章自动折叠非当前卷，丝滑不卡顿']
+  },
+  {
+    id: 'write', label: '三栏写作', img: './screenshots/03-write.png',
+    title: '三栏流式写作与双审校透视',
+    desc: '左侧卷章导航、居中沉浸式 SSE 流式编辑、右侧双审评分、16 条审校规范、上下文预算透视与版本历史。',
+    points: ['划词局部重写、定点去 AI 化、浏览器 TTS 朗读', '所有 issue 引文逐字核验，杜绝模型幻觉乱改稿', '自动闭环复用复审 + 最优快照回滚，保护好稿不丢失']
+  },
+  {
+    id: 'canon', label: '设定记忆', img: './screenshots/04-canon.png',
+    title: '设定库 · 人物 / 物证 / 关系 / 伏笔',
+    desc: '由编年史官在定稿后自动抽取维护，按章重建人物状态快照，确保长篇前后逻辑严丝合缝。',
+    points: ['物证账本追踪在手/锁起/遗失/已毁状态，写前防穿帮', '伏笔三栏看板（未回收/超期/已回收）+ 承诺/代价账本', '支持影响面分析：改前文立刻定位下游受影响章节']
+  },
+  {
+    id: 'materials', label: '素材拆书', img: './screenshots/05-materials.png',
+    title: '素材库、拆书 2.0 与灵感卡',
+    desc: '支持公开 URL 或粘贴正文结构化拆解（只存方法论、不存原文），沉淀 10 类灵感卡 + 44 条内置网文技法卡。',
+    points: ['Windows 本机 OCR 截图收录，图片不离开电脑', '中文 2-gram BM25 + 覆盖率混合重排按需召回', '记录素材溯源，清楚每条灵感被哪些章节引用']
+  },
+  {
+    id: 'eval', label: '评估看板', img: './screenshots/06-eval.png',
+    title: '质量评估看板与成本账本',
+    desc: '五维评分趋势、主题与声线得分、真双模型 A/B 盲评校准、Token 消耗与单章耗时全透明统计。',
+    points: ['黄金章节回归基线，换模型/改提示词逐维对比 delta', '支持旧章区间批量回填文风指纹与事实摘要', '最近 500 次模型调用按模型与任务精细汇总']
+  },
+  {
+    id: 'themes', label: '夜墨主题', img: './screenshots/10-themes.png',
+    title: '夜墨深色主题 & 6 套东方外观',
+    desc: '纸墨、夜墨、青竹、天青、朱砂、月白 6 套主题全部基于 CSS 变量实时切换，正文对比度均达 WCAG AA。',
+    points: ['支持上传自定义背景图 + 88% 毛玻璃卡片自适应', '纯 GPU 墨韵流光特效（点击涟漪、纸面追光、朱印扫光）', '完整尊重系统「减少动态效果」无障碍偏好']
+  }
+];
+
+const tabsEl = document.getElementById('gallery-tabs');
+const thumbsEl = document.getElementById('gallery-thumbs');
+const mainImg = document.getElementById('g-main-img');
+const titleEl = document.getElementById('g-title');
+const descEl = document.getElementById('g-desc');
+const ptsEl = document.getElementById('g-points');
+let activeIdx = 0;
+
+function renderGallery(idx) {
+  activeIdx = idx;
+  const item = SHOTS[idx];
+  mainImg.src = item.img;
+  mainImg.alt = item.title;
+  titleEl.textContent = item.title;
+  descEl.textContent = item.desc;
+  ptsEl.innerHTML = item.points.map((p) => `<li>${p}</li>`).join('');
+  tabsEl.querySelectorAll('.g-tab').forEach((b, i) => b.classList.toggle('on', i === idx));
+  thumbsEl.querySelectorAll('.thumb').forEach((b, i) => b.classList.toggle('on', i === idx));
+}
+
+SHOTS.forEach((s, i) => {
+  const tb = document.createElement('button');
+  tb.className = 'g-tab' + (i === 0 ? ' on' : '');
+  tb.textContent = s.label;
+  tb.onclick = () => renderGallery(i);
+  tabsEl.appendChild(tb);
+
+  const th = document.createElement('button');
+  th.className = 'thumb' + (i === 0 ? ' on' : '');
+  th.innerHTML = `<img src="${s.img}" alt="${s.label}" /><span>${s.label}</span>`;
+  th.onclick = () => renderGallery(i);
+  thumbsEl.appendChild(th);
+});
+renderGallery(0);
+
+// Lightbox
+const lb = document.getElementById('lightbox');
+const lbImg = document.getElementById('lb-img');
+const lbCap = document.getElementById('lb-cap');
+function openZoom(src, cap) {
+  lbImg.src = src;
+  lbCap.textContent = cap || '';
+  lb.classList.add('open');
+}
+mainImg.onclick = () => openZoom(SHOTS[activeIdx].img, SHOTS[activeIdx].title);
+document.getElementById('g-zoom-btn').onclick = () => openZoom(SHOTS[activeIdx].img, SHOTS[activeIdx].title);
+document.querySelectorAll('[data-zoom]').forEach((img) => {
+  img.onclick = () => openZoom(img.src, img.dataset.zoom);
+});
+lb.onclick = () => lb.classList.remove('open');
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
+
+// 主题切换
+const themeBtn = document.getElementById('theme-toggle');
+themeBtn.onclick = () => {
+  const cur = document.documentElement.dataset.theme === 'ink' ? 'paper' : 'ink';
+  document.documentElement.dataset.theme = cur;
+  themeBtn.textContent = cur === 'ink' ? '切换纸墨' : '切换夜墨';
+};
+
+// 一键复制命令
+document.querySelectorAll('[data-copy]').forEach((btn) => {
+  btn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(btn.dataset.copy);
+      const old = btn.textContent;
+      btn.textContent = '已复制 ✓';
+      setTimeout(() => { btn.textContent = old; }, 1600);
+    } catch {}
+  };
+});
+</script>
+</body>
+</html>
