@@ -6,6 +6,8 @@
 
 <p>把「写一部几十万字的长篇」拆成结构化工程流水线：<strong>模型负责想象力，系统负责不跑偏。</strong></p>
 
+<p><em>该项目旨在创造更多优秀的小说作品，故项目本身保留了许多人工干预场景，只为帮助作者更好地让 AI 辅助写作与激发灵感创作，而不是替代作者。</em></p>
+
 <p>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-24%2B-4e6b47?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 24+"></a>
   <img src="https://img.shields.io/badge/Dependencies-0%20npm%20packages-b0442c?style=flat-square" alt="Zero Dependencies">
