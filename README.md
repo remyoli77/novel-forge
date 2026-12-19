@@ -73,9 +73,11 @@
 
 ---
 
-## 🚀 30 秒零门槛试用（无需 API Key）
+## 🚀 两种使用方式，任选其一（均支持零 Key 试用）
 
-> **环境要求**：仅需 [Node.js 24+](https://nodejs.org/)，**无需 `npm install`，零第三方依赖，开箱即跑**。
+> **环境要求**：仅需 [Node.js 24+](https://nodejs.org/)。**无需 `npm install`，零第三方依赖**，不管选哪种方式都能开箱即用。
+
+### 方式一：零依赖 · 源码直接运行（适合喜欢轻量 / 想看代码或二开）
 
 ```bash
 # 1. 克隆仓库
@@ -85,6 +87,19 @@ cd novel-forge
 # 2. 直接启动（默认监听 http://127.0.0.1:4477）
 node server/index.mjs
 ```
+
+### 方式二：下载现成安装包 / 便携包（适合开箱即用）
+
+如果你不想拉仓库、想双击直接安装或解压就跑，可从 Release（或本地运行 `npm run package:win` / `npm run installer` / `npm run package:mac` 构建到 `dist/`）获取以下安装包：
+
+| 平台与形态 | 产物文件名 | 特点与安装方式 |
+| :--- | :--- | :--- |
+| **Windows 安装器** | `墨炉-Windows-Setup-v1.0.0.cmd` | 双击自解压安装到 `%LOCALAPPDATA%\Minglu`，自动创建桌面/开始菜单快捷方式；**升级覆盖不丢 `data/`**，无需管理员权限 |
+| **Windows 便携版** | `墨炉-Windows-便携版-v1.0.0.zip` | 解压即用（U 盘 / 临时试用），双击 `启动墨炉.vbs` 启动独立应用窗口 |
+| **macOS 安装包** | `墨炉-macOS-v1.0.0.zip` | 解压后双击「安装到应用程序文件夹.command」安装到 `~/Applications/墨炉.app`，数据保存在 `~/Library/Application Support/Minglu` |
+| **校验和** | `SHA256SUMS.txt` | 用于核对安装包完整性；所有安装包均已排除 `data/`、密钥与本机私人文件 |
+
+> **如何自己重新打包**：运行 `npm run package:win`、`npm run installer` 或 `npm run package:mac`（零外部打包工具链；macOS `.dmg` 需在 macOS 上运行 `npm run package:mac:dmg`）。详见 [`docs/PACKAGING.md`](./docs/PACKAGING.md)。
 
 ### 一键体验「零 Key 试用示例」
 
@@ -490,5 +505,17 @@ npm run eval:agent
 
 欢迎提交 Issue 与 Pull Request！贡献前请先阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md)，遵守 **零第三方依赖**、**不静默改稿**、**不破坏六条不变量** 等核心约束。
 
-- **开源协议**：本项目基于 **GNU Affero General Public License v3.0 ([AGPL-3.0-only](./LICENSE))** 开源；商业授权与商标说明见 [`COMMERCIAL.md`](./COMMERCIAL.md)、[`TRADEMARK.md`](./TRADEMARK.md) 与 [`docs/LICENSING.md`](./docs/LICENSING.md)。
-- **延伸文档**：[项目可视化介绍页 (`docs/index.html`)](./docs/index.html) · [系统架构契约 (`ARCHITECTURE.md`)](./ARCHITECTURE.md) · [产品设计 (`DESIGN.md`)](./DESIGN.md) · [完整功能手册 (`README_FULL.md`)](./README_FULL.md)
+### 开源与商业授权（AGPL-3.0 + 商业双授权）
+
+墨炉 Novel Forge **永久开源，不闭源**，源代码以 **GNU AGPL-3.0 ([`LICENSE`](./LICENSE))** 发布；同时提供商业授权通道：
+
+| 使用场景 | 费用 | 条件说明 |
+| :--- | :---: | :--- |
+| 个人、研究、教育使用 | **免费** | 遵守 AGPL-3.0 |
+| 商业使用，且完全履行 AGPL-3.0 义务 | **免费** | 修改、分发或对外提供网络服务（SaaS）时必须按 AGPL-3.0 开源全部修改，并保留版权与许可声明 |
+| 闭源集成、不公开源码的 SaaS、嵌入商业产品、改名换标售卖 | **付费商业授权** | 须单独签署书面商业许可合同 |
+| 企业希望免除 AGPL-3.0 源码开放义务 | **付费商业授权** | 须单独签署书面商业许可合同 |
+
+> **品牌与商标**：「墨炉」「Novel Forge」名称与 Logo 不在 AGPL-3.0 代码授权范围内，详见 [`TRADEMARK.md`](./TRADEMARK.md)。商业授权详情与联系方式见 [`COMMERCIAL.md`](./COMMERCIAL.md) 与 [`docs/LICENSING.md`](./docs/LICENSING.md)。
+
+- **延伸文档**：[项目可视化介绍页 (`docs/index.html`)](./docs/index.html) · [系统架构契约 (`ARCHITECTURE.md`)](./ARCHITECTURE.md) · [产品设计 (`DESIGN.md`)](./DESIGN.md) · [打包说明 (`docs/PACKAGING.md`)](./docs/PACKAGING.md) · [完整功能手册 (`README_FULL.md`)](./README_FULL.md)

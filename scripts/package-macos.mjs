@@ -24,9 +24,9 @@ const RES = `${APP_ROOT}/Resources/app`;
 const INCLUDE_DIRS = ['server', 'web', 'scripts', 'tests', 'docs/screenshots', 'demo'];
 const INCLUDE_FILES = [
   'package.json', 'README.md', 'README_FULL.md', 'LICENSE', 'COMMERCIAL.md',
-  'TRADEMARK.md', 'CONTRIBUTING.md', 'config.example.json', 'docs/PACKAGING.md', 'docs/EVAL.md',
+  'TRADEMARK.md', 'CONTRIBUTING.md', 'config.example.json', 'ARCHITECTURE.md', 'DESIGN.md', 'docs/index.html', 'docs/PACKAGING.md', 'docs/EVAL.md',
 ];
-const SKIP = new Set(['data', 'dist', 'node_modules', '.git', '.local-secrets.json', '.secrets.json', '.env', '.env.local']);
+const SKIP = new Set(['data', 'dist', 'node_modules', '.git', '.local-secrets.json', '.secrets.json', '.env', '.env.local', 'export-open.mjs']);
 
 function walk(dir, base = '') {
   const out = [];

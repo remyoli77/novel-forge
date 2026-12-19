@@ -463,36 +463,46 @@ footer {
     </div>
   </section>
 
-  <!-- 30 秒零 Key 试用 -->
+  <!-- 两种使用方式（零依赖直跑 / 下载安装包） -->
   <section id="trial">
     <div class="wrap">
       <div class="sec-head">
-        <div class="sec-eyebrow">Zero-Key Local Trial</div>
-        <h2>30 秒本地启动 · 无需 API Key 即可完整试用</h2>
-        <p>只需本机安装 Node.js 24+，零 <code>npm install</code>，启动后点一下「试用示例」就能零成本体验全套功能。</p>
+        <div class="sec-eyebrow">Choose Your Way · Zero-Key Trial Included</div>
+        <h2>两种使用方式，任选其一</h2>
+        <p>只需本机安装 Node.js 24+。想轻量折腾直接拉源码零依赖运行；想双击省事直接用安装包/便携包，两种方式都内置「零 Key 试用示例」。</p>
       </div>
-      <div class="grid-2">
+      <div class="grid-3">
         <div class="card">
-          <h3>第一步：本地启动服务</h3>
-          <div class="code-box" style="margin-top:12px">
-            <button class="copy-btn" data-copy="git clone https://github.com/remyoli77/novel-forge.git&#10;cd novel-forge&#10;node server/index.mjs">复制命令</button>
+          <h3>方式一：零依赖源码直跑</h3>
+          <p style="margin-top:6px">无需 <code>npm install</code>，无第三方依赖，最适合开发者或想自定义改动的人：</p>
+          <div class="code-box" style="margin-top:12px;padding:14px 16px;font-size:12px">
+            <button class="copy-btn" data-copy="git clone https://github.com/remyoli77/novel-forge.git&#10;cd novel-forge&#10;node server/index.mjs">复制</button>
 <pre style="margin:0">git clone https://github.com/remyoli77/novel-forge.git
 cd novel-forge
-node server/index.mjs
-# 浏览器打开 http://127.0.0.1:4477</pre>
+node server/index.mjs</pre>
           </div>
           <ul>
-            <li><strong>零依赖启动</strong>：不下载 node_modules，直接用 Node 24 原生 <code>node:sqlite</code> 与 <code>node:http</code>。</li>
-            <li><strong>桌面体验</strong>：Windows 可直接双击 <code>启动墨炉.vbs</code> 以独立 App 窗口启动并开启断电自动续跑。</li>
+            <li>打开 <code>http://127.0.0.1:4477</code> 即用。</li>
+            <li>Windows 可双击 <code>启动墨炉.vbs</code> 无黑框启动。</li>
           </ul>
         </div>
         <div class="card">
-          <h3>第二步：一键载入「试用示例」</h3>
-          <p style="margin-top:8px">打开界面后，点击项目库弹窗、对话页横幅或作品库里的 <strong>「试用示例」</strong> 按钮（调用 <code>POST /api/trial/seed</code>）：</p>
+          <h3>方式二：下载现成安装包</h3>
+          <p style="margin-top:6px">不拉 Git 仓库也能用，零打包工具链生成，升级覆盖自动保留 <code>data/</code>：</p>
           <ul>
-            <li>秒级载入随包静态示例书 <code>demo/seed-bundle.json</code>（圣经 + 规则卡 + 分卷 + 3 章大纲 + 2 章正文 + 审校 + 记忆 + 素材 + 评估基线）。</li>
-            <li><strong>不消耗任何 Token</strong>，自动落盘到作品库，可直接体验阅读器、上下文透视、版本 Diff、四格式导出与 6 套主题切换。</li>
-            <li>准备正式创作时，点左下角齿轮填入你自己的 OpenAI / DeepSeek / 通义 / GLM / Kimi / Ollama 等接口即可无缝切换。</li>
+            <li><strong>Windows 安装器</strong>：<code>墨炉-Windows-Setup-v1.0.0.cmd</code>（5.88 MB，双击装到 <code>%LOCALAPPDATA%\Minglu</code> + 快捷方式）</li>
+            <li><strong>Windows 便携版</strong>：<code>墨炉-Windows-便携版-v1.0.0.zip</code>（4.34 MB，解压即用）</li>
+            <li><strong>macOS 安装包</strong>：<code>墨炉-macOS-v1.0.0.zip</code>（4.33 MB，含 <code>.app</code> 与一键安装脚本）</li>
+          </ul>
+          <p style="margin-top:10px;font-size:12.5px;color:var(--ink-3)">自建命令：<code>npm run installer</code> / <code>package:win</code> / <code>package:mac</code>，附 <code>SHA256SUMS.txt</code>。</p>
+        </div>
+        <div class="card">
+          <h3>零 Key 一键试用示例</h3>
+          <p style="margin-top:6px">无论选方式一还是方式二，启动后点击 <strong>「试用示例」</strong> 按钮即可零成本体验：</p>
+          <ul>
+            <li>秒载随包静态示例书 <code>demo/seed-bundle.json</code>（圣经/规则/大纲/正文/审校/记忆/素材全齐）。</li>
+            <li><strong>不消耗任何 Token</strong>，自动落盘到作品库，可体验全部 11 个工作区与 6 套主题。</li>
+            <li>正式创作时点左下角齿轮填入任意大模型 API Key 即可切换。</li>
           </ul>
         </div>
       </div>
@@ -670,7 +680,7 @@ node server/index.mjs
 
 <footer>
   <div class="wrap" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;width:100%">
-    <div><strong>墨炉 Novel Forge</strong> · 本地优先、零依赖 AI 长篇小说创作工作台 · License: AGPL-3.0-only</div>
+    <div><strong>墨炉 Novel Forge</strong> · 永久开源，个人免费，商业授权详见 COMMERCIAL.md · License: AGPL-3.0-only</div>
     <div>
       <a href="../README.md">README</a> ·
       <a href="../ARCHITECTURE.md">架构契约</a> ·
