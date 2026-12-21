@@ -252,6 +252,10 @@ function templateHtml() {
         低分自动修一轮（仍低分暂停）
       </label>
       <label class="small" style="display:flex;gap:6px;align-items:center;margin-left:8px">
+        <input type="checkbox" id="tp-autorepair-high" ${S.project.settings?.autoRepairOnHigh !== false ? 'checked' : ''} />
+        高危/阻断自动修（仅已核验 high）
+      </label>
+      <label class="small" style="display:flex;gap:6px;align-items:center;margin-left:8px">
         <input type="checkbox" id="tp-autorebuild" ${S.project.settings?.autoRebuildOutline !== false ? 'checked' : ''} />
         规则冲突自动重建大纲
       </label>
@@ -525,6 +529,7 @@ function bind(root) {
         autoLoop: $('#tp-autoloop', root)?.checked !== false,
         autoLoopPreferPolish: $('#tp-prefer-polish', root)?.checked !== false,
         autoRepair: $('#tp-autorepair', root).checked,
+        autoRepairOnHigh: $('#tp-autorepair-high', root)?.checked !== false,
         autoRebuildOutline: $('#tp-autorebuild', root).checked,
         compactContext: $('#tp-compact', root).checked,
         techniques: $('#tp-techniques', root).checked,

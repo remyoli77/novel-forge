@@ -1,0 +1,52 @@
+name: Bug 反馈（缺陷报告）
+description: 反馈功能异常、门禁误报/漏报、界面问题或文档错误
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索现有 Issue，避免重复。
+        **⚠️ 安全提醒：请勿粘贴 API Key、`.local-secrets.json`、令牌或私人未公开书稿内容。**
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 现象描述
+      description: 简明说明遇到了什么问题，以及预期应该发生什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 尽量给出可复现的最小步骤（若使用 Mock 零 Key 试用示例书可复现，请注明）。
+      placeholder: |
+        1. 打开 #...
+        2. 点击「...」
+        3. 看到报错 / 异常现象...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境信息
+      description: 请填写以下关键环境项。
+      value: |
+        - 操作系统：
+        - Node.js 版本（`node -v`）：
+        - 墨炉版本 / commit（如 v1.0.0 或 `git rev-parse --short HEAD`）：
+        - 模型与网关（Mock / DeepSeek / OpenAI 兼容等，勿填 Key）：
+        - 是否开启 `autoLoop`（自动闭环）：是 / 否
+        - 是否开启 `dualReview`（双审校）：是 / 否
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或报错截图
+      description: 可粘贴脱敏后的控制台报错、任务日志或拖入截图。切勿粘贴 API Key 或 `.local-secrets.json`！
+    validations:
+      required: false

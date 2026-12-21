@@ -1798,6 +1798,8 @@ function saveChapterText(project, ctx, text, { source, note }) {
   return { flags, metrics, version: v };
 }
 
+const proseMaxTokens = (targetWords) => Math.max(2000, Math.round((Number(targetWords) || 0) * 3.2));
+
 export async function writeChapter(project, n, { onDelta, signal, extraInstruction, chapterOverride } = {}) {
   const ctx = buildWriteContext(project, n, { extraInstruction });
   if (chapterOverride) ctx.chapter = chapterOverride;
@@ -1810,7 +1812,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
     task: 'prose',
     ctx: { project, chapter: ctx.chapter, seed: `${n}-${Date.now()}`, text: ctx.chapter.text || '' },
     // 中文 1 字约 1–1.5 token；推理型网关还会先烧几千 token，留 3.2 倍余量
-    maxTokens: Math.max(2000, Math.round(ctx.targetWords * 3.2)),
+    maxTokens: proseMaxTokens(ctx.targetWords),
   });
   account(project, res);
 
@@ -1839,7 +1841,7 @@ export async function writeChapter(project, n, { onDelta, signal, extraInstructi
         signal,
         task: 'prose',
         ctx: { project, chapter: retryCtx.chapter, seed: `${n}-len-${Date.now()}`, text: retryCtx.chapter.text || '' },
-        maxTokens: Math.max(2000, Math.round(retryCtx.targetWords * 3.2)),
+        maxTokens: proseMaxTokens(retryCtx.targetWords),
       });
       account(project, retry);
       usage = addUsage(usage, retry.usage);
@@ -1989,7 +1991,7 @@ export async function writeChapterDrafts(project, n, { count = 2, onDraft, signa
         signal,
         task: 'prose_draft',
         ctx: { project, chapter: ctx.chapter, seed: `draft-${i + 1}-${Date.now()}`, text: '' },
-        maxTokens: Math.max(1200, Math.round(ctx.targetWords * 2)),
+        maxTokens: proseMaxTokens(ctx.targetWords),
         temperature: 0.8 + i * 0.08,
       });
       account(project, res);
@@ -3384,7 +3386,7 @@ export async function abWriteDraft(project, n, { modelB = '', extraInstruction =
     connectionId: modelB ? '' : (bTarget?.connectionId || ''),
     task: 'prose_ab',
     ctx: { project, chapter: ctx.chapter, seed: `ab-${n}-${Date.now()}`, text: ctx.chapter.text || '' },
-    maxTokens: Math.max(1200, Math.round(ctx.targetWords * 2)),
+    maxTokens: proseMaxTokens(ctx.targetWords),
   });
   account(project, res);
   const text = (res.text || '').trim();

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 项目文档与快速开始（README）
+    url: https://github.com/remyoli77/novel-forge/blob/main/README.md
+    about: 零 Key 试用、核心能力、架构设计与常见问题
+  - name: 已知失败案例库（FAILURE_CASES.md）
+    url: https://github.com/remyoli77/novel-forge/blob/main/docs/FAILURE_CASES.md
+    about: 提交真实模型硬伤前可先查是否已记录或修复
+  - name: 商业授权咨询（COMMERCIAL.md）
+    url: https://github.com/remyoli77/novel-forge/blob/main/COMMERCIAL.md
+    about: 闭源集成、不公开源码的 SaaS 或企业商业许可说明

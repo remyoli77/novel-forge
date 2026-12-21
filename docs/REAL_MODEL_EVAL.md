@@ -52,7 +52,7 @@ node scripts/goldset.mjs --api http://127.0.0.1:4486/api --chapters 3 --label <m
    node scripts/blind-review.mjs --a run/a-ch1.txt --b run/b-ch1.txt --out eval/blind/2026-12-21-ch1
    ```
    生成 `review.md`（只含随机顺序的作品甲/乙，无来源提示）与 `answer-key.json`（揭晓映射，**评分前不要打开**）。
-3. **打分（每项 1–5，满分 25）**：
+3. **打分（每项 1–5，满分 30）**：
    - 追读感：开篇钩子 / 节奏 / 章末想不想看下一章
    - 连贯性：事件因果 / 时间地点 / 与本章大纲、规则账本、物证账本一致
    - 人物一致性与声线：动机行为一致、说话像同一个人、不串口癖

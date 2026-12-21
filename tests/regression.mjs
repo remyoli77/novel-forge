@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'novel-forge-test-'));
+process.env.NOVEL_DATA_DIR = TMP;
 process.env.NOVEL_DB = path.join(TMP, 'test.db');
 process.env.NOVEL_SECRETS = path.join(TMP, 'secrets.json');
 
@@ -2409,6 +2410,161 @@ await test('全栈深度体检修复：min:null/余量正则/备份路径安全/
     assert(maMulti.flags.some((f) => f.type === 'must_avoid'), '人名第二次出现时的 mustAvoid 未命中');
     assert(/data-del-prop/.test(canonJs) && /data-del-rel/.test(canonJs), 'canon.js 缺少物证/关系删除按钮');
   } finally { store.saveConfig({ provider: prevP }); }
+});
+
+await test('verdict：must_avoid 告警必须触发定点修复（FC-003）', async () => {
+  const V = await importFile('server/verdict.mjs');
+  const res = V.decideVerdict({
+    review: { composite: 3.8, issues: [], ruleAudit: { failed: [] } },
+    flags: [{ type: 'must_avoid', severity: 'high', detail: '违反禁忌词' }],
+    settings: { autoLoopAcceptScore: 3.6, autoLoopRewriteBelow: 2.8 },
+  });
+  assert(res.verdict === 'polish', `must_avoid 应触发 polish 而非 ${res.verdict}`);
+});
+
+await test('autoRepairOnHigh 门禁：高分但有已核验 high/阻断时触发，编造引文不误触发（FC-003）', async () => {
+  const P = await importFile('server/pipeline.mjs');
+  const pDef = makeProject('autoRepairOnHigh 默认值');
+  assert(pDef.settings?.autoRepairOnHigh === true, `默认应开启 autoRepairOnHigh：${pDef.settings?.autoRepairOnHigh}`);
+
+  // autoLoop: false, autoRepair: true, threshold: 3.2，综合分 3.8（高于阈值）但有 1 条已核验且唯一 high → 触发修复
+  const pHigh = makeProject('FC-003 高危触发', { settings: { autoLoop: false, autoRepair: true, autoRepairThreshold: 3.2 } });
+  const rTrigger = P.evalAutoRepairTrigger({
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '原文句', quoteVerified: true, quoteUnique: true }],
+      ruleAudit: { failed: [] },
+    },
+    threshold: pHigh.settings.autoRepairThreshold,
+    repairOnHigh: pHigh.settings.autoRepairOnHigh !== false,
+  });
+  assert(rTrigger.trigger && rTrigger.hasHighOrBlocking && !rTrigger.lowScore, `高分+已核验 high 应触发修复：${JSON.stringify(rTrigger)}`);
+  assert(rTrigger.verifiedHighs === 1 && rTrigger.maxIssues === 3, `计数/maxIssues 异常：${JSON.stringify(rTrigger)}`);
+  assert(/高危\/阻断自动修复/.test(rTrigger.reason), `触发原因文案异常：${rTrigger.reason}`);
+
+  // 综合分 3.8 + 1 条 quoteVerified: false（审校编造引文）的 high → 不误触发
+  const rFake = P.evalAutoRepairTrigger({
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '不存在的句子', quoteVerified: false, quoteUnique: false }],
+      ruleAudit: { failed: [] },
+    },
+    threshold: 3.2,
+    repairOnHigh: true,
+  });
+  assert(!rFake.trigger && rFake.verifiedHighs === 0, `编造引文 high 不得误触发修复：${JSON.stringify(rFake)}`);
+
+  // 综合分 3.8 + 1 条 quoteUnique: false（非唯一引文）→ 不误触发
+  const rNonUnique = P.evalAutoRepairTrigger({
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '重复句', quoteVerified: true, quoteUnique: false }],
+      ruleAudit: { failed: [] },
+    },
+    threshold: 3.2,
+    repairOnHigh: true,
+  });
+  assert(!rNonUnique.trigger && rNonUnique.verifiedHighs === 0, `非唯一引文 high 不得误触发修复：${JSON.stringify(rNonUnique)}`);
+
+  // 综合分 3.8 + 1 项 blocking 规则未过 → 触发修复
+  const rBlock = P.evalAutoRepairTrigger({
+    review: {
+      composite: 3.8,
+      issues: [],
+      ruleAudit: { failed: [{ id: 'ledger', name: '账本', blocking: true }] },
+    },
+    threshold: 3.2,
+    repairOnHigh: true,
+  });
+  assert(rBlock.trigger && rBlock.blockingCount === 1, `高分+阻断规则应触发修复：${JSON.stringify(rBlock)}`);
+
+  // 显式关闭 autoRepairOnHigh 后，高分+已核验 high 不触发
+  const rOff = P.evalAutoRepairTrigger({
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '原文句', quoteVerified: true, quoteUnique: true }],
+      ruleAudit: { failed: [] },
+    },
+    threshold: 3.2,
+    repairOnHigh: false,
+  });
+  assert(!rOff.trigger, `关闭 autoRepairOnHigh 后不应触发：${JSON.stringify(rOff)}`);
+
+  // 多条已核验 high + blocking 时 maxIssues 放宽且封顶 8
+  const rCap = P.evalAutoRepairTrigger({
+    review: {
+      composite: 3.8,
+      issues: Array.from({ length: 7 }, (_, i) => ({ severity: 'high', quote: `句${i}`, quoteVerified: true, quoteUnique: true })),
+      ruleAudit: { failed: [{ id: 'a', blocking: true }, { id: 'b', blocking: true }, { id: 'c', blocking: true }] },
+    },
+    threshold: 3.2,
+    repairOnHigh: true,
+  });
+  assert(rCap.maxIssues === 8, `maxIssues 应封顶 8：${rCap.maxIssues}`);
+
+  // 低分时依然触发低分自动修复
+  const rLow = P.evalAutoRepairTrigger({
+    review: { composite: 2.9, issues: [], ruleAudit: { failed: [] } },
+    threshold: 3.2,
+    repairOnHigh: false,
+  });
+  assert(rLow.trigger && rLow.lowScore && rLow.reason === '低分自动修复', `低分应触发低分修复：${JSON.stringify(rLow)}`);
+
+  // autoStop：开启 autoRepairOnHigh 且 autoRepairPause !== false 时，修复后仍残留已核验 high/阻断也应暂停
+  const sHighRes = P.evalAutoRepairStop({
+    n: 1,
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '原句', quoteVerified: true, quoteUnique: true }],
+      ruleAudit: { failed: [{ id: 'ledger', blocking: true }] },
+    },
+    threshold: 3.2,
+    autoRepair: true,
+    repairOnHigh: true,
+    autoRepairPause: true,
+    repairResult: { before: 3.8, after: 3.8 },
+  });
+  assert(sHighRes && /1 条已核验 high/.test(sHighRes) && /1 项阻断/.test(sHighRes), `残留 high/阻断未暂停或缺少计数：${sHighRes}`);
+  const sFakeRes = P.evalAutoRepairStop({
+    n: 1,
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '编造', quoteVerified: false, quoteUnique: false }],
+      ruleAudit: { failed: [] },
+    },
+    threshold: 3.2,
+    autoRepair: true,
+    repairOnHigh: true,
+    autoRepairPause: true,
+    repairResult: null,
+  });
+  assert(sFakeRes === null, `仅残留编造引文 high 不应暂停：${sFakeRes}`);
+  const sPauseOff = P.evalAutoRepairStop({
+    n: 1,
+    review: {
+      composite: 3.8,
+      issues: [{ severity: 'high', quote: '原句', quoteVerified: true, quoteUnique: true }],
+      ruleAudit: { failed: [] },
+    },
+    threshold: 3.2,
+    autoRepair: true,
+    repairOnHigh: true,
+    autoRepairPause: false,
+    repairResult: { before: 3.8, after: 3.8 },
+  });
+  assert(sPauseOff === null, `autoRepairPause=false 时不应暂停：${sPauseOff}`);
+
+  // 接线防回归：pipeline 使用 evalAutoRepairTrigger/evalAutoRepairStop、assistant 白名单含 autoRepairOnHigh、concept.js 有开关
+  const pipeSrc = fs.readFileSync(path.join(ROOT, 'server/pipeline.mjs'), 'utf8');
+  assert(/evalAutoRepairTrigger\(/.test(pipeSrc) && /evalAutoRepairStop\(/.test(pipeSrc) && /autoRepairOnHigh/.test(pipeSrc) && /effectiveApplied/.test(pipeSrc), 'pipeline.mjs 未正确接入 evalAutoRepairTrigger/evalAutoRepairStop 或 effectiveApplied');
+  const idxSrc = fs.readFileSync(path.join(ROOT, 'server/index.mjs'), 'utf8');
+  assert(/const DATA_BACKUP = path\.join\(DATA, 'backups'\)/.test(idxSrc), 'server/index.mjs DATA_BACKUP 仍硬编码 ROOT/data');
+  const astSrc = fs.readFileSync(path.join(ROOT, 'server/assistant.mjs'), 'utf8');
+  assert(/autoRepairOnHigh/.test(astSrc), 'assistant.mjs applyProjectPatch 缺少 autoRepairOnHigh');
+  const cptSrc = fs.readFileSync(path.join(ROOT, 'web/js/views/concept.js'), 'utf8');
+  assert(/tp-autorepair-high/.test(cptSrc) && /autoRepairOnHigh/.test(cptSrc), 'concept.js 缺少 tp-autorepair-high 复选框');
+  const agSrc = fs.readFileSync(path.join(ROOT, 'server/agents.mjs'), 'utf8');
+  assert(/proseMaxTokens\(ctx\.targetWords\)/.test(agSrc), 'agents.mjs 未复用 proseMaxTokens');
 });
 
 console.log(`

@@ -19,6 +19,48 @@ const queue = [];          // jobIds waiting
 let activeJobId = null;
 const deferredReviews = new Map(); // jobId -> [{ n, promise }]
 
+/** 判定 postprocess 的单轮 autoRepair 是否需要触发定点修复（纯函数，便于单测） */
+export function evalAutoRepairTrigger({ review = null, threshold = 3.2, repairOnHigh = true } = {}) {
+  const before = review?.composite;
+  const verifiedHighs = (review?.issues || [])
+    .filter((it) => it?.severity === 'high' && it?.quoteVerified !== false && it?.quoteUnique !== false)
+    .length;
+  const blockingCount = (review?.ruleAudit?.failed || [])
+    .filter((r) => r?.blocking)
+    .length;
+  const lowScore = typeof before === 'number' && before < threshold;
+  const hasHighOrBlocking = repairOnHigh && (verifiedHighs > 0 || blockingCount > 0);
+  const trigger = lowScore || hasHighOrBlocking;
+  const maxIssues = hasHighOrBlocking ? Math.max(3, Math.min(8, verifiedHighs + blockingCount)) : 3;
+  const reason = lowScore
+    ? '低分自动修复'
+    : (hasHighOrBlocking ? `高危/阻断自动修复（${verifiedHighs} 条已核验 high / ${blockingCount} 项阻断）` : '');
+  return { trigger, lowScore, hasHighOrBlocking, verifiedHighs, blockingCount, maxIssues, reason };
+}
+
+/** 判定 postprocess 的单轮 autoRepair 结束后是否需要暂停等待人工处理（纯函数，便于单测） */
+export function evalAutoRepairStop({ n, review = null, threshold = 3.2, autoRepair = false, repairOnHigh = true, autoRepairPause = true, repairResult = null } = {}) {
+  if (!autoRepair || autoRepairPause === false) return null;
+  const score = review?.composite;
+  const low = typeof score === 'number' && score < threshold;
+  const after = evalAutoRepairTrigger({ review, threshold, repairOnHigh });
+  const highResidue = repairOnHigh && (after.verifiedHighs > 0 || after.blockingCount > 0);
+  if (!low && !highResidue) return null;
+  if (low && highResidue) {
+    return repairResult
+      ? `第${n}章自动修复后仍为 ${score}/5（阈值 ${threshold}），且仍残留 ${after.verifiedHighs} 条已核验 high / ${after.blockingCount} 项阻断，已暂停，等待人工处理。`
+      : `第${n}章审校 ${score}/5 低于阈值 ${threshold}，且残留 ${after.verifiedHighs} 条已核验 high / ${after.blockingCount} 项阻断，没有可定点修复的问题，已暂停。`;
+  }
+  if (highResidue) {
+    return repairResult
+      ? `第${n}章自动修复后仍残留 ${after.verifiedHighs} 条已核验 high / ${after.blockingCount} 项阻断，已暂停，等待人工处理。`
+      : `第${n}章仍残留 ${after.verifiedHighs} 条已核验 high / ${after.blockingCount} 项阻断，且没有可定点修复的问题，已暂停。`;
+  }
+  return repairResult
+    ? `第${n}章自动修复后仍为 ${score}/5（阈值 ${threshold}），已暂停，等待人工处理。`
+    : `第${n}章审校 ${score}/5 低于阈值 ${threshold}，且没有可定点修复的问题，已暂停。`;
+}
+
 export class JobRunner {
   constructor(hub) {
     this.hub = hub;
@@ -893,19 +935,26 @@ export class JobRunner {
           };
         } else if (autoRepair) {
           reviewResult = await A.reviewChapter(project, n);
-          const before = reviewResult?.review?.composite;
-          if (typeof before === 'number' && before < threshold) {
+          const gate = evalAutoRepairTrigger({
+            review: reviewResult?.review,
+            threshold,
+            repairOnHigh: project.settings?.autoRepairOnHigh !== false,
+          });
+          if (gate.trigger) {
             try {
-              repairResult = await A.repairFromReview(project, n, { maxIssues: 3 });
+              repairResult = await A.repairFromReview(project, n, { maxIssues: gate.maxIssues });
               reviewResult = { review: repairResult.review, usage: repairResult.usage, cost: repairResult.cost };
+              const effApplied = typeof repairResult.effectiveApplied === 'number'
+                ? repairResult.effectiveApplied
+                : (repairResult.reverted ? 0 : (repairResult.applied?.length || 0));
               this.emit('job_log', {
                 projectId, jobId, level: 'info',
-                message: `第${n}章低分自动修复：${repairResult.before} → ${repairResult.after}（${repairResult.applied.length} 处）`,
+                message: `第${n}章${gate.reason}：${repairResult.before} → ${repairResult.after}（${effApplied} 处${repairResult.reverted ? '，已回滚' : ''}）`,
               });
             } catch (e) {
               this.emit('job_log', {
                 projectId, jobId, level: 'warn',
-                message: `第${n}章低分自动修复未执行：${e.message}`,
+                message: `第${n}章${gate.reason}未执行：${e.message}`,
               });
             }
           }
@@ -937,10 +986,14 @@ export class JobRunner {
         if (repairResult) {
           const ch = getChapter(projectId, n);
           if (ch?.review) {
+            const effApplied = typeof repairResult.effectiveApplied === 'number'
+              ? repairResult.effectiveApplied
+              : (repairResult.reverted ? 0 : (repairResult.applied?.length || 0));
             ch.review.autoRepair = {
               before: repairResult.before,
               after: repairResult.after,
-              applied: repairResult.applied.length,
+              applied: effApplied,
+              reverted: !!repairResult.reverted,
               skipped: repairResult.skipped?.length || 0,
               at: nowISO(),
             };
@@ -948,12 +1001,15 @@ export class JobRunner {
           }
         }
         const score = reviewResult?.review?.composite;
-        const low = typeof score === 'number' && score < threshold;
-        const autoStop = autoRepair && low && project.settings?.autoRepairPause !== false
-          ? (repairResult
-            ? `第${n}章自动修复后仍为 ${score}/5（阈值 ${threshold}），已暂停，等待人工处理。`
-            : `第${n}章审校 ${score}/5 低于阈值 ${threshold}，且没有可定点修复的问题，已暂停。`)
-          : null;
+        const autoStop = evalAutoRepairStop({
+          n,
+          review: reviewResult?.review,
+          threshold,
+          autoRepair,
+          repairOnHigh: project.settings?.autoRepairOnHigh !== false,
+          autoRepairPause: project.settings?.autoRepairPause !== false,
+          repairResult,
+        });
         return {
           summary: deferred ? `审校转入后台 · 记忆已登记` : `审校 ${score ?? '—'}/5${repairResult ? `（自动修复 ${repairResult.before}→${repairResult.after}）` : ''} · 记忆已登记`,
           usage: {

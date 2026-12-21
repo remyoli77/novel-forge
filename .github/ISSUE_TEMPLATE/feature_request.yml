@@ -1,0 +1,43 @@
+name: 功能建议（Feature Request）
+description: 提出新能力、工作流改进或体验优化建议
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        墨炉遵循「本地优先、零第三方依赖、不静默改稿、门禁不绕过」等核心约束。欢迎分享你的创作痛点与改进思路！
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景（写作流哪一环）
+      description: 例如：对话开书、构思与规则卡、分卷大纲、流式写作、双审校与修复、长期记忆、素材拆书、作品库与导出等。
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望效果
+      description: 描述理想交互或结果，以及如果现在没有它你会如何绕过。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: constraints
+    attributes:
+      label: 是否与「本地优先 / 零依赖 / 门禁不绕过」约束冲突？
+      options:
+        - 不冲突（完全符合本地优先、零依赖与门禁约束）
+        - 可能会冲突（需引入第三方依赖、云服务或放宽门禁，详见补充说明）
+        - 不确定，希望维护者评估
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 补充说明（可选）
+      description: 参考产品、原型草图或兼容性考量。
+    validations:
+      required: false

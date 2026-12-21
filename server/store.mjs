@@ -703,6 +703,7 @@ export function emptyProject(fields = {}) {
       reviewThreshold: 3.6,
       autoRepair: true,
       autoRepairThreshold: 3.2,
+      autoRepairOnHigh: true,
       autoRepairPause: true,
       // 自动闭环：写→审→修→再审；闭环内不暂停，闭环失败才暂停
       autoLoop: true,

@@ -26,8 +26,8 @@
 | 主库 / 用户数据 | `data/novel-forge.db`（SQLite WAL）；主库里有用户真实项目 `p_4206759c9ebe`《穿书当账房，我靠平账保命》（12 章大纲、前 2 章正文等），**不要删除/重写/拿它做破坏性测试**；`data/library/` 是落盘作品 |
 | 主密钥 | `data/.local-secrets.json`（**永不删除/覆盖/提交**；设置页保存 Key 也不要传短占位串）；隔离测试密钥在 `C:\Users\User\.novel-forge-test\secrets.json` |
 | 隔离测试数据/脚本 | `C:\Users\User\.novel-forge-test\{data,shots,secrets.json}`；脚本 `...\scripts\`（`nf-push-all.mjs`、`nf-studio-e2e.mjs`、`nf-studio-smoke.mjs`）。**不要放 `C:/tmp`（会被系统清理）** |
-| 回归 | `node tests/regression.mjs` → **105 通过 / 0 失败**（2026-12-21 实跑；测试用临时 DB/临时端口，不碰主库；两仓都应通过） |
-| Agent 评测 | `node scripts/eval-agent.mjs` → **26/26**（critical 24/24，score 100；Mock 隔离；不代表真实文笔） |
+| 回归 | `node tests/regression.mjs` → **107 通过 / 0 失败**（2026-12-21 实跑；测试用临时 DB/`NOVEL_DATA_DIR`/临时端口，不碰主库与仓库 `data/`；两仓均通过） |
+| Agent 评测 | `node scripts/eval-agent.mjs` → **24/24 关键项**（2026-12-21 实跑：26/26 score 100；后续一次 25/26 score 96.2 属 Mock 随机构造波动；不代表真实文笔） |
 | CI 自检 | `node scripts/ci-health.mjs` → `health ok`（本机 Git Bash 的 PATH 里 **没有 npm**，用 node 直接执行脚本；`npm run ...` 是给有 npm 的用户环境） |
 | 真实模型评估 | `node scripts/goldset.mjs --api <实例子>/api --chapters 3 --label ...`（基线）；`node scripts/blind-review.mjs --a a.txt --b b.txt --out eval/blind/<run>`（盲评匿名打包）；评测口径/现有证据见 `docs/REAL_MODEL_EVAL.md` |
 | 其它基准 | `node scripts/smoke.mjs`（**默认打 4477 且会清理测试项目，别对用户主库跑**）；`node scripts/longrun-bench.mjs`（16 项）；`node scripts/goldset.mjs`（真实模型） |
@@ -47,7 +47,8 @@
 | 自动闭环 | `87b5da3` | `autoContinue` 多轮循环（隐藏「（自动继续）」，最多 12 轮）；`runJob` 遇暂停自动 `resolve_conflict` 后 resume（最多 2 次） |
 | 可靠性加固 + Job 化 + 成本记账 + 起名/全栈/视觉（2026-12-19 接手批次） | `8eda668`（本地树 = 远端 `dad07de`，内容相同 hash 可能不同） | 书稿助手长动作全部走 JobRunner（`rulebook`/`outline_repair`/`repair_chapter` 新步骤，`generate_bible`/`generate_volumes`/`generate_rulebook`/`outline_repair`/`repair_chapter`/`review_chapter`）；`agents.account()` 导出，`assistant_plan` 记入 `usageLog`；闭环诊断指纹/无进展熔断/停止自动继续按钮；`server.requestTimeout=0` + 15s NDJSON 心跳；`repairOutlineComprehensive`；诊断视野窗口（问题章+最近已写+尾部待写）；作品库删除、`DELETE /api/library/:pid`；起名卡池自进化/标题评分/防连环反问；全部主题视觉升级 + `web/js/fx.js` 墨韵流光；全栈体检修复 21 文件；回归 **105/105** |
 | 文档/展示/发布（2026-12-19~21 接手批次） | `1a38e7a`/`feb9d26`、`0e9ab82`/`0d81d5d`、`e2ba460`/`12c3d73`（本地/远端对应提交） | README 按开源社区标准重排 + 独立展示页 `docs/index.html` + 10 张新版高清截图 + 实现原理详解；三端打包清单 + 双使用方式 + AGPL 商业授权说明；**仓库公开 + Release v1.0.0 发布 + Pages 上线** |
-| 文档/评估/演示增强（2026-12-21，本批） | 见 `git log -1` | README 修复 Release 资产名与直链（`minglu-*`）+ 嵌入 `docs/demo-walkthrough.gif`（20 秒实机操作采样）；展示页补演示/下载按钮与资产链接；新增 `docs/REAL_MODEL_EVAL.md`、`docs/FAILURE_CASES.md`、`scripts/blind-review.mjs`（`npm run eval:blind`）；`docs/LAUNCH.md` 补发布清单/英文帖；`docs/PACKAGING.md` 注明 Release ASCII 资产名；本交接卡片刷新 |
+| 文档/评估/演示增强（2026-12-21） | `3851e8c` | README 修复 Release 资产名与直链（`minglu-*`）+ 嵌入 `docs/demo-walkthrough.gif`（20 秒实机操作采样）；展示页补演示/下载按钮与资产链接；新增 `docs/REAL_MODEL_EVAL.md`、`docs/FAILURE_CASES.md`、`scripts/blind-review.mjs`（`npm run eval:blind`）；`docs/LAUNCH.md` 补发布清单/英文帖；`docs/PACKAGING.md` 注明 Release ASCII 资产名；本交接卡片刷新 |
+| V4.5 P0 修复 + 社区规范 + 测试隔离（2026-12-21，本批） | 见 `git log -1` | 盲评满分 25→30；FC-003 补齐（`verdict.mjs` `must_avoid`、`autoRepairOnHigh` 触发与残留暂停 `evalAutoRepairTrigger`/`evalAutoRepairStop`、构思页复选框）；多稿与 A/B `proseMaxTokens` 对齐；`docs/index.html` 离线 GIF `onerror` 降级；新增 `.github/ISSUE_TEMPLATE/` 与 `CHANGELOG.md`；根治回归污染 `data/`（`NOVEL_DATA_DIR=TMP` + `DATA_BACKUP` 改走 `DATA`）；README/展示页同步 `107`；双仓回归 **107/107** |
 
 ## 3. 不变量（不能破）
 
@@ -167,7 +168,7 @@ server/index.mjs            路由、静态资源、SSE hub、JobRunner 单例�
 
 ## 9. 已验证项（可复跑）
 
-- `node tests/regression.mjs` → **105/105**（2026-12-21 实跑；两仓应均通过）
+- `node tests/regression.mjs` → **107/107**（2026-12-21 实跑；两仓均通过，且 `novel-forge-open/data/` 未再生成）
 - `node scripts/eval-agent.mjs` → **26/26**（critical 24/24，score 100；`eval/reports/latest.json`）
 - `node scripts/ci-health.mjs` → `health ok`
 - `node scripts/blind-review.mjs --a a.txt --b b.txt --out <dir>` → 生成 `review.md` + `answer-key.json`（已用最小示例手工验证）

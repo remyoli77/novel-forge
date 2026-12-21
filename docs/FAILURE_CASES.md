@@ -39,14 +39,14 @@
 - **回归**：真实模型复测通过；后续由 `assistant` 回归与 105 套件守住契约。
 - **遗留**：更长的作品仍需验证快照窗口（已在 8eda668 改为问题优先窗口）。
 
-## FC-003 · 分数过线但遗留 3 条 high（2026-12-14 真实 E2E 第 1 章）
+## FC-003 · 分数过线但遗留 3 条 high（2026-12-14 真实 E2E 第 1 章）→ 已修（2026-12-21 代码落地，待 L4 真实模型复验）
 
 - **现象**：真实模型第 1 章 1357 字 / 78s / $0.0088，综合 **3.6/5（卡在默认阈值上）**，但仍有 3 条 high 未解决：① 苏小姐的知情链跳步（写前逻辑审校已点出，写手仍照搬 beat）；② 密文合同“签完才显字”无规则依据（临时新增规则救场，违背 mustAvoid）；③ 林总说了陈默的口癖「先看条款」。
 - **证据**：真实 E2E 章节审校记录（quoteVerified 的 high issues 残留）；详见 `docs/CHECKLIST.md` 2026-12-14 记录与 `8f54a02` 质量修复。
 - **根因层**：context + prompt + flow（写手看不到写前 medium 提醒；综合分阈值对 high 的约束不足；用户要求“写完即可”时默认 autoLoop 关闭）。
-- **修法**：① `outlineBlock` 注入 `logicAudit` medium「写前审校提醒」；② 写前逻辑审校-引文核验-预算先做；③ 修复结果需重新检查 high 是否清零；④ 默认自动闭环与阈值仍可按 `project.settings` 调。
-- **回归**：真实 ch1 数据复验写前审校提醒注入；`7f97fc9` 修复第一人称黄金三章误报；105 回归保持。
-- **遗留**：**尚未**把“综合分≥阈值但仍有 high → 自动进入一轮定点修复”设为默认；这是下一批候选优化（见 `HANDOFF.md` 下一步）。**注意：分数不是唯一验收，high 残留应继续追踪。**
+- **修法**：① `outlineBlock` 注入 `logicAudit` medium「写前审校提醒」；② 写前逻辑审校-引文核验-预算先做；③ 修复结果需重新检查 high 是否清零；④ **2026-12-21 补齐缺口**：`server/verdict.mjs` `fixableFlags` 补入 `must_avoid`（对齐 `agents.mjs:repairFromReview`）；`server/store.mjs` `settings` 新增 `autoRepairOnHigh: true`（同步放开 `assistant.mjs` `applyProjectPatch` 与 `concept.js` 复选框 `#tp-autorepair-high`）；`server/pipeline.mjs` `postprocess` 的 `else if (autoRepair)` 分支抽取 `evalAutoRepairTrigger`，即使综合分 ≥ 阈值、只要存在已核验且唯一定位的 `high` 或阻断规则 `blocking` 即触发定点修复（编造引文绝不误触发）。
+- **回归**：真实 ch1 数据复验写前审校提醒注入；`7f97fc9` 修复第一人称黄金三章误报；2026-12-21 `tests/regression.mjs` 新增 `must_avoid` verdict 单测与 `autoRepairOnHigh` 门禁测试（验证已核验 high 触发、未核验编造 high 不误触发、阻断规则触发与开关关闭）。
+- **遗留**：代码门禁已落地，待 L4 真实模型盲评复验修复效果与 Token 成本。**注意：分数不是唯一验收，high 残留应继续追踪。**
 
 ## FC-002 · 真实模型无视目标字数（2026-12-13 goldset）
 

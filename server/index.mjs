@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ROOT, getConfig, saveConfig, listProjects, getProject, saveProject, createProject, deleteProject,
+  ROOT, DATA, getConfig, saveConfig, listProjects, getProject, saveProject, createProject, deleteProject,
   getChapter, saveChapter, getMemory, saveMemory, getMaterials, saveMaterials,
   getEvals, saveEvals, getJobs, chapterStats, deleteChapter, exportBundle, importBundle,
   dbStats, vacuum, backupTo, bibleSettingsStale, settingsFingerprint, chapterSyncStatus, listChapterCommits,
@@ -46,7 +46,7 @@ import { ocrDataUrl } from './ocr.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(ROOT, 'web');
-const DATA_BACKUP = path.join(ROOT, 'data', 'backups');
+const DATA_BACKUP = path.join(DATA, 'backups');
 fs.mkdirSync(DATA_BACKUP, { recursive: true });
 const PORT = Number(process.env.PORT || 4477);
 
