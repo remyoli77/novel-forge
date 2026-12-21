@@ -341,6 +341,7 @@ footer {
     </a>
     <nav class="nav-links">
       <a href="#why">为什么做</a>
+      <a href="#demo">20 秒演示</a>
       <a href="#gallery">界面预览</a>
       <a href="#trial">零 Key 试用</a>
       <a href="#architecture">实现原理</a>
@@ -373,6 +374,8 @@ footer {
       </p>
       <div class="hero-cta">
         <a class="btn primary" href="#trial">🚀 30 秒本地零 Key 试用</a>
+        <a class="btn" href="https://github.com/remyoli77/novel-forge/releases/tag/v1.0.0" target="_blank" rel="noopener">⬇️ 下载 v1.0.0</a>
+        <a class="btn" href="#demo">🎬 20 秒演示 GIF</a>
         <a class="btn" href="#gallery">🖼️ 浏览 10 张实机界面</a>
         <a class="btn" href="#architecture">🏗️ 阅读架构与实现原理</a>
         <a class="btn" href="../README.md">📄 返回 README</a>
@@ -438,6 +441,20 @@ footer {
     </div>
   </section>
 
+  <!-- 20 秒演示 -->
+  <section id="demo">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">20-Second Demo</div>
+        <h2>20 秒看懂墨炉</h2>
+        <p>实机操作采样（8 张 1440×960 界面）：零 Key 载入试用示例 → 书稿助手绑定当前作品并诊断 → 说「写下一章」看到实时任务进度 → 自动落盘作品库与阅读器。</p>
+      </div>
+      <div class="card" style="padding:12px;overflow:hidden">
+        <img src="./demo-walkthrough.gif" alt="墨炉 20 秒界面演示：试用示例 → 书稿助手诊断 → 写下一章任务进度 → 作品库与阅读器" style="display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--line)" />
+      </div>
+    </div>
+  </section>
+
   <!-- 交互式界面预览 -->
   <section id="gallery">
     <div class="wrap">
@@ -491,11 +508,11 @@ node server/index.mjs</pre>
           <h3>方式二：下载现成安装包</h3>
           <p style="margin-top:6px">不拉 Git 仓库也能用，零打包工具链生成，升级覆盖自动保留 <code>data/</code>：</p>
           <ul>
-            <li><strong>Windows 安装器</strong>：<code>墨炉-Windows-Setup-v1.0.0.cmd</code>（5.88 MB，双击装到 <code>%LOCALAPPDATA%\Minglu</code> + 快捷方式）</li>
-            <li><strong>Windows 便携版</strong>：<code>墨炉-Windows-便携版-v1.0.0.zip</code>（4.34 MB，解压即用）</li>
-            <li><strong>macOS 安装包</strong>：<code>墨炉-macOS-v1.0.0.zip</code>（4.33 MB，含 <code>.app</code> 与一键安装脚本）</li>
+            <li><strong>Windows 安装器</strong>：<a href="https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/minglu-windows-setup-v1.0.0.cmd"><code>minglu-windows-setup-v1.0.0.cmd</code></a>（5.88 MB，双击装到 <code>%LOCALAPPDATA%\Minglu</code> + 快捷方式）</li>
+            <li><strong>Windows 便携版</strong>：<a href="https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/minglu-windows-portable-v1.0.0.zip"><code>minglu-windows-portable-v1.0.0.zip</code></a>（4.34 MB，解压即用）</li>
+            <li><strong>macOS 安装包</strong>：<a href="https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/minglu-macos-v1.0.0.zip"><code>minglu-macos-v1.0.0.zip</code></a>（4.33 MB，含 <code>.app</code> 与一键安装脚本）</li>
           </ul>
-          <p style="margin-top:10px;font-size:12.5px;color:var(--ink-3)">自建命令：<code>npm run installer</code> / <code>package:win</code> / <code>package:mac</code>，附 <code>SHA256SUMS.txt</code>。</p>
+          <p style="margin-top:10px;font-size:12.5px;color:var(--ink-3)">全部下载见 <a href="https://github.com/remyoli77/novel-forge/releases/tag/v1.0.0" target="_blank" rel="noopener">Release v1.0.0</a>（GitHub 资产用 ASCII 名 <code>minglu-*</code>，本地构建在 <code>dist/</code> 为 <code>墨炉-*</code>，内容一致）。自建命令：<code>npm run installer</code> / <code>package:win</code> / <code>package:mac</code>，附 <code>SHA256SUMS.txt</code>。</p>
         </div>
         <div class="card">
           <h3>零 Key 一键试用示例</h3>

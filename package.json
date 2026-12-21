@@ -9,7 +9,7 @@
     "type": "git",
     "url": "git+https://github.com/remyoli77/novel-forge.git"
   },
-  "homepage": "https://github.com/remyoli77/novel-forge#readme",
+  "homepage": "https://remyoli77.github.io/novel-forge/",
   "bugs": {
     "url": "https://github.com/remyoli77/novel-forge/issues"
   },
@@ -30,6 +30,7 @@
     "installer": "node scripts/build-installer.mjs",
     "smoke": "node scripts/smoke.mjs",
     "eval:agent": "node scripts/eval-agent.mjs",
+    "eval:blind": "node scripts/blind-review.mjs",
     "bench:longrun": "node scripts/longrun-bench.mjs",
     "goldset": "node scripts/goldset.mjs"
   }

@@ -41,6 +41,7 @@
 ## 目录
 
 - [为什么做「墨炉」？](#-为什么做墨炉)
+- [20 秒看懂墨炉（演示 GIF）](#-20-秒看懂墨炉)
 - [30 秒零门槛试用（无需 API Key）](#-30-秒零门槛试用无需-api-key)
 - [界面预览](#-界面预览)
 - [核心能力全景](#-核心能力全景)
@@ -75,6 +76,17 @@
 
 ---
 
+## 🎬 20 秒看懂墨炉
+
+<img src="./docs/demo-walkthrough.gif" alt="墨炉 20 秒界面演示：零 Key 试用 → 书稿助手诊断 → 写下一章任务进度 → 作品库与阅读器" width="96%" />
+
+<p><sub>实机操作采样（8 张 1440×960 实机界面）：一键载入试用示例 → 书稿助手绑定当前作品并诊断 → 说「写下一章」看任务进度 → 自动落盘作品库 → 内置阅读器。不想装环境可直接看 <a href="https://remyoli77.github.io/novel-forge/">在线项目介绍页（交互式截图巡览）</a>。</sub></p>
+
+- 想直接试：下载 [Release v1.0.0](https://github.com/remyoli77/novel-forge/releases/tag/v1.0.0)，或 `git clone` 后 `node server/index.mjs`（默认打开 `http://127.0.0.1:4477`，内置零 Key 试用示例）。
+- 真实模型下的创作质量评估方法见 [`docs/REAL_MODEL_EVAL.md`](./docs/REAL_MODEL_EVAL.md)，已知失败案例与修复记录见 [`docs/FAILURE_CASES.md`](./docs/FAILURE_CASES.md)。
+
+---
+
 ## 🚀 两种使用方式，任选其一（均支持零 Key 试用）
 
 > **环境要求**：仅需 [Node.js 24+](https://nodejs.org/)。**无需 `npm install`，零第三方依赖**，不管选哪种方式都能开箱即用。
@@ -92,14 +104,16 @@ node server/index.mjs
 
 ### 方式二：下载现成安装包 / 便携包（适合开箱即用）
 
-如果你不想拉仓库、想双击直接安装或解压就跑，可从 Release（或本地运行 `npm run package:win` / `npm run installer` / `npm run package:mac` 构建到 `dist/`）获取以下安装包：
+如果你不想拉仓库、想双击直接安装或解压就跑，可从 [Release v1.0.0](https://github.com/remyoli77/novel-forge/releases/tag/v1.0.0)（或本地运行 `npm run package:win` / `npm run installer` / `npm run package:mac` 构建到 `dist/`）获取以下安装包：
 
-| 平台与形态 | 产物文件名 | 特点与安装方式 |
+| 平台与形态 | Release 资产（可直接下载） | 特点与安装方式 |
 | :--- | :--- | :--- |
-| **Windows 安装器** | `墨炉-Windows-Setup-v1.0.0.cmd` | 双击自解压安装到 `%LOCALAPPDATA%\Minglu`，自动创建桌面/开始菜单快捷方式；**升级覆盖不丢 `data/`**，无需管理员权限 |
-| **Windows 便携版** | `墨炉-Windows-便携版-v1.0.0.zip` | 解压即用（U 盘 / 临时试用），双击 `启动墨炉.vbs` 启动独立应用窗口 |
-| **macOS 安装包** | `墨炉-macOS-v1.0.0.zip` | 解压后双击「安装到应用程序文件夹.command」安装到 `~/Applications/墨炉.app`，数据保存在 `~/Library/Application Support/Minglu` |
-| **校验和** | `SHA256SUMS.txt` | 用于核对安装包完整性；所有安装包均已排除 `data/`、密钥与本机私人文件 |
+| **Windows 安装器** | [`minglu-windows-setup-v1.0.0.cmd`](https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/minglu-windows-setup-v1.0.0.cmd) | 双击自解压安装到 `%LOCALAPPDATA%\Minglu`，自动创建桌面/开始菜单快捷方式；**升级覆盖不丢 `data/`**，无需管理员权限 |
+| **Windows 便携版** | [`minglu-windows-portable-v1.0.0.zip`](https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/minglu-windows-portable-v1.0.0.zip) | 解压即用（U 盘 / 临时试用），双击 `启动墨炉.vbs` 启动独立应用窗口 |
+| **macOS 安装包** | [`minglu-macos-v1.0.0.zip`](https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/minglu-macos-v1.0.0.zip) | 解压后双击「安装到应用程序文件夹.command」安装到 `~/Applications/墨炉.app`，数据保存在 `~/Library/Application Support/Minglu` |
+| **校验和** | [`SHA256SUMS.txt`](https://github.com/remyoli77/novel-forge/releases/download/v1.0.0/SHA256SUMS.txt) | 用于核对安装包完整性；所有安装包均已排除 `data/`、密钥与本机私人文件 |
+
+> GitHub Release 上的资产使用 ASCII 兼容文件名 `minglu-*`（便于跨平台链接）；本地构建在 `dist/` 下生成的产物名为 `墨炉-*`，两者内容一致。
 
 > **如何自己重新打包**：运行 `npm run package:win`、`npm run installer` 或 `npm run package:mac`（零外部打包工具链；macOS `.dmg` 需在 macOS 上运行 `npm run package:mac:dmg`）。详见 [`docs/PACKAGING.md`](./docs/PACKAGING.md)。
 
@@ -472,7 +486,12 @@ npm run bench:longrun -- --chapters 30
 
 # 5. Agent 规划与动作路由评测
 npm run eval:agent
+
+# 6. 真实模型盲评：把两次生成匿名成「作品甲 / 作品乙」，先盲评再揭晓
+node scripts/blind-review.mjs --a path/to/a.txt --b path/to/b.txt --out eval/blind/run-01
 ```
+
+> 真实模型基线、盲评评分表与失败案例库：[`docs/REAL_MODEL_EVAL.md`](./docs/REAL_MODEL_EVAL.md) · [`docs/FAILURE_CASES.md`](./docs/FAILURE_CASES.md)
 
 ---
 

@@ -10,6 +10,8 @@
 | macOS DMG | `dist/墨炉-macOS-v1.0.0.dmg` | 拖拽安装；需在 macOS 上构建 | macOS `hdiutil` |
 | MSI | 未提供 | 企业批量部署 | 需 WiX Toolset |
 
+> **关于文件名**：GitHub Release v1.0.0 上的资产为了跨平台 URL 兼容使用了 ASCII 名：`minglu-windows-setup-v1.0.0.cmd`、`minglu-windows-portable-v1.0.0.zip`、`minglu-macos-v1.0.0.zip`、`SHA256SUMS.txt`。它们与本地 `dist/` 下 `墨炉-*` 命名产物内容一致；本文档的构建命令生成的仍是 `墨炉-*` 本地文件名。
+
 ## 平台支持
 
 核心是零依赖 Node.js 服务 + 浏览器界面，**Windows / macOS / Linux 都能跑**；差异只在桌面外壳。

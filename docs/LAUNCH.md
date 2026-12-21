@@ -160,3 +160,46 @@ AGPL-3.0，永久开源、不闭源；个人免费，闭源/SaaS/嵌入商业产
 - 给写作者：**它不替你写，它帮你记住你写过什么。**
 - 给工程师：**把长篇创作里的状态管理、账本一致性和可审计性做成了产品。**
 - 给怀疑者：**它不是 AI 检测器的对手，也不是替代作者的机器，是让 AI 输出可被追责的工作台。**
+
+---
+
+## 六、2026-12-21 更新：公开状态、演示素材与社区发布清单
+
+**已上线入口（社区帖可直接引用）**
+
+- GitHub：<https://github.com/remyoli77/novel-forge>（已公开，AGPL-3.0；欢迎 Issue / PR）
+- 在线项目介绍页（交互式截图巡览）：<https://remyoli77.github.io/novel-forge/>
+- Release v1.0.0（Windows 安装器 / 便携版 / macOS 包 / SHA256SUMS）：<https://github.com/remyoli77/novel-forge/releases/tag/v1.0.0>
+- 20 秒演示 GIF（适合帖子/README 首图）：`docs/demo-walkthrough.gif`（8 张实机界面采样，约 4 MB）；10 张高清截图在 `docs/screenshots/`
+- 真实模型评估方法：[`docs/REAL_MODEL_EVAL.md`](./REAL_MODEL_EVAL.md)；失败案例库：[`docs/FAILURE_CASES.md`](./FAILURE_CASES.md)
+
+**社区发布清单（发布前逐项打勾）**
+
+1. 在自己的社区账号首发（不要在未确认前让第三方代发）：建议顺序 V2EX「分享创造」→ 少数派 / 掘金 / 即刻 → GitHub README 已就绪 → 中文播客/微信群；国际社区可选 Reddit r/LocalLLaMA、Hacker News Show HN（用英文短版）。
+2. 帖子配图顺序：20 秒 GIF > 07-studio 主图 > 03-write 三栏写作 > 10-themes 夜墨主题；图片直链用 GitHub raw 或 Pages 地址（Pages 稳定：`https://remyoli77.github.io/novel-forge/screenshots/07-studio.png`、`.../demo-walkthrough.gif`）。
+3. 用“痛点→做法→证据→诚实边界→邀请反馈”的结构；不写“一键生成整本小说”“替代作者”等夸大表述；明确 **Mock 正文只用于流程演练**、**单机单人**、**真实模型需自备 Key**。
+4. 首帖发布后 24–72 小时内集中回帖：把重复问题（安装失败/模型接入/Mock 与真实差异）沉淀进 README FAQ 或 Issue 模板；bug 进 Issue，失败案例进 `docs/FAILURE_CASES.md`。
+5. 不建议刷榜/互 star；以真实使用反馈与可复现的对比数据为目标。
+
+**英文短版（Reddit / HN Show HN）**
+
+```text
+Show HN: Novel Forge – a local-first long-form novel writing agent (zero deps, Node 24)
+
+Writing one AI chapter is easy. Writing 100 coherent chapters is not: the model forgets
+earlier setup, reuses locked items, resurrects dead characters, and rewrites often make
+drafts worse.
+
+Novel Forge is a local-first workbench that treats long-form fiction as an auditable
+pipeline: layered outline -> chapter beats -> prose -> dual review -> memory ledger.
+Deterministic checks (0-token rule/state/prop/fact ledgers, per-chapter character state,
+quote-verified review, append-only version/commit ledger) gate the LLM instead of trusting
+its memory. A project-aware writing assistant runs diagnostics, outlines, repairs and
+job-queued long actions with visible progress and auto-continuation.
+
+No npm dependencies, no build step, no cloud account; SQLite + vanilla JS + Node 24.
+Zero-key trial example book included; AGPL-3.0 + commercial dual license.
+Site: https://remyoli77.github.io/novel-forge/  Repo: https://github.com/remyoli77/novel-forge
+Feedback welcome: what breaks first when you push it past chapter 30?
+```
+
