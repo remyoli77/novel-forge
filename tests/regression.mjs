@@ -2567,6 +2567,24 @@ await test('autoRepairOnHigh 门禁：高分但有已核验 high/阻断时触发
   assert(/proseMaxTokens\(ctx\.targetWords\)/.test(agSrc), 'agents.mjs 未复用 proseMaxTokens');
 });
 
+await test('FC-008 修复提示去补丁味 + 大纲反向联动自检 + assistant autoLoopPreferPolish 白名单', async () => {
+  const P2 = await importFile('server/prompts.mjs');
+  const p = makeProject('FC-008 提示词');
+  p.bible = { rulebook: { principles: ['测试公理'], state: [], terms: [] } };
+  const om = P2.outlineMessages({ project: p, bibleBlock: '', volumeBlock: '', contextBlock: '', fingerprintBlock: '', chapterN: 1 })[1].content;
+  assert(/反向联动自检/.test(om) && /禁止凭空写/.test(om), 'outlineMessages 缺少 stateDelta↔ruleOps 反向联动自检');
+  const wm = P2.writeMessages({ project: p, bibleBlock: '', volumeBlock: '', outlineBlock: '', contextBlock: '', targetWords: 1400 })[1].content;
+  assert(/去补丁味/.test(wm) && /说明书旁白/.test(wm), 'writeMessages 缺少账本融入去补丁味约束');
+  const rm = P2.repairMessages({
+    project: p, chapter: { n: 1 }, text: '测试正文',
+    issues: [{ quote: '测试正文', why: '测试', fix: '测试' }], flags: [],
+    bibleBlock: '', characterBlock: '', templateBlock: '',
+  })[1].content;
+  assert(/最小侵入、严禁补丁味/.test(rm) && /叙述者旁白解释句/.test(rm), 'repairMessages 缺少去补丁味最小侵入约束');
+  const astSrc = fs.readFileSync(path.join(ROOT, 'server/assistant.mjs'), 'utf8');
+  assert(/autoLoopPreferPolish/.test(astSrc), 'assistant.mjs applyProjectPatch 缺少 autoLoopPreferPolish 白名单');
+});
+
 console.log(`
 结果：${passed} 通过，${failed} 失败`);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

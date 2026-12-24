@@ -12,7 +12,7 @@
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-24%2B-4e6b47?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 24+"></a>
   <img src="https://img.shields.io/badge/Dependencies-0%20npm%20packages-b0442c?style=flat-square" alt="Zero Dependencies">
   <img src="https://img.shields.io/badge/Storage-node%3Asqlite%20(WAL)-3c5a66?style=flat-square" alt="node:sqlite">
-  <img src="https://img.shields.io/badge/Regression-107%20Passed-4e6b47?style=flat-square" alt="107 Regression Tests">
+  <img src="https://img.shields.io/badge/Regression-108%20Passed-4e6b47?style=flat-square" alt="108 Regression Tests">
   <img src="https://img.shields.io/badge/Trial-No%20API%20Key%20Required-a8762c?style=flat-square" alt="Zero-Key Trial">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-1d1b18?style=flat-square" alt="AGPL-3.0"></a>
 </p>
@@ -285,7 +285,7 @@ flowchart LR
 | **INV-3** | **上下文硬预算**：组装上下文严格 ≤ `contextWindow × 0.55`，超限时按优先级裁剪模块而非粗暴截断文本 | `server/memory.mjs:assembleContext` | 防止提示词溢出挤占正文输出或造成费用失控 |
 | **INV-4** | **已定稿不静默覆盖**：修改已定稿章节必须显式确认并留版本；回滚后自动标红下游 `stale` | `server/index.mjs` + `server/chain.mjs` | 保护作者人工编辑心血，防止上下游脱节 |
 | **INV-5** | **版本链 Append-Only**：`chapter.versions` 只追加不删除，回滚 = 追加一条指向旧正文的新版本 | `server/agents.mjs:addVersion` | 任何一次生成、修复、重写、回滚都可随时 Diff 与恢复 |
-| **INV-6** | **Mock 与真实接口同契约**：`mock.mjs` 返回与 `prompts.mjs` 完全一致的 JSON 结构 | `server/mock.mjs` ↔ `server/prompts.mjs` | 无 Key 即可全流程演练并运行 107 项自动化回归 |
+| **INV-6** | **Mock 与真实接口同契约**：`mock.mjs` 返回与 `prompts.mjs` 完全一致的 JSON 结构 | `server/mock.mjs` ↔ `server/prompts.mjs` | 无 Key 即可全流程演练并运行 108 项自动化回归 |
 
 ---
 
@@ -428,7 +428,7 @@ novel-forge/
 │   ├── screenshots/              #   10 张脱敏 HiDPI 实机界面截图
 │   └── CHECKLIST.md / PACKAGING.md / EVAL.md / LICENSING.md ...
 ├── demo/seed-bundle.json         # 零 Key 试用示例书《示例长篇》静态数据包
-├── tests/regression.mjs          # 107 项端到端与核心逻辑自动化回归测试
+├── tests/regression.mjs          # 108 项端到端与核心逻辑自动化回归测试
 ├── scripts/                      # 烟雾测试、30 章长跑故障注入、桌面启动与打包脚本
 ├── ARCHITECTURE.md / DESIGN.md   # 系统架构契约与产品设计文档
 └── README_FULL.md                # 完整功能演进与细节使用手册
@@ -472,7 +472,7 @@ novel-forge/
 所有核心测试均可脱离真实 API Key 在隔离临时库中独立运行，绝不污染用户本地 `data/`：
 
 ```bash
-# 1. 全量 107 项自动化回归测试（规则账本、大纲、一致性、密钥隔离、修稿回滚、书稿助手、起名卡池、HTTP 链路）
+# 1. 全量 108 项自动化回归测试（规则账本、大纲、一致性、密钥隔离、修稿回滚、书稿助手、起名卡池、HTTP 链路）
 npm test
 
 # 2. 快速健康自检

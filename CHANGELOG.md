@@ -5,11 +5,12 @@
 ## [Unreleased]
 
 ### Added
-- 真实模型评估与盲评体系：`docs/REAL_MODEL_EVAL.md`（L1–L4 分层、Gold Set 隔离流程、6 维盲评 rubric）、`docs/FAILURE_CASES.md`（FC-001–FC-007 案例库）与 `scripts/blind-review.mjs` 匿名盲评打包器（`npm run eval:blind`）。
+- FC-008 提示词与自检加固：`repairMessages` 新增「最小侵入、严禁补丁味」硬规则、`writeMessages` 规则 8 补充「去补丁味」（禁说明书旁白）、`outlineMessages` 新增 `stateDelta ↔ ruleOps` 反向联动自检；`assistant.mjs` `applyProjectPatch` 补齐 `autoLoopPreferPolish` 开关白名单。
+- 真实模型评估与盲评体系：`docs/REAL_MODEL_EVAL.md`（L1–L4 分层、Gold Set 隔离流程、6 维盲评 rubric）、`docs/FAILURE_CASES.md`（FC-001–FC-008 案例库）与 `scripts/blind-review.mjs` 匿名盲评打包器（`npm run eval:blind`）。
 - 20 秒实机操作演示动图 `docs/demo-walkthrough.gif`，嵌入 `README.md` 与 `docs/index.html`。
 - 项目级开关 `autoRepairOnHigh`（默认开启）：在关闭 `autoLoop`、仅启用 `autoRepair` 时，即使综合分 ≥ 阈值、只要存在已核验且唯一定位的 `high` 或阻断规则 `blocking` 也触发定点修复（编造/非唯一引文绝不误触发）；同步接入 `assistant.mjs` `applyProjectPatch` 与构思页复选框 `#tp-autorepair-high`。
 - `.github/ISSUE_TEMPLATE/`（Bug 反馈、功能建议表单与配置）及本 `CHANGELOG.md`。
-- 自动化回归测试扩展至 107 项（新增 `must_avoid` verdict 单测与 `autoRepairOnHigh` 门禁/接线测试）。
+- 自动化回归测试扩展至 108 项（新增 `must_avoid` verdict 单测、`autoRepairOnHigh` 门禁/接线测试及 FC-008 提示词与白名单测试）。
 
 ### Fixed
 - 修正盲评量表满分算术错误：`scripts/blind-review.mjs` 与 `docs/REAL_MODEL_EVAL.md` 的 6 维评分表满分由 `25` 改为 `30`。

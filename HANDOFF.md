@@ -26,7 +26,7 @@
 | 主库 / 用户数据 | `data/novel-forge.db`（SQLite WAL）；主库里有用户真实项目 `p_4206759c9ebe`《穿书当账房，我靠平账保命》（12 章大纲、前 2 章正文等），**不要删除/重写/拿它做破坏性测试**；`data/library/` 是落盘作品 |
 | 主密钥 | `data/.local-secrets.json`（**永不删除/覆盖/提交**；设置页保存 Key 也不要传短占位串）；隔离测试密钥在 `C:\Users\User\.novel-forge-test\secrets.json` |
 | 隔离测试数据/脚本 | `C:\Users\User\.novel-forge-test\{data,shots,secrets.json}`；脚本 `...\scripts\`（`nf-push-all.mjs`、`nf-studio-e2e.mjs`、`nf-studio-smoke.mjs`）。**不要放 `C:/tmp`（会被系统清理）** |
-| 回归 | `node tests/regression.mjs` → **107 通过 / 0 失败**（2026-12-21 实跑；测试用临时 DB/`NOVEL_DATA_DIR`/临时端口，不碰主库与仓库 `data/`；两仓均通过） |
+| 回归 | `node tests/regression.mjs` → **108 通过 / 0 失败**（2026-12-24 实跑；测试用临时 DB/`NOVEL_DATA_DIR`/临时端口，不碰主库与仓库 `data/`；两仓均通过） |
 | Agent 评测 | `node scripts/eval-agent.mjs` → **24/24 关键项**（2026-12-21 实跑：26/26 score 100；后续一次 25/26 score 96.2 属 Mock 随机构造波动；不代表真实文笔） |
 | CI 自检 | `node scripts/ci-health.mjs` → `health ok`（本机 Git Bash 的 PATH 里 **没有 npm**，用 node 直接执行脚本；`npm run ...` 是给有 npm 的用户环境） |
 | 真实模型评估 | `node scripts/goldset.mjs --api <实例子>/api --chapters 3 --label ...`（基线）；`node scripts/blind-review.mjs --a a.txt --b b.txt --out eval/blind/<run>`（盲评匿名打包）；评测口径/现有证据见 `docs/REAL_MODEL_EVAL.md` |

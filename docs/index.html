@@ -363,7 +363,7 @@ footer {
         <span class="pill">Node.js 24+ · 零第三方依赖</span>
         <span class="pill teal">node:sqlite (WAL) · 100% 本地优先</span>
         <span class="pill plain">内置零 Key 试用示例</span>
-        <span class="pill plain">107 项自动化回归通过</span>
+        <span class="pill plain">108 项自动化回归通过</span>
         <span class="pill plain">AGPL-3.0 开源</span>
       </div>
       <h1>把长篇创作变成<em>可审计、可回滚、可干预</em>的工程流水线</h1>
@@ -395,7 +395,7 @@ footer {
         <div class="metric"><b>11</b><span>创作与审计工作区</span></div>
         <div class="metric"><b>16 条</b><span>可配置审校规范</span></div>
         <div class="metric"><b>6 套</b><span>WCAG AA 东方主题</span></div>
-        <div class="metric"><b>107</b><span>自动化回归全通过</span></div>
+        <div class="metric"><b>108</b><span>自动化回归全通过</span></div>
       </div>
     </div>
   </section>
@@ -595,7 +595,7 @@ node server/index.mjs</pre>
         <div class="card"><h3>INV-3 上下文硬预算</h3><p>严格限制在 <code>contextWindow × 0.55</code> 内，超限时按块优先级裁剪，而非粗暴截断文本。</p></div>
         <div class="card"><h3>INV-4 已定稿不静默覆盖</h3><p>重开/重写已定稿章节须二次确认并展示下游影响预览，回滚后自动标记下游 <code>stale</code>。</p></div>
         <div class="card"><h3>INV-5 版本 Append-Only</h3><p><code>chapter.versions</code> 只追加不删减，回滚等于新增指向旧文本的版本，全历史可并排 Diff。</p></div>
-        <div class="card"><h3>INV-6 Mock 与真模同契约</h3><p><code>mock.mjs</code> 与 <code>prompts.mjs</code> 共享同一 JSON 契约，保证零 Key 演练与 107 项回归真实有效。</p></div>
+        <div class="card"><h3>INV-6 Mock 与真模同契约</h3><p><code>mock.mjs</code> 与 <code>prompts.mjs</code> 共享同一 JSON 契约，保证零 Key 演练与 108 项回归真实有效。</p></div>
       </div>
     </div>
   </section>
@@ -673,7 +673,7 @@ node server/index.mjs</pre>
           <table>
             <thead><tr><th>测试命令</th><th>覆盖范围</th></tr></thead>
             <tbody>
-              <tr><td><code>npm test</code></td><td><strong>107 项全量回归</strong>（规则账本、一致性、密钥隔离、双审回滚、书稿助手、起名卡池、HTTP 全链路）</td></tr>
+              <tr><td><code>npm test</code></td><td><strong>108 项全量回归</strong>（规则账本、一致性、密钥隔离、双审回滚、书稿助手、起名卡池、HTTP 全链路）</td></tr>
               <tr><td><code>npm run ci:health</code></td><td>服务冷启与健康接口校验</td></tr>
               <tr><td><code>npm run smoke</code></td><td>端到端烟雾自检（结束自动清理测试项目）</td></tr>
               <tr><td><code>npm run bench:longrun</code></td><td>30 章长跑故障注入（暂停/恢复/取消/并发/提交账本 16 项断言）</td></tr>

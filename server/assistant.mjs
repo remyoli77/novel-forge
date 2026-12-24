@@ -574,7 +574,7 @@ function applyProjectPatch(p, patch) {
   if (patch.settings !== undefined) {
     if (!patch.settings || typeof patch.settings !== 'object') throw new Error('settings 格式不对');
     const bools = {
-      autoLoop: '自动闭环', goldenThree: '黄金三章', autoRepair: '自动修复', autoRepairOnHigh: '高危自动修复', autoRepairPause: '修复失败暂停',
+      autoLoop: '自动闭环', autoLoopPreferPolish: '高危先定点修', goldenThree: '黄金三章', autoRepair: '自动修复', autoRepairOnHigh: '高危自动修复', autoRepairPause: '修复失败暂停',
       compressOverlong: '超长压缩', outlineLogicGate: '写前逻辑闸门', autoRebuildOutline: '大纲自动重建',
     };
     const nums = {
